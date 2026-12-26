@@ -20,7 +20,8 @@ if (host) {
     '<p class="hint">用一句話叫 AI 操作文件：它先產生動作清單給你預覽勾選，' +
     '確認後才執行；整批可用一次 Ctrl+Z 復原。' +
     '例：「把提到『保固』的地方螢光標記，並在第 3 頁加書籤『保固條款』」、' +
-    '「搜尋 Skydio 並跳到第一處」、「在第 1 頁加便箋：待確認金額」。</p>' +
+    '「搜尋 Skydio 並跳到第一處」、「在第 1 頁加便箋：待確認金額」。' +
+    '關鍵字不用打太精準：支援模糊關鍵字，精確找不到會自動放寬同義/近義、部分、近似詞，並明說用了哪個詞。</p>' +
     '<textarea id="ai-agent-input" rows="3" style="width:100%" ' +
     'placeholder="輸入指令，例如：把『警告』螢光標記，每章加書籤"></textarea>' +
     '<div class="row" style="flex-wrap:wrap;gap:6px">' +
@@ -305,25 +306,40 @@ function renderPreview() {
   if (run) run.disabled = false;
 }
 /* ---- 執行器 ---- */
-async function findHits(query, pageIdx) {
-  const hits = [];
+/* 模糊關鍵字（wang：太精準常常失敗）：精確找不到自動依序放寬
+   同義/近義→部分→近似（agent-core fuzzySearchText），全文件只取
+   最低放寬等級的命中，訊息明說實際用了哪個詞。 */
+async function findHits(query, pageIdx, keywords) {
   const from = pageIdx == null ? 0 : pageIdx;
   const to = pageIdx == null ? B.pages.length - 1 : pageIdx;
+  const perPage = [];
   for (let i = from; i <= to; i++) {
     const pg = B.pages[i];
     if (!pg || pg.blank || pg.imageDataUrl) continue;
     const { text, items } = await B.pageText(pg);
-    let at = 0;
-    for (;;) {
-      const idx = text.toLowerCase().indexOf(query.toLowerCase(), at);
-      if (idx < 0) break;
-      const its = items.filter(it => it.end > idx && it.start < idx + query.length);
-      if (its.length) hits.push({ page: i, items: its });
-      at = idx + Math.max(1, query.length);
-      if (hits.length >= 300) return hits;
-    }
+    const r = Core.fuzzySearchText(text, query,
+      { keywords: keywords || [], maxHits: 300 });
+    if (r.matches.length) perPage.push({ page: i, items, result: r });
   }
-  return hits;
+  if (!perPage.length)
+    return { hits: [], level: -1, via: '', relaxed: false, note: '' };
+  const level = Math.min(...perPage.map(x => x.result.level));
+  const hits = [], vias = [];
+  for (const x of perPage) {
+    if (x.result.level !== level) continue;
+    if (vias.indexOf(x.result.via) < 0) vias.push(x.result.via);
+    for (const m of x.result.matches) {
+      const its = x.items.filter(it => it.end > m.start && it.start < m.end);
+      if (its.length) hits.push({ page: x.page, items: its, matched: m.matched });
+      if (hits.length >= 300) break;
+    }
+    if (hits.length >= 300) break;
+  }
+  const via = vias.join('、');
+  const note = level > 0
+    ? '（精確找不到「' + query + '」，已自動放寬用' +
+      Core.FUZZY_LEVELS[level] + '關鍵字「' + via + '」）' : '';
+  return { hits, level, via, relaxed: level > 0, note };
 }
 function itemRect(it) {
   const h = it.height || Math.abs(it.transform[3]) || 10;
@@ -338,11 +354,13 @@ async function execAction(a) {
         (text.trim().slice(0, 300) || '（無文字層）');
     }
     case 'search': {
-      const hits = await findHits(a.query, null);
-      if (!hits.length) return '搜尋「' + a.query + '」：找不到';
+      const found = await findHits(a.query, null, a.keywords);
+      const hits = found.hits;
+      if (!hits.length) return '搜尋「' + a.query + '」：找不到' +
+        '（已試同義/近義、部分、近似關鍵字都沒有，換個說法再試）';
       await B.goPage(hits[0].page);
-      const si = $('#search-input'); if (si) si.value = a.query;
-      return '搜尋「' + a.query + '」：共 ' + hits.length +
+      const si = $('#search-input'); if (si) si.value = found.via || a.query;
+      return '搜尋「' + a.query + '」' + found.note + '：共 ' + hits.length +
         ' 處（第 ' + [...new Set(hits.map(h => h.page + 1))].join('、') +
         ' 頁），已跳到第一處';
     }
@@ -360,9 +378,10 @@ async function execAction(a) {
         w: 320, size: 12, color: a.color || '#d32f2f' }, a.page - 1);
       return '第 ' + a.page + ' 頁已加文字註解';
     case 'add_highlight': {
-      const hits = await findHits(a.query, a.page ? a.page - 1 : null);
+      const found = await findHits(a.query, a.page ? a.page - 1 : null, a.keywords);
+      const hits = found.hits;
       if (!hits.length)
-        throw new Error('找不到「' + a.query + '」，無法螢光標記');
+        throw new Error('找不到「' + a.query + '」（已試同義/近義、部分、近似關鍵字都沒有），無法螢光標記');
       const byPage = {};
       hits.forEach(h => { (byPage[h.page] = byPage[h.page] || [])
         .push(...h.items.map(itemRect)); });
@@ -374,7 +393,7 @@ async function execAction(a) {
           h: Math.max(...rects.map(r => r.y + r.h)) - y,
           rects, color: a.color || '#ffee58', opacity: 0.45 }, Number(p));
       });
-      return '已螢光標記「' + a.query + '」共 ' + hits.length + ' 處';
+      return '已螢光標記「' + a.query + '」' + found.note + '共 ' + hits.length + ' 處';
     }
     case 'add_bookmark': {
       B.extras.bookmarks = B.extras.bookmarks || [];
