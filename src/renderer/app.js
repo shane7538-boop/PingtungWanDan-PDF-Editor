@@ -5124,6 +5124,30 @@ async function extractAllText(indices) {
   for (const i of indices) out.push(await pageLines(pages[i]));
   return out;
 }
+
+/* 無文字層（整頁圖片/掃描）時 OCR 取得帶座標的詞，供 Word/Excel 匯出；
+   不再靜默產出只有標題的空檔（#238 報價單範例）。 */
+async function ocrItemsForExport(pg) {
+  if (pg.ocrWords && pg.ocrWords.length)
+    return pg.ocrWords.map(w => ({ str: w.text, width: w.w, height: w.h,
+      transform: [w.h || 11, 0, 0, w.h || 11, w.x, w.y] }));
+  if (!window.api || !window.api.ocrRecognize) return [];
+  const vs = pageViewSize(pg);
+  const scale = 300 / 72;
+  const { canvas } = await renderPageToCanvas(pg, scale);
+  await window.api.ocrStart((store.prefs && store.prefs.ocrLang) || 'chi_tra+eng');
+  const result = await window.api.ocrRecognize(canvas.toDataURL('image/png'));
+  return (result.words || []).filter(w => w.text && w.text.trim()).map(w => {
+    const h = Math.max(7, (w.bbox.y1 - w.bbox.y0) / scale);
+    return { str: w.text, width: (w.bbox.x1 - w.bbox.x0) / scale, height: h,
+      transform: [h, 0, 0, h, w.bbox.x0 / scale, vs.baseH - w.bbox.y1 / scale] };
+  });
+}
+function blocksHaveContent(blocks) {
+  return (blocks || []).some(b => b && (b.text || (b.items && b.items.length) ||
+    (b.rows && b.rows.some(r => r.some(c => String(c && c.text != null ? c.text : c || '').trim())))));
+}
+
 async function extractAllBlocks(indices) {
   const out = [];
   for (const i of indices) {
@@ -7343,6 +7367,21 @@ Object.assign(actions, {
         } else aiNote = '（' + r.note + '）';
       }
     }
+    for (let k = 0; k < sel.idx.length; k++) {
+      if (blocksHaveContent(blocks[k])) continue;
+      status('此頁沒有文字層，OCR 辨識中（第 ' + (sel.idx[k] + 1) + ' 頁）…');
+      try {
+        const items = await ocrItemsForExport(pages[sel.idx[k]]);
+        if (items.length) {
+          blocks[k] = window.V7Core.itemsToBlocks(items);
+          aiNote = '（OCR 辨識）';
+        }
+      } catch (e) { /* 下方統一明說 */ }
+    }
+    if (!blocks.some(blocksHaveContent)) {
+      status('Word 匯出失敗：這份 PDF 沒有文字層，AI/OCR 也辨識不到內容，未產生空檔。請啟動視覺模型後再試。');
+      return;
+    }
     const bytes = await window.V7Core.buildDocxLayout(window.JSZip, blocks, metadata.title || '文件');
     const saved = await window.api.saveFile(bytes, defaultSaveName('').replace(/\.pdf$/, '.docx'));
     status(saved ? 'Word 已匯出' + aiNote + '：' + saved : '已取消');
@@ -7365,7 +7404,7 @@ Object.assign(actions, {
         const tbl = r.parsed && (r.parsed.blocks || []).find(b => b.kind === 'table' && b.rows && b.rows.length);
         if (tbl) {
           rows = tbl.rows.map(row => (Array.isArray(row) ? row : [row])
-            .map(c => c == null ? '' : String(c)));
+            .map(c => c == null ? '' : String(c.text != null ? c.text : c)));
           aiNote = '（AI 表格辨識）';
         } else aiNote = '（' + r.note + '）';
       }

@@ -389,9 +389,31 @@
         '"windows":[{"x1":0,"y1":0,"x2":0,"y2":0,"width_mm":0}],' +
         '"dimensions":[{"text":"","x":0,"y":0}],' + EQUIP_PROMPT + ',"scale_mm_per_px":0}' +
         '。座標用圖片像素，無法確定填 null，不要加說明文字。';
-    return '你是文件版面辨識助手。看這頁文件，只回 JSON：' +
+    return '你是文件版面辨識助手。看這頁文件，照原格式只回 JSON：' +
       '{"blocks":[{"kind":"heading|paragraph|list|table","level":1,"text":"",' +
-      '"rows":[["儲存格"]]}]}。表格逐格填 rows，無法確定填 null，不要加說明文字。';
+      '"style":{"align":"left|center|right","bold":false,"size":12,"color":"#RRGGBB","fill":"#RRGGBB"},' +
+      '"colWidths":[70,30],"rows":[[{"text":"儲存格","style":{"align":"left","bold":false,' +
+      '"color":"#RRGGBB","fill":"#RRGGBB","strike":false}}]]}]}。' +
+      '保留標題橫幅底色/字色/對齊、表格欄寬比例、表頭底色、金額靠右、刪除線與折扣顏色；' +
+      '兩欄價格表也是 table。表格逐格填 rows，無法確定填 null，不要加說明文字。';
+  }
+  function sanitizeStyle(st) {
+    if (!st || typeof st !== 'object') return null;
+    var out = {};
+    if (['left', 'center', 'right'].indexOf(st.align) >= 0) out.align = st.align;
+    ['bold', 'italic', 'strike'].forEach(function (k) { if (st[k]) out[k] = true; });
+    if (typeof st.size === 'number' && isFinite(st.size))
+      out.size = Math.min(48, Math.max(7, st.size));
+    ['color', 'fill'].forEach(function (k) {
+      var m = String(st[k] || '').trim().match(/^#?([0-9a-fA-F]{6})$/);
+      if (m) out[k] = m[1].toUpperCase();
+    });
+    return Object.keys(out).length ? out : null;
+  }
+  function sanitizeCell(c) {
+    if (c && typeof c === 'object')
+      return { text: c.text == null ? '' : String(c.text), style: sanitizeStyle(c.style) };
+    return { text: c == null ? '' : String(c), style: null };
   }
   function parseAiStructure(text, kind) {
     if (!text) return null;
@@ -422,6 +444,19 @@
     obj.blocks = obj.blocks.filter(function (b) {
       return b && ['heading', 'paragraph', 'list', 'table'].indexOf(b.kind) >= 0 &&
         (b.kind === 'table' ? Array.isArray(b.rows) : typeof b.text === 'string');
+    }).map(function (b) {
+      b.style = sanitizeStyle(b.style);
+      if (b.kind === 'table') {
+        b.rows = b.rows.map(function (r) {
+          return (Array.isArray(r) ? r : [r]).map(sanitizeCell);
+        });
+        if (Array.isArray(b.colWidths))
+          b.colWidths = b.colWidths.map(Number).filter(function (n) {
+            return isFinite(n) && n > 0;
+          }).slice(0, 16);
+        if (!b.colWidths || !b.colWidths.length) delete b.colWidths;
+      }
+      return b;
     });
     return obj.blocks.length ? obj : null;
   }
@@ -438,12 +473,21 @@
       if (b.kind === 'list') { if (b.text) listBuf.push(String(b.text)); return; }
       flushList();
       if (b.kind === 'heading')
-        out.push({ type: 'heading', level: Math.min(3, Math.max(1, b.level || 1)), text: String(b.text || '') });
-      else if (b.kind === 'table' && Array.isArray(b.rows))
-        out.push({ type: 'table', rows: b.rows.map(function (r) {
-          return (Array.isArray(r) ? r : [r]).map(function (c) { return c == null ? '' : String(c); });
-        }) });
-      else if (b.text) out.push({ type: 'paragraph', text: String(b.text) });
+        out.push({ type: 'heading', level: Math.min(3, Math.max(1, b.level || 1)),
+          text: String(b.text || ''), style: sanitizeStyle(b.style) });
+      else if (b.kind === 'table' && Array.isArray(b.rows)) {
+        var rows = [], rowStyles = [];
+        b.rows.forEach(function (r) {
+          var cells = (Array.isArray(r) ? r : [r]).map(sanitizeCell);
+          rows.push(cells.map(function (c) { return c.text; }));
+          rowStyles.push(cells.map(function (c) { return c.style; }));
+        });
+        out.push({ type: 'table', rows: rows, rowStyles: rowStyles,
+          colWidths: Array.isArray(b.colWidths) ? b.colWidths : null,
+          style: sanitizeStyle(b.style) });
+      }
+      else if (b.text) out.push({ type: 'para', text: String(b.text),
+        style: sanitizeStyle(b.style) });
     });
     flushList();
     return out.filter(function (b) { return b.type === 'table' ? b.rows.length : (b.items || b.text); });

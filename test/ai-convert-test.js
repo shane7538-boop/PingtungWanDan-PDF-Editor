@@ -155,4 +155,24 @@ const back = Dxf.parseDxf(dxfText);
 ok(back.entities.length === 1 + 17, 'dxf roundtrip expanded ' + back.entities.length);
 ok(back.entities.some(e => e.layer === 'EQUIP'), 'dxf roundtrip equip layer');
 
+// #238 報價單：AI 樣式（橫幅底色/欄寬/金額靠右/刪除線）保留到 Word blocks
+const quoteAi = C.parseAiStructure(JSON.stringify({ blocks: [
+  { kind: 'heading', level: 1, text: '報價單 報價-2025-001',
+    style: { align: 'center', color: '#FFFFFF', fill: '#0E6B87', size: 20 } },
+  { kind: 'table', colWidths: [75, 25], rows: [
+    [{ text: '描述', style: { bold: true, fill: '#F2F2F2' } },
+     { text: '價格', style: { bold: true, align: 'right', fill: '#F2F2F2' } }],
+    ['安裝冷氣', { text: '$332.50', style: { align: 'right' } }],
+    [{ text: '原價', style: { strike: true, color: '#FF0000' } }, '$160.00'],
+  ] },
+]}), 'doc');
+ok(quoteAi && quoteAi.blocks[0].style.fill === '0E6B87', 'ai banner fill kept');
+const quoteBlocks = C.structureToBlocks(quoteAi);
+ok(quoteBlocks[1].type === 'table' && quoteBlocks[1].colWidths[0] === 75 &&
+   quoteBlocks[1].rows[1][1] === '$332.50' &&
+   quoteBlocks[1].rowStyles[1][1].align === 'right' &&
+   quoteBlocks[1].rowStyles[2][0].strike === true, 'ai table style to blocks');
+ok(C.aiPrompt('doc').includes('colWidths') && C.aiPrompt('doc').includes('兩欄價格表'),
+  'doc prompt asks style');
+
 console.log('ai-convert-test: ' + n + ' passed');
