@@ -145,12 +145,21 @@ function snapshot() {
 let docDirty = false;
 function markDirty() { docDirty = true; const el = $('#docname'); if (el && el.textContent && !el.textContent.endsWith(' *')) el.textContent += ' *'; }
 function markClean() { docDirty = false; const el = $('#docname'); if (el) el.textContent = el.textContent.replace(/ \*$/, ''); }
+/* 歷史項目同時記住 sources 參照：壓平會把目前文件換成壓平後的新來源，
+   Ctrl+Z 要能把來源一起換回來，否則頁面註解回來了、底層卻還是壓平檔。
+   sources 只存參照陣列（不複製 bytes），成本低。 */
+function historyEntry() { return { json: snapshot(), sources: sources.slice() }; }
 function pushHistory() {
-  undoStack.push(snapshot());
+  undoStack.push(historyEntry());
   if (undoStack.length > 60) undoStack.shift();
   redoStack = [];
 }
-function restore(json) {
+function restore(entry) {
+  let json = entry;
+  if (entry && typeof entry === 'object') {
+    if (Array.isArray(entry.sources)) sources = entry.sources.slice();
+    json = entry.json;
+  }
   const s = JSON.parse(json);
   pages = s.pages; formValues = s.formValues; metadata = s.metadata; extras = s.extras || freshExtras();
   (extras.attachments || []).forEach(a => {
@@ -160,8 +169,8 @@ function restore(json) {
   selectedId = null; multiSel.clear();
   refreshAll(); buildFormPanel(); buildAnnotList(); renderOutline(); updateProps();
 }
-function undo() { if (activeDoc < 0 || !undoStack.length) return; redoStack.push(snapshot()); restore(undoStack.pop()); status('已復原'); }
-function redo() { if (activeDoc < 0 || !redoStack.length) return; undoStack.push(snapshot()); restore(redoStack.pop()); status('已重做'); }
+function undo() { if (activeDoc < 0 || !undoStack.length) return; redoStack.push(historyEntry()); restore(undoStack.pop()); status('已復原'); }
+function redo() { if (activeDoc < 0 || !redoStack.length) return; undoStack.push(historyEntry()); restore(redoStack.pop()); status('已重做'); }
 
 /* ---------- 分頁文件 ---------- */
 function saveDocState() {
@@ -6917,15 +6926,49 @@ Object.assign(actions, {
   },
   flattenAll: async () => {
     if (!needDoc()) return;
-    const ok = await showModal('壓平另存',
-      '<p>把註解、表單填寫與圖章壓進頁面內容，另存成定版檔。</p>' +
-      '<p><b>壓平後不可逆</b>：定版檔的註解與表單不能再編輯或填寫，連結會移除，數位簽章會失效。</p>' +
-      '<p>原檔不會被覆蓋，目前開啟的文件也不會切換到定版檔。</p>',
-      '壓平另存');
+    /* #243 wang：壓平不要強制存檔。壓平直接套用到目前開啟的文件，
+       不跳存檔視窗；要不要存、存原檔或另存，由使用者自己決定。
+       壓平前狀態進歷史，Ctrl+Z 可回到壓平前（來源一起還原）。 */
+    const redactCount = pages.reduce((n, pg) => n + (pg.anns || []).filter(a => a.type === 'redact').length, 0);
+    const ok = await showModal('壓平',
+      '<p>把註解、表單填寫與圖章壓進頁面內容，直接套用到目前開啟的文件。</p>' +
+      '<p><b>壓平後</b>：註解與表單不能再編輯或填寫，連結會移除，數位簽章會失效。</p>' +
+      '<p>不會跳存檔視窗，也不會覆蓋原檔；壓平後可按 Ctrl+Z 回到壓平前，要保存再自己按存檔或另存新檔。</p>' +
+      (redactCount
+        ? '<p><b>注意</b>：文件有 ' + redactCount + ' 個「標記遮蔽」黑框尚未套用，' +
+          '壓平只會把黑框固定在頁面上，黑框下面的原文仍然存在、搜尋得到。' +
+          '機密內容請先「保護 → 套用遮蔽」永久移除。</p>'
+        : ''),
+      '壓平');
     if (!ok) return;
-    const saved = await saveAs(null, defaultSaveName('-壓平'),
-      { flattenAll: true, flattenForms: true, keepWorkingFile: true });
-    if (saved) status('已壓平另存（註解、表單與圖章固定在頁面上）');
+    status('壓平中…');
+    try {
+      const bytes = await buildOutput(null, { flattenAll: true, flattenForms: true });
+      const name = (docs[activeDoc] && docs[activeDoc].name) ||
+        (sources[0] && sources[0].name) || '文件.pdf';
+      const path = sources[0] ? sources[0].path : null;
+      const src = await loadSource(name, bytes, path);
+      if (src.pageCount !== pages.length)
+        throw new Error('壓平後頁數不一致（' + src.pageCount + ' / ' + pages.length + '），已取消壓平');
+      pushHistory();
+      const keepIds = pages.map(pg => pg.id);
+      sources = [src];
+      pages = Array.from({ length: src.pageCount }, (_, i) =>
+        ({ id: keepIds[i] != null ? keepIds[i] : uid++, src: 0, srcIndex: i, blank: false, rot: 0, anns: [] }));
+      formValues = { 0: {} };
+      /* 已烘進頁面的東西清掉，避免之後存檔重複套用：
+         浮水印、頁首頁尾、附件、新欄位值。書籤保留（存檔時重寫大綱，不疊加）。 */
+      extras = Object.assign({}, extras, {
+        watermark: null, headerFooter: null, attachments: [], newFieldValues: {}
+      });
+      selectedId = null; multiSel.clear(); selection = null;
+      markDirty();
+      refreshAll(); buildFormPanel(); buildAnnotList(); buildAttachPanel(); renderOutline(); updateProps();
+      status('已壓平（註解、表單與圖章固定在頁面上）；尚未存檔，可按 Ctrl+Z 回到壓平前');
+    } catch (err) {
+      console.error(err);
+      status('壓平失敗：' + err.message);
+    }
   }
 });
 
