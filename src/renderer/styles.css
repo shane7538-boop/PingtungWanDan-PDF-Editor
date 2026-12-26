@@ -912,7 +912,7 @@ body.rb-fit-3 .rb-ctl-grid select{max-width:76px}
 
 
 /* #238 Office 轉換群組（wang 核准設計圖）：Word/Excel 大按鈕直接點，
-   淺色卡片底＋彩色自製圖示＋副標，放在 CAD 群組左邊。 */
+   淺色卡片底＋彩色自製圖示＋副標，轉換頁籤。 */
 .office-convert-group .group-body{gap:6px}
 .rb-lg.office-convert-btn{min-width:92px;padding:6px 8px 4px;border-radius:8px;gap:2px}
 .rb-lg.office-word{background:#eff6ff;border-color:#bfdbfe}
