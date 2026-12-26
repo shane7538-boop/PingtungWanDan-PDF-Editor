@@ -104,6 +104,18 @@ const SAMPLE_DXF = [
   const dwgPdf = await DxfCore.entitiesToPdf(PDFLib, back.entities, {});
   ok(dwgPdf.length > 1000, 'DWG -> PDF');
 
+  console.log('頁面旋轉（建築施工圖 rotation=90）');
+  const rotVec = { paths: [{ subpaths: [[[0, 0], [842, 1191]]], closed: false, stroke: [0,0,0], fill: null }], images: 0 };
+  const rotEnts = DxfCore.pdfPageToEntities(rotVec,
+    [{ str: '平面圖', transform: [0, 10, -10, 0, 100, 200] }], 0, 0,
+    { rotation: 90, width: 842, height: 1191 });
+  const rl = rotEnts.find(e => e.type === 'line');
+  ok(rl && near(rl.x1, 0, 0.1) && near(rl.y1, 842, 0.1) && near(rl.x2, 1191, 0.1) && near(rl.y2, 0, 0.1),
+    'rot90 線條轉正 ' + JSON.stringify(rl));
+  const rt = rotEnts.find(e => e.type === 'text');
+  ok(rt && near(rt.x, 200, 0.1) && near(rt.y, 742, 0.1) && near(rt.rotation, 0, 0.01),
+    'rot90 文字可讀（水平） ' + JSON.stringify(rt));
+
   console.log('錯誤處理');
   let threw = false;
   try { DxfCore.dwgBytesToEntities(AcadTs, new Uint8Array([1, 2, 3])); } catch (e) { threw = true; }

@@ -506,13 +506,25 @@
     }
     return { paths: paths, images: images };
   }
-  function pdfPageToEntities(vec, textItems, pageIndex, yOffset) {
+  // pageGeom: {rotation, width, height}（未旋轉頁面尺寸）。
+  // 建築施工圖常以 rotation=90 存放；不套用旋轉，DXF 圖面會躺著、文字直排。
+  function pdfPageToEntities(vec, textItems, pageIndex, yOffset, pageGeom) {
     var entities = [];
     var vLayer = 'PDF向量-第' + (pageIndex + 1) + '頁';
     var tLayer = 'PDF文字-第' + (pageIndex + 1) + '頁';
+    var rot = pageGeom ? ((pageGeom.rotation % 360) + 360) % 360 : 0;
+    var pw = pageGeom ? pageGeom.width : 0, ph = pageGeom ? pageGeom.height : 0;
+    function xf(p) {
+      var x = p[0], y = p[1];
+      if (rot === 90) return [y, pw - x + (yOffset || 0)];
+      if (rot === 180) return [pw - x, ph - y + (yOffset || 0)];
+      if (rot === 270) return [ph - y, x + (yOffset || 0)];
+      return [x, y + (yOffset || 0)];
+    }
+    var rotAdj = rot === 90 ? -Math.PI / 2 : rot === 180 ? Math.PI : rot === 270 ? Math.PI / 2 : 0;
     vec.paths.forEach(function (path) {
       path.subpaths.forEach(function (sp) {
-        var pts = sp.map(function (p) { return [p[0], p[1] + (yOffset || 0)]; });
+        var pts = sp.map(xf);
         if (pts.length === 2 && !path.closed)
           entities.push({ type: 'line', layer: vLayer, color: path.stroke || path.fill || [0, 0, 0],
             x1: pts[0][0], y1: pts[0][1], x2: pts[1][0], y2: pts[1][1] });
@@ -525,9 +537,10 @@
       if (!it.str || !it.str.trim()) return;
       var tr = it.transform || [1, 0, 0, 1, 0, 0];
       var size = Math.hypot(tr[2], tr[3]) || it.height || 10;
+      var tp = xf([tr[4], tr[5]]);
       entities.push({ type: 'text', layer: tLayer, color: [0, 0, 0],
-        x: tr[4], y: tr[5] + (yOffset || 0), height: size,
-        rotation: Math.atan2(tr[1], tr[0]), text: it.str });
+        x: tp[0], y: tp[1], height: size,
+        rotation: Math.atan2(tr[1], tr[0]) + rotAdj, text: it.str });
     });
     return entities;
   }

@@ -7101,7 +7101,7 @@ Object.assign(actions, {
     const ok = await showModal('PDF 轉 CAD（DXF / DWG）',
       '<div class="row"><label>輸出格式</label><select id="cad-fmt">' +
       '<option value="dxf">DXF（通用交換格式）</option><option value="dwg">DWG（R2018）</option></select></div>' +
-      '<div class="row"><label>頁面範圍</label><input id="cad-range" type="text" value="1-' + pages.length + '"></div>' +
+      '<div class="row"><label>頁面範圍</label><input id="cad-range" type="text" value="' + (current + 1) + '"><span class="hint">預設目前頁；整份施工圖頁數多時全轉會很慢、檔案很大</span></div>' +
       '<div class="row"><label>圖種</label><select id="cad-kind">' +
       '<option value="auto">自動判斷</option><option value="arch">建築圖（牆/門/窗/尺寸）</option>' +
       '<option value="flow">流程圖（框/菱形/箭頭）</option></select></div>' +
@@ -7173,7 +7173,8 @@ Object.assign(actions, {
             aiNote = '，AI 掃描辨識 ' + ae.entities.length + ' 個圖元';
           } else aiNote = '，' + r.note;
         } else {
-          entities = entities.concat(window.DxfCore.pdfPageToEntities(vec, items, i, yOffset));
+          entities = entities.concat(window.DxfCore.pdfPageToEntities(vec, items, i, yOffset,
+            { rotation: page.rotate || 0, width: page.view[2] - page.view[0], height: page.view[3] - page.view[1] }));
         }
         yOffset -= (vp.height + 50);
       }

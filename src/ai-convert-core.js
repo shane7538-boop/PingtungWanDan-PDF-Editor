@@ -181,7 +181,8 @@
         var dist = Math.hypot(g.mx - d.x, g.my - d.y);
         if (dist < 60 && (!best || dist < best.dist)) best = { len: g.len, dist: dist };
       });
-      if (best) ratios.push(mm / best.len);
+      // 比例合理性：建築圖常見 1:20~1:500，mm/pt 約 7~180；太小多半抓到非尺寸線，丟棄避免誤導
+      if (best) { var r0 = mm / best.len; if (r0 >= 5 && r0 <= 250) ratios.push(r0); }
     });
     if (!ratios.length) return null;
     ratios.sort(function (a, b) { return a - b; });
