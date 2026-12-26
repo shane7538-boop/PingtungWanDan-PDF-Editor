@@ -223,9 +223,97 @@
     return obj.blocks.length ? obj : null;
   }
 
+  /* ---------- 第二期：AI 結構 -> 既有 blocks 格式（Word 匯出用） ---------- */
+  function structureToBlocks(structure) {
+    var blocks = (structure && structure.blocks) || structure || [];
+    var out = [], listBuf = [];
+    function flushList() {
+      if (listBuf.length) { out.push({ type: 'list', items: listBuf }); listBuf = []; }
+    }
+    (Array.isArray(blocks) ? blocks : []).forEach(function (b) {
+      if (!b) return;
+      if (b.kind === 'list') { if (b.text) listBuf.push(String(b.text)); return; }
+      flushList();
+      if (b.kind === 'heading')
+        out.push({ type: 'heading', level: Math.min(3, Math.max(1, b.level || 1)), text: String(b.text || '') });
+      else if (b.kind === 'table' && Array.isArray(b.rows))
+        out.push({ type: 'table', rows: b.rows.map(function (r) {
+          return (Array.isArray(r) ? r : [r]).map(function (c) { return c == null ? '' : String(c); });
+        }) });
+      else if (b.text) out.push({ type: 'paragraph', text: String(b.text) });
+    });
+    flushList();
+    return out.filter(function (b) { return b.type === 'table' ? b.rows.length : (b.items || b.text); });
+  }
+
+  /* ---------- 第二期：掃描圖 AI 辨識 -> CAD 圖元 ----------
+     ai: parseAiStructure(text,'arch') 結果，座標為圖片像素（左上原點）。
+     opts: {imgW,imgH,pageW,pageH,yOffset} 換算到頁面 pt（左下原點）。
+     牆畫雙線、窗畫三線、門畫弧+門扇、尺寸畫 DIM 文字；座標不合法
+     （非數字/超出圖面 1.5 倍）一律丟棄，不把幻覺寫進 DXF。 */
+  function archAiToEntities(ai, opts) {
+    opts = opts || {};
+    var imgW = opts.imgW || 1, imgH = opts.imgH || 1;
+    var pageW = opts.pageW || imgW, pageH = opts.pageH || imgH;
+    var yOff = opts.yOffset || 0;
+    var sx = pageW / imgW, sy = pageH / imgH;
+    var mmPerPx = ai && ai.scale_mm_per_px > 0 ? ai.scale_mm_per_px : null;
+    function num(v) { return typeof v === 'number' && isFinite(v) ? v : null; }
+    function pt(x, y) {
+      x = num(x); y = num(y);
+      if (x === null || y === null) return null;
+      if (x < -imgW * 0.5 || x > imgW * 1.5 || y < -imgH * 0.5 || y > imgH * 1.5) return null;
+      return { x: x * sx, y: pageH - y * sy + yOff };
+    }
+    function offsetLines(p1, p2, halfGap, layer, n) {
+      var dx = p2.x - p1.x, dy = p2.y - p1.y, len = Math.hypot(dx, dy);
+      if (len < 1) return [];
+      var nx = -dy / len, ny = dx / len, out = [];
+      var offs = n === 3 ? [-halfGap, 0, halfGap] : [-halfGap, halfGap];
+      offs.forEach(function (o) {
+        out.push({ type: 'line', layer: layer,
+          x1: p1.x + nx * o, y1: p1.y + ny * o,
+          x2: p2.x + nx * o, y2: p2.y + ny * o });
+      });
+      return out;
+    }
+    var entities = [], counts = {};
+    function add(list) { list.forEach(function (e) {
+      entities.push(e); counts[e.layer] = (counts[e.layer] || 0) + 1; }); }
+    ((ai && ai.walls) || []).forEach(function (w) {
+      var p1 = pt(w.x1, w.y1), p2 = pt(w.x2, w.y2);
+      if (!p1 || !p2) return;
+      var thickPx = (w.thickness_mm > 0 && mmPerPx) ? w.thickness_mm / mmPerPx : 10;
+      add(offsetLines(p1, p2, Math.max(1.5, thickPx * sx / 2), 'WALL', 2));
+    });
+    ((ai && ai.windows) || []).forEach(function (w) {
+      var p1 = pt(w.x1, w.y1), p2 = pt(w.x2, w.y2);
+      if (!p1 || !p2) return;
+      add(offsetLines(p1, p2, 4, 'WINDOW', 3));
+    });
+    ((ai && ai.doors) || []).forEach(function (d) {
+      var c = pt(d.x, d.y);
+      if (!c) return;
+      var widthPx = (d.width_mm > 0 && mmPerPx) ? d.width_mm / mmPerPx : 60;
+      var r = Math.max(8, widthPx * sx);
+      var dir = d.swing === 'left' ? -1 : 1;
+      add([{ type: 'arc', layer: 'DOOR', cx: c.x, cy: c.y, r: r,
+             start: dir > 0 ? 0 : Math.PI / 2, end: dir > 0 ? Math.PI / 2 : Math.PI },
+           { type: 'line', layer: 'DOOR', x1: c.x, y1: c.y, x2: c.x + dir * r, y2: c.y }]);
+    });
+    ((ai && ai.dimensions) || []).forEach(function (d) {
+      var p = pt(d.x, d.y);
+      var t = String(d.text == null ? '' : d.text).trim();
+      if (!p || !t) return;
+      add([{ type: 'text', layer: 'DIM', x: p.x, y: p.y, height: 10, rotation: 0, text: t }]);
+    });
+    return { entities: entities, counts: counts };
+  }
+
   var api = { classifyCellValue: classifyCellValue, itemsToTable: itemsToTable,
     blocksToStructure: blocksToStructure, classifyArchEntities: classifyArchEntities,
-    estimateScale: estimateScale, aiPrompt: aiPrompt, parseAiStructure: parseAiStructure };
+    estimateScale: estimateScale, aiPrompt: aiPrompt, parseAiStructure: parseAiStructure,
+    structureToBlocks: structureToBlocks, archAiToEntities: archAiToEntities };
   global.AiConvertCore = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

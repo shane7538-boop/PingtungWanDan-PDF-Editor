@@ -57,4 +57,30 @@ ok(C.parseAiStructure('不是JSON', 'doc') === null, 'ai reject');
 ok(C.parseAiStructure('{"walls":[]}', 'arch').doors.length === 0, 'ai arch defaults');
 ok(C.aiPrompt('arch').includes('walls'), 'prompt');
 
+// 第二期：AI 結構 -> blocks（連續 list 合併、表格字串化）
+const bl = C.structureToBlocks({ blocks: [
+  { kind: 'heading', level: 9, text: '題' },
+  { kind: 'list', text: '一' }, { kind: 'list', text: '二' },
+  { kind: 'table', rows: [['a', 1], ['b', null]] },
+  { kind: 'paragraph', text: '文' },
+]});
+ok(bl[0].level === 3 && bl[1].type === 'list' && bl[1].items.length === 2, 'structure blocks');
+ok(bl[2].rows[0][1] === '1' && bl[2].rows[1][1] === '', 'table stringify');
+
+// 第二期：掃描 AI 辨識 -> 圖元（牆雙線/窗三線/門弧扇/尺寸，y 翻轉，幻覺丟棄）
+const aiArch = C.parseAiStructure(JSON.stringify({
+  walls: [{ x1: 0, y1: 100, x2: 400, y2: 100, thickness_mm: 120 },
+          { x1: 99999, y1: 0, x2: 0, y2: 0 }],
+  windows: [{ x1: 100, y1: 100, x2: 220, y2: 100, width_mm: 1200 }],
+  doors: [{ x: 300, y: 100, width_mm: 900, swing: 'right' }],
+  dimensions: [{ text: '4000', x: 200, y: 60 }],
+  scale_mm_per_px: 10,
+}), 'arch');
+const ae = C.archAiToEntities(aiArch, { imgW: 800, imgH: 600, pageW: 800, pageH: 600 });
+ok(ae.counts.WALL === 2 && ae.counts.WINDOW === 3, 'ai wall/window ' + JSON.stringify(ae.counts));
+ok(ae.counts.DOOR === 2 && ae.counts.DIM === 1, 'ai door/dim');
+const wallLine = ae.entities.find(e => e.layer === 'WALL');
+ok(Math.abs(wallLine.y1 - 500) < 10, 'y flipped to page coords ' + wallLine.y1);
+ok(C.archAiToEntities(null, {}).entities.length === 0, 'null safe');
+
 console.log('ai-convert-test: ' + n + ' passed');
