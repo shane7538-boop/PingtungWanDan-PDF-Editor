@@ -7227,7 +7227,7 @@ Object.assign(actions, {
             '<div class="row"><input type="checkbox" id="eq-use-' + gi + '" checked>' +
             '<label>' + esc(g.label) + '（' + esc(g.name) + '）× ' + g.count + '</label>' +
             (g.uncertain ? '<span class="hint" style="background:#fff3cd">不確定 ' + g.uncertain + ' 個，請核對</span>' : '') +
-            '<select id="eq-type-' + gi + '">' + typeOpts + '</select></div>').join('');
+            '<select id="eq-type-' + gi + '">' + typeOptsFor(g.type) + '</select></div>').join('');
           const okEq = await showModal('設備圖塊清單',
             '<p class="hint">同類設備圖示共用一個圖塊插入。取消勾選可刪誤判，右側可改分類。</p>' + rows);
           if (!okEq) { status('PDF 轉 CAD：已取消'); return; }

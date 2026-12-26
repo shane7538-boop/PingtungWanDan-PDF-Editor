@@ -155,4 +155,9 @@ const back = Dxf.parseDxf(dxfText);
 ok(back.entities.length === 1 + 17, 'dxf roundtrip expanded ' + back.entities.length);
 ok(back.entities.some(e => e.layer === 'EQUIP'), 'dxf roundtrip equip layer');
 
+// 回歸 #238：設備圖塊清單下拉曾誤用未定義 typeOpts，轉 CAD 直接失敗
+const appSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'src', 'renderer', 'app.js'), 'utf8');
+ok(appSrc.includes("typeOptsFor(g.type)"), 'equip type select uses typeOptsFor(g.type)');
+ok(!/[^A-Za-z]typeOpts[^A-Za-z]/.test(appSrc.replace(/typeOptsFor/g, '')), 'no bare undefined typeOpts in app.js');
+
 console.log('ai-convert-test: ' + n + ' passed');
