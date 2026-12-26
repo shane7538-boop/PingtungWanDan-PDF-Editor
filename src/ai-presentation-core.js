@@ -10,12 +10,68 @@
     intro: { label: '介紹簡報', flow: '亮點、圖表、結論' },
     report: { label: '報告簡報', flow: '背景、現況、分析、結論、建議' }
   };
-  var STYLES = {
-    blue: { label: '簡潔藍', bg: 'FFFFFF', accent: '2563EB', title: '1E3A8A', text: '1F2937' },
-    dark: { label: '深色科技', bg: '111827', accent: '38BDF8', title: 'F9FAFB', text: 'E5E7EB' },
-    green: { label: '清新綠', bg: 'FFFFFF', accent: '16A34A', title: '14532D', text: '1F2937' },
-    orange: { label: '暖色橘', bg: 'FFFBEB', accent: 'EA580C', title: '7C2D12', text: '292524' }
-  };
+  var TEMPLATE_CATEGORIES = [
+    { id: 'teaching', label: '教學' }, { id: 'business', label: '商務' },
+    { id: 'tech', label: '科技' }, { id: 'engineering', label: '工程' },
+    { id: 'marketing', label: '行銷' }, { id: 'minimal', label: '極簡' }
+  ];
+  /* 36 種自製範本（wang 2026-12-26 v3 設計圖）：6 分類各 6 種，
+     配色與版型（top/side/cards/chart/circle/bottom）套用到 pptx。 */
+  var TEMPLATES = [
+    ['simple-blue', '簡潔藍', 'teaching', 'FFFFFF', '2563EB', '1E3A8A', '1F2937', 'top'],
+    ['classroom-fun', '課堂活潑', 'teaching', 'FDF4FF', '9333EA', '581C87', '374151', 'side'],
+    ['step-teaching', '步驟教學', 'teaching', 'F0FDF9', '0D9488', '134E4A', '1F2937', 'cards'],
+    ['blackboard', '黑板粉筆', 'teaching', '1F2937', 'FACC15', 'F9FAFB', 'E5E7EB', 'bottom'],
+    ['kids-colorful', '兒童繽紛', 'teaching', 'FFF7ED', 'EC4899', '9D174D', '374151', 'circle'],
+    ['training-pro', '培訓專業', 'teaching', 'EFF6FF', '0284C7', '0C4A6E', '1F2937', 'chart'],
+    ['corporate', '企業商務', 'business', 'FFFFFF', '1D4ED8', '172554', '1F2937', 'side'],
+    ['annual-report', '年度報告', 'business', 'F8FAFC', '334155', '0F172A', '334155', 'top'],
+    ['proposal', '提案簡報', 'business', 'F0FDFA', '0891B2', '164E63', '1F2937', 'cards'],
+    ['finance-chart', '財務圖表', 'business', 'F0FDF4', '16A34A', '14532D', '1F2937', 'chart'],
+    ['executive', '高階匯報', 'business', 'FAFAF9', '44403C', '1C1917', '44403C', 'bottom'],
+    ['meeting-notes', '會議紀錄', 'business', 'EEF2FF', '6366F1', '312E81', '374151', 'circle'],
+    ['dark-tech', '深色科技', 'tech', '111827', '38BDF8', 'F9FAFB', 'E5E7EB', 'side'],
+    ['ai-future', 'AI 未來', 'tech', 'FDF4FF', '7C3AED', '4C1D95', '374151', 'circle'],
+    ['product-launch', '產品發表', 'tech', '030712', 'F97316', 'F9FAFB', 'E5E7EB', 'side'],
+    ['data-dashboard', '數據儀表', 'tech', 'ECFEFF', '0369A1', '082F49', '1F2937', 'chart'],
+    ['cyber-security', '網路資安', 'tech', 'FFF1F2', 'E11D48', '881337', '374151', 'cards'],
+    ['innovation-violet', '創新藍紫', 'tech', 'EEF2FF', '4F46E5', '1E1B4B', '374151', 'bottom'],
+    ['engineering-blueprint', '工程藍圖', 'engineering', 'EFF6FF', '0891B2', '164E63', '1F2937', 'bottom'],
+    ['architecture', '建築設計', 'engineering', 'FAFAF9', '78716C', '292524', '44403C', 'top'],
+    ['construction-progress', '施工進度', 'engineering', 'FFFBEB', 'EA580C', '7C2D12', '292524', 'chart'],
+    ['mep-systems', '機電系統', 'engineering', 'F0FDFA', '0F766E', '134E4A', '1F2937', 'cards'],
+    ['safety-audit', '安全稽核', 'engineering', 'FEF2F2', 'DC2626', '7F1D1D', '374151', 'side'],
+    ['site-field', '工地現場', 'engineering', 'FEFCE8', 'A16207', '713F12', '44403C', 'circle'],
+    ['warm-orange', '暖色橘', 'marketing', 'FFFBEB', 'EA580C', '7C2D12', '292524', 'top'],
+    ['promotion', '促銷活動', 'marketing', 'FFF1F2', 'F43F5E', '881337', '374151', 'circle'],
+    ['social-post', '社群貼文', 'marketing', 'FDF4FF', 'C026D3', '701A75', '374151', 'cards'],
+    ['brand-story', '品牌故事', 'marketing', 'FDF6EC', 'B45309', '78350F', '44403C', 'side'],
+    ['product-catalog', '產品型錄', 'marketing', 'F0FDF9', '059669', '064E3B', '1F2937', 'chart'],
+    ['event-plan', '活動企劃', 'marketing', 'EFF6FF', '2563EB', '1E3A8A', '374151', 'bottom'],
+    ['minimal-white', '極簡白', 'minimal', 'FFFFFF', '111827', '111827', '4B5563', 'top'],
+    ['whitespace-big', '留白大字', 'minimal', 'FFFFFF', '9CA3AF', '111827', '6B7280', 'bottom'],
+    ['black-white', '黑白', 'minimal', '111827', 'F9FAFB', 'F9FAFB', 'D1D5DB', 'side'],
+    ['thin-gray', '細線灰階', 'minimal', 'F9FAFA', '6B7280', '1F2937', '4B5563', 'top'],
+    ['big-headline', '大標題', 'minimal', 'FFFFFF', 'DC2626', '111827', '374151', 'circle'],
+    ['calm-cream', '靜謐米白', 'minimal', 'FAF7F0', 'A8A29E', '292524', '57534E', 'cards']
+  ].map(function (t) {
+    return { id: t[0], label: t[1], category: t[2], bg: t[3],
+      accent: t[4], title: t[5], text: t[6], layout: t[7] };
+  });
+  var QUICK_TAGS = ['強調安全', '適合新手', '多放圖片', '少字大圖',
+    '加常見問題', '正式商務風'];
+  function templateById(id) {
+    var legacy = { blue: 'simple-blue', dark: 'dark-tech',
+      green: 'finance-chart', orange: 'warm-orange' };
+    var want = legacy[id] || id;
+    return TEMPLATES.filter(function (t) { return t.id === want; })[0] ||
+      TEMPLATES[0];
+  }
+  /* 相容舊版風格鍵（blue/dark/green/orange） */
+  var STYLES = {};
+  ['blue', 'dark', 'green', 'orange'].forEach(function (k) {
+    STYLES[k] = templateById(k);
+  });
 
   function esc(s) {
     return String(s == null ? '' : s)
@@ -42,7 +98,10 @@
         '"bullets":["重點條列"],"notes":"講者備註","sourcePage":來源頁碼}]}。' +
         '共 ' + pages + ' 頁（含封面與結尾）。每頁條列 3 到 5 點、每點不超過 40 字，' +
         '只留重點不要整段複製原文。sourcePage 填內容主要來自 PDF 第幾頁（1 起算），' +
-        '不確定填 0。不要編造 PDF 沒有的數字或結論。' },
+        '不確定填 0。不要編造 PDF 沒有的數字或結論。' +
+        (opts.userPrompt ? '使用者提示（重點與樣式，優先照做，但不得編造）：' +
+          clean(opts.userPrompt, 500) + '。' : '') +
+        (opts.templateLabel ? '簡報範本風格：' + clean(opts.templateLabel, 40) + '。' : '') },
       { role: 'user', content: '文件名稱：' + (opts.docName || '文件') +
         '\n\nPDF 內容（【第 N 頁】為頁碼標記）：\n' + String(opts.text || '').slice(0, 60000) }
     ];
@@ -129,7 +188,7 @@
 
   /* 產生 pptx（16:9）：封面大標、內頁標題+條列+色條、講者備註、來源頁碼 */
   async function buildPptx(JSZip, deck) {
-    var style = STYLES[deck.style] || STYLES.blue;
+    var style = templateById(deck.template || deck.style);
     var slides = normalizeSlides(deck.slides, { slideCount: 30 });
     if (!slides.length) throw new Error('沒有投影片內容');
     var zip = new JSZip();
@@ -234,14 +293,40 @@
       '><a:solidFill><a:srgbClr val="' + color + '"/></a:solidFill></a:rPr>' +
       '<a:t>' + esc(text) + '</a:t></a:r></a:p>';
   }
+
+  function rectShape(id, name, x, y, cx, cy, color, geom) {
+    return '<p:sp><p:nvSpPr><p:cNvPr id="' + id + '" name="' + name + '"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>' +
+      '<p:spPr><a:xfrm><a:off x="' + x + '" y="' + y + '"/><a:ext cx="' + cx + '" cy="' + cy + '"/></a:xfrm>' +
+      '<a:prstGeom prst="' + (geom || 'rect') + '"><a:avLst/></a:prstGeom>' +
+      '<a:solidFill><a:srgbClr val="' + color + '"/></a:solidFill><a:ln><a:noFill/></a:ln></p:spPr>' +
+      '<p:txBody><a:bodyPr/><a:lstStyle/><a:p/></p:txBody></p:sp>';
+  }
+  /* 範本版型裝飾：頂條/側欄/底條/圓形/三卡片/圖表柱 */
+  function accentShapes(style) {
+    var a = style.accent;
+    switch (style.layout) {
+      case 'top': return rectShape(2, 'Accent', 0, 0, 12192000, 274320, a);
+      case 'bottom': return rectShape(2, 'Accent', 0, 6583680, 12192000, 274320, a);
+      case 'circle':
+        return rectShape(2, 'Accent', 10972800, 274320, 914400, 914400, a, 'ellipse') +
+          rectShape(6, 'Accent2', 274320, 5669280, 548640, 548640, a, 'ellipse');
+      case 'cards':
+        return [0, 1, 2].map(function (i) {
+          return rectShape(2 + i, 'Card' + i, 914400 + i * 3657600, 5943600,
+            3200400, 457200, a, 'roundRect');
+        }).join('');
+      case 'chart':
+        return [0, 1, 2, 3].map(function (i) {
+          var h = 457200 + i * 228600;
+          return rectShape(2 + i, 'Bar' + i, 9144000 + i * 640080,
+            6400800 - h, 457200, h, a);
+        }).join('');
+      default: return rectShape(2, 'Accent', 0, 0, 182880, 6858000, a);
+    }
+  }
   function slideXml(s, idx, style, deck) {
     var shapes = '';
-    /* 左側色條 */
-    shapes += '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Accent"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>' +
-      '<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="182880" cy="6858000"/></a:xfrm>' +
-      '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>' +
-      '<a:solidFill><a:srgbClr val="' + style.accent + '"/></a:solidFill><a:ln><a:noFill/></a:ln></p:spPr>' +
-      '<p:txBody><a:bodyPr/><a:lstStyle/><a:p/></p:txBody></p:sp>';
+    shapes += accentShapes(style);
     if (idx === 0) {
       shapes += textBox(3, 'Title', 914400, 2286000, 10363200, 1371600,
         para(s.title, 4000, true, style.title));
@@ -280,7 +365,9 @@
       '</p:spTree></p:cSld></p:notes>';
   }
 
-  var api = { TYPES: TYPES, STYLES: STYLES, clampPages: clampPages,
+  var api = { TYPES: TYPES, STYLES: STYLES, TEMPLATES: TEMPLATES,
+    TEMPLATE_CATEGORIES: TEMPLATE_CATEGORIES, QUICK_TAGS: QUICK_TAGS,
+    templateById: templateById, clampPages: clampPages,
     buildOutlineMessages: buildOutlineMessages, parseOutlineReply: parseOutlineReply,
     normalizeSlides: normalizeSlides, fallbackOutline: fallbackOutline, buildPptx: buildPptx };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

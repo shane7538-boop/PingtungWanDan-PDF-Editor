@@ -68,6 +68,20 @@ app.whenReady().then(async () => {
   await sleep(600);
   ok(await js(`!document.getElementById('modal-back').hidden &&
     !!document.getElementById('aipres-type')`), '開啟簡報設定對話框');
+  ok(await js(`document.querySelectorAll('.aipres-tpl').length === 36 &&
+    document.querySelectorAll('#aipres-filters .aipres-pill').length === 7 &&
+    !!document.getElementById('aipres-prompt')`),
+    '提示詞框＋36 範本格子＋分類篩選');
+  await clickAt('.aipres-tag[data-tag="強調安全"]');
+  ok(await js(`document.getElementById('aipres-prompt').value.includes('強調安全')`),
+    '快速標籤加進提示詞');
+  await clickAt('#aipres-filters [data-filter="engineering"]');
+  ok(await js(`[...document.querySelectorAll('.aipres-tpl')].filter(c=>!c.hidden).length === 6`),
+    '工程分類只顯示 6 種');
+  await clickAt('.aipres-tpl[data-template="engineering-blueprint"]');
+  ok(await js(`document.getElementById('aipres-template').value === 'engineering-blueprint' &&
+    document.querySelector('.aipres-tpl.selected').dataset.template === 'engineering-blueprint'`),
+    '點格子選中範本');
   await clickAt('#modal-ok');
   /* 無模型走退路大綱；等大綱預覽出現 */
   let rows = 0;
