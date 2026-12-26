@@ -15,7 +15,8 @@
     if ((m = s.match(/^(-?[\d,]+(?:\.\d+)?)\s*[%％]$/)))
       return { type: 'percent', value: parseFloat(m[1].replace(/,/g, '')) / 100, text: s };
     // 金額 NT$1,234 / $1,234.50 / 1,234元
-    if ((m = s.match(/^(?:NT\$|US\$|\$|¥|￥)\s*(-?[\d,]+(?:\.\d+)?)$/)) ||
+    if (((m = s.match(/^(-)?\s*(?:NT\$|US\$|\$|¥|￥)\s*(-?[\d,]+(?:\.\d+)?)$/)) &&
+         (m = [m[0], (m[1] ? '-' : '') + m[2]])) ||
         (m = s.match(/^(-?[\d,]+(?:\.\d+)?)\s*元$/)))
       return { type: 'currency', value: parseFloat(m[1].replace(/,/g, '')), text: s };
     // 日期 2026-12-26 / 2026/12/26 / 民國115/12/26
@@ -33,14 +34,73 @@
   }
   function pad2(n) { return String(n).length < 2 ? '0' + n : String(n); }
 
-  /* ---------- 文字項目 -> 表格（列聚類 + 欄切分 + 型別） ---------- */
-  // items: [{str,x,y,w,h}]（y 向下遞增的頁面座標皆可，只用相對關係）
+  /* ---------- 文字項目 -> 表格（列聚類 + 欄切分 + 型別 + 樣式） ----------
+     items 接受三種來源格式，統一正規化（#238 wang 範例重現）：
+     1) pageText 文字層 {str,transform,width,height,fontName}（y 為 PDF 左下原點）
+     2) OCR 字 {text,x,y,w,h}（y 為左上原點；opts.flipY 時 y 為左下原點）
+     3) 測試/幾何 {str,x,y,w,h,bold,size,color,fill}
+     舊版只讀 x/y，pageText 項目全變 x=0,y=0 壓成一列；圖片型 PDF
+     無文字層則整頁空白，匯出端改走 AI 視覺/OCR（見 app.js）。 */
+  function normalizeTextItem(i, opts) {
+    opts = opts || {};
+    var str = String(i && (i.str != null ? i.str : i.text) || '').trim();
+    if (!str) return null;
+    var x, y, w, h;
+    if (Array.isArray(i.transform)) {
+      x = i.transform[4] || 0; y = -(i.transform[5] || 0);
+      h = Math.abs(i.transform[3]) || i.height || 10; w = i.width || 0;
+    } else {
+      x = i.x || 0; y = opts.flipY ? -(i.y || 0) : (i.y || 0);
+      w = i.w || i.width || 0; h = i.h || i.height || 10;
+    }
+    var font = String(i.fontName || '');
+    return { str: str, x: x, y: y, w: w, h: h,
+      size: i.size || h, bold: !!i.bold || /bold|black|heavy/i.test(font),
+      italic: !!i.italic || /italic|oblique/i.test(font),
+      color: normColor(i.color), fill: normColor(i.fill),
+      align: normAlign(i.align), strike: !!i.strike };
+  }
+  function normColor(c) {
+    if (!c) return null;
+    var m = String(c).trim().match(/^#?([0-9a-fA-F]{6})$/);
+    return m ? m[1].toUpperCase() : null;
+  }
+  function normAlign(a) {
+    return ['left', 'center', 'right'].indexOf(a) >= 0 ? a : null;
+  }
+  function styledCell(text, style) {
+    var t = classifyCellValue(text);
+    var st = {};
+    style = style || {};
+    ['bold', 'italic', 'strike', 'wrap'].forEach(function (k) { if (style[k]) st[k] = true; });
+    if (style.size) st.size = Math.min(36, Math.max(8, Math.round(style.size * 10) / 10));
+    if (normColor(style.color)) st.color = normColor(style.color);
+    if (normColor(style.fill)) st.fill = normColor(style.fill);
+    st.align = normAlign(style.align) ||
+      ((t.type === 'number' || t.type === 'currency' || t.type === 'percent') ? 'right' : 'left');
+    st.valign = 'center';
+    if (style.border) st.border = style.border;
+    if (t.type === 'currency') st.numFmt = '"$"#,##0.00';
+    else if (t.type === 'percent') st.numFmt = '0.00%';
+    else if (t.type === 'date') st.numFmt = 'yyyy-mm-dd';
+    else if (t.type === 'number' && /[,.]/.test(String(text))) st.numFmt = '#,##0.00';
+    var cell = { text: String(text == null ? '' : text), style: st };
+    if (t.type === 'date') {
+      var dp = String(t.value).split('-');
+      cell.value = Math.round((Date.UTC(+dp[0], +dp[1] - 1, +dp[2]) -
+        Date.UTC(1899, 11, 30)) / 86400000);
+      cell.type = t.type;
+    } else if (t.type !== 'text' && t.type !== 'empty') {
+      cell.value = t.value; cell.type = t.type;
+    }
+    return cell;
+  }
   function itemsToTable(items, opts) {
     opts = opts || {};
-    var its = (items || []).filter(function (i) { return i && String(i.str || '').trim(); })
-      .map(function (i) { return { str: String(i.str).trim(), x: i.x || 0, y: i.y || 0, w: i.w || 0, h: i.h || 10 }; })
-      .sort(function (a, b) { return a.y - b.y || a.x - b.x; });
-    if (!its.length) return { rows: [], cols: 0, typedRows: [] };
+    var its = (items || []).map(function (i) { return normalizeTextItem(i, opts); })
+      .filter(Boolean).sort(function (a, b) { return a.y - b.y || a.x - b.x; });
+    if (!its.length) return { rows: [], cols: 0, typedRows: [], styledRows: [],
+      colWidths: [], rowHeights: [], merges: [] };
     var rowTol = opts.rowTol || 4;
     var rows = [];
     its.forEach(function (it) {
@@ -48,24 +108,170 @@
       if (r && Math.abs(it.y - r.y) <= Math.max(rowTol, it.h * 0.6)) r.items.push(it);
       else rows.push({ y: it.y, items: [it] });
     });
-    // 欄邊界：所有項目 x 起點聚類，間距 > colGap 視為新欄
+    /* 欄聚類：起點接近同欄；右緣對齊（金額靠右）即使起點差很多也同欄 */
     var colGap = opts.colGap || 18;
-    var starts = [];
+    var cols = [];
     its.forEach(function (it) {
-      if (!starts.some(function (s) { return Math.abs(s - it.x) <= colGap; })) starts.push(it.x);
+      var right = it.x + it.w;
+      var c = cols.find(function (c) {
+        return Math.abs(c.x - it.x) <= colGap ||
+          (it.w > 0 && Math.abs(c.right - right) <= colGap && Math.abs(c.x - it.x) <= 110);
+      });
+      if (!c) { c = { x: it.x, right: right }; cols.push(c); }
+      c.x = Math.min(c.x, it.x); c.right = Math.max(c.right, right);
     });
-    starts.sort(function (a, b) { return a - b; });
-    var out = rows.map(function (r) {
-      var cells = starts.map(function () { return ''; });
+    cols.sort(function (a, b) { return a.x - b.x; });
+    /* 欄數過多（每字一欄）時併到上限，保留最左欄界 */
+    var maxCols = opts.maxCols || 12;
+    if (cols.length > maxCols) cols = cols.slice(0, maxCols - 1)
+      .concat([{ x: cols[maxCols - 1].x, right: cols[cols.length - 1].right }]);
+    function colOf(it) {
+      var ci = 0, best = 1e18, right = it.x + it.w;
+      cols.forEach(function (c, k) {
+        var d = Math.min(Math.abs(c.x - it.x), Math.abs(c.right - right) + 4);
+        if (d < best) { best = d; ci = k; }
+      });
+      return ci;
+    }
+    var out = [], styledRows = [], rowHeights = [], merges = [];
+    var pageW = opts.pageW || Math.max.apply(null, its.map(function (i) { return i.x + i.w; }));
+    rows.forEach(function (r, ri) {
+      /* 大段落間距留空白列，保留版面呼吸感 */
+      if (ri > 0) {
+        var gap = r.y - rows[ri - 1].y;
+        var lineH = Math.max(10, r.items[0].h);
+        if (gap > lineH * 4.2) {
+          out.push(cols.map(function () { return ''; }));
+          styledRows.push(cols.map(function () { return styledCell('', {}); }));
+          rowHeights.push(Math.min(28, Math.max(8, gap * 0.35)));
+        }
+      }
+      var cells = cols.map(function () { return ''; });
+      var cellItems = cols.map(function () { return []; });
       r.items.sort(function (a, b) { return a.x - b.x; }).forEach(function (it) {
-        var ci = 0, best = 1e18;
-        starts.forEach(function (s, k) { var d = Math.abs(s - it.x); if (d < best) { best = d; ci = k; } });
+        var ci = colOf(it);
+        cellItems[ci].push(it);
         cells[ci] = cells[ci] ? cells[ci] + ' ' + it.str : it.str;
       });
-      return cells;
+      var nonEmpty = cells.filter(function (c) { return c; }).length;
+      var maxH = Math.max.apply(null, r.items.map(function (i) { return i.h; }).concat([10]));
+      var isHeader = ri === 0 && nonEmpty >= 2 &&
+        r.items.some(function (i) { return i.bold; });
+      var styled = cells.map(function (text, ci) {
+        var list = cellItems[ci];
+        var first = list[0] || {};
+        return styledCell(text, {
+          bold: list.some(function (i) { return i.bold; }) || isHeader,
+          italic: list.some(function (i) { return i.italic; }),
+          strike: list.some(function (i) { return i.strike; }),
+          size: Math.max.apply(null, list.map(function (i) { return i.size || 11; }).concat([11])),
+          color: first.color, fill: first.fill || (isHeader ? 'F2F2F2' : null),
+          align: first.align,
+          border: nonEmpty >= 2 ? (isHeader ? 'bottom' : 'bottom-light') : null,
+          wrap: true
+        });
+      });
+      /* 單欄長行（標題/段落）跨欄合併，照原版面一整行 */
+      if (nonEmpty === 1 && cols.length > 1) {
+        var only = r.items[0];
+        if (only.w > pageW * 0.42 || only.size >= 15) {
+          var ci0 = cells.findIndex(function (c) { return c; });
+          if (ci0 >= 0 && ci0 < cols.length - 1)
+            merges.push({ r: out.length, c: ci0, rowSpan: 1, colSpan: cols.length - ci0 });
+        }
+      }
+      out.push(cells); styledRows.push(styled);
+      rowHeights.push(Math.min(64, Math.max(16, maxH * 1.55)));
     });
-    return { rows: out, cols: starts.length,
-      typedRows: out.map(function (r) { return r.map(classifyCellValue); }) };
+    var colWidths = cols.map(function (c, k) {
+      var nextX = k + 1 < cols.length ? cols[k + 1].x : Math.max(c.right, pageW);
+      var pt = Math.max(42, nextX - c.x);
+      return Math.min(72, Math.max(12, Math.round(pt / 6.4 * 10) / 10));
+    });
+    return { rows: out, cols: cols.length,
+      typedRows: out.map(function (r) { return r.map(classifyCellValue); }),
+      styledRows: styledRows, colWidths: colWidths,
+      rowHeights: rowHeights, merges: merges };
+  }
+  /* 文字/OCR 項目 -> 可直接餵 buildXlsx 的樣式工作表 */
+  function itemsToSheet(items, opts) {
+    var t = itemsToTable(items, opts);
+    return { rows: t.styledRows, plainRows: t.rows, colWidths: t.colWidths,
+      rowHeights: t.rowHeights, merges: t.merges, cols: t.cols };
+  }
+  /* AI 文件結構 -> 樣式工作表：全部區塊照順序排（標題/段落/表格），
+     不再只取第一個表格丟掉抬頭、客戶、總計（#238 報價單範例）。 */
+  function structureToSheet(structure) {
+    var blocks = (structure && structure.blocks) || [];
+    var tableCols = 0, ratios = null;
+    blocks.forEach(function (b) {
+      if (b && b.kind === 'table' && Array.isArray(b.rows)) {
+        b.rows.forEach(function (r) {
+          tableCols = Math.max(tableCols, Array.isArray(r) ? r.length : 1);
+        });
+        if (Array.isArray(b.colWidths) && b.colWidths.length) ratios = b.colWidths;
+      }
+    });
+    var cols = Math.max(2, tableCols);
+    var rows = [], plainRows = [], rowHeights = [], merges = [];
+    function pushRow(cells, height, mergeAll) {
+      var plain = cells.map(function (c) { return c.text; });
+      while (cells.length < cols) { cells.push(styledCell('', {})); plain.push(''); }
+      if (mergeAll && cols > 1)
+        merges.push({ r: rows.length, c: 0, rowSpan: 1, colSpan: cols });
+      rows.push(cells); plainRows.push(plain); rowHeights.push(height);
+    }
+    function spacer() { pushRow([styledCell('', {})], 8, false); }
+    blocks.forEach(function (b, bi) {
+      if (!b) return;
+      var st = b.style || {};
+      if (b.kind === 'table' && Array.isArray(b.rows)) {
+        b.rows.forEach(function (row, ri) {
+          var arr = Array.isArray(row) ? row : [row];
+          var isHeader = ri === 0 && b.header !== false;
+          var rowText = arr.map(function (c) {
+            return c && typeof c === 'object' ? String(c.text || '') : String(c == null ? '' : c);
+          }).join(' ');
+          var isTotal = /總計|合計|總金額|grand total|^total/i.test(rowText);
+          var cells = arr.map(function (c) {
+            var obj = c && typeof c === 'object' ? c : { text: c == null ? '' : String(c) };
+            var cs = obj.style || {};
+            return styledCell(obj.text, {
+              bold: cs.bold || isHeader || isTotal, italic: cs.italic,
+              strike: cs.strike, size: cs.size || st.size || 11,
+              color: cs.color || st.color,
+              fill: cs.fill || (isHeader ? (st.fill || 'F2F2F2') : null),
+              align: cs.align, border: 'all', wrap: true
+            });
+          });
+          pushRow(cells, isHeader ? 24 : 22, false);
+        });
+      } else if (b.text) {
+        var level = b.kind === 'heading' ? Math.min(3, Math.max(1, b.level || 1)) : 0;
+        var size = st.size || (level === 1 ? 18 : level === 2 ? 14 : level === 3 ? 12 : 11);
+        var text = (b.kind === 'list' ? '• ' : '') + String(b.text);
+        pushRow([styledCell(text, {
+          bold: st.bold || level > 0, italic: st.italic, size: size,
+          color: st.color || (level === 1 && st.fill ? 'FFFFFF' : null),
+          fill: st.fill, align: st.align || (level === 1 && st.fill ? 'center' : 'left'),
+          wrap: true
+        })], Math.max(20, size * 1.9), true);
+      }
+      if (bi < blocks.length - 1 && b.kind !== 'list') spacer();
+    });
+    var colWidths;
+    if (ratios && ratios.length) {
+      var sum = ratios.reduce(function (a, v) { return a + (Number(v) || 0); }, 0) || 1;
+      colWidths = [];
+      for (var k = 0; k < cols; k++)
+        colWidths.push(Math.max(14, Math.round(112 * (Number(ratios[k]) || sum / cols) / sum)));
+    } else if (cols === 2) colWidths = [76, 30];
+    else {
+      colWidths = [];
+      for (var j = 0; j < cols; j++) colWidths.push(j === 0 ? 52 : Math.max(16, 60 / (cols - 1)));
+    }
+    return { rows: rows, plainRows: plainRows, colWidths: colWidths,
+      rowHeights: rowHeights, merges: merges, cols: cols };
   }
 
   /* ---------- 版面區塊 -> 文件結構（Word 用） ---------- */
@@ -376,6 +582,17 @@
   }
 
   /* ---------- AI 視覺模型介面 ---------- */
+  function sanitizeStyle(st) {
+    st = st || {};
+    var out = {};
+    ['bold', 'italic', 'strike'].forEach(function (k) { if (st[k]) out[k] = true; });
+    if (typeof st.size === 'number' && isFinite(st.size))
+      out.size = Math.min(36, Math.max(8, st.size));
+    if (normColor(st.color)) out.color = normColor(st.color);
+    if (normColor(st.fill)) out.fill = normColor(st.fill);
+    if (normAlign(st.align)) out.align = st.align;
+    return out;
+  }
   function aiPrompt(kind) {
     if (kind === 'flow')
       return '你是流程圖辨識助手。看這張流程圖，只回 JSON：' +
@@ -389,8 +606,20 @@
         '"windows":[{"x1":0,"y1":0,"x2":0,"y2":0,"width_mm":0}],' +
         '"dimensions":[{"text":"","x":0,"y":0}],' + EQUIP_PROMPT + ',"scale_mm_per_px":0}' +
         '。座標用圖片像素，無法確定填 null，不要加說明文字。';
+    if (kind === 'sheet')
+      return '你是文件轉 Excel 版面辨識助手。看這頁文件（可能是圖片型 PDF），' +
+        '把頁面上所有文字照原版面順序轉錄，只回 JSON：' +
+        '{"blocks":[{"kind":"heading|paragraph|list|table","level":1,"text":"",' +
+        '"style":{"bold":false,"size":11,"color":"000000","fill":null,"align":"left"},' +
+        '"header":true,"colWidths":[3,1],"rows":[[{"text":"儲存格",' +
+        '"style":{"bold":false,"color":null,"fill":null,"align":"left","strike":false}}]]}]}。' +
+        '規則：抬頭、公司/客戶資訊、標題色條、表格、總計、付款/保固、頁尾全部要收，不要只給表格；' +
+        '表格逐格填 rows，第一列是表頭時 header=true，colWidths 給各欄寬度比例；' +
+        'color/fill 用 6 碼 hex（無底色填 null），標題色條給 fill 與白色 color，刪除線價格 strike=true 並保留原文；' +
+        '金額保留 $ 與小數，無法確定填 null，不要加說明文字，不要臆造頁面上沒有的內容。';
     return '你是文件版面辨識助手。看這頁文件，只回 JSON：' +
       '{"blocks":[{"kind":"heading|paragraph|list|table","level":1,"text":"",' +
+      '"style":{"bold":false,"size":11,"color":null,"fill":null,"align":"left"},' +
       '"rows":[["儲存格"]]}]}。表格逐格填 rows，無法確定填 null，不要加說明文字。';
   }
   function parseAiStructure(text, kind) {
@@ -422,6 +651,21 @@
     obj.blocks = obj.blocks.filter(function (b) {
       return b && ['heading', 'paragraph', 'list', 'table'].indexOf(b.kind) >= 0 &&
         (b.kind === 'table' ? Array.isArray(b.rows) : typeof b.text === 'string');
+    }).map(function (b) {
+      b.style = sanitizeStyle(b.style);
+      if (Array.isArray(b.colWidths))
+        b.colWidths = b.colWidths.map(Number).filter(function (v) { return v > 0 && v < 100; }).slice(0, 12);
+      if (b.kind === 'table')
+        b.rows = b.rows.slice(0, 500).map(function (row) {
+          return (Array.isArray(row) ? row : [row]).slice(0, 12).map(function (c) {
+            if (c && typeof c === 'object')
+              return { text: String(c.text == null ? '' : c.text).slice(0, 500),
+                       style: sanitizeStyle(c.style) };
+            return String(c == null ? '' : c).slice(0, 500);
+          });
+        });
+      else b.text = String(b.text).slice(0, 2000);
+      return b;
     });
     return obj.blocks.length ? obj : null;
   }
@@ -673,7 +917,8 @@
   var api = { classifyCellValue: classifyCellValue, itemsToTable: itemsToTable,
     blocksToStructure: blocksToStructure, classifyArchEntities: classifyArchEntities,
     estimateScale: estimateScale, aiPrompt: aiPrompt, parseAiStructure: parseAiStructure,
-    structureToBlocks: structureToBlocks, archAiToEntities: archAiToEntities,
+    structureToBlocks: structureToBlocks, itemsToSheet: itemsToSheet,
+    structureToSheet: structureToSheet, styledCell: styledCell, archAiToEntities: archAiToEntities,
     classifyFlowEntities: classifyFlowEntities, flowAiToEntities: flowAiToEntities,
     EQUIP_TYPES: EQUIP_TYPES, equipSymbolEntities: equipSymbolEntities,
     sanitizeSymbols: sanitizeSymbols, equipSymbolsToBlocks: equipSymbolsToBlocks,

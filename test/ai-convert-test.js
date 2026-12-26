@@ -155,4 +155,52 @@ const back = Dxf.parseDxf(dxfText);
 ok(back.entities.length === 1 + 17, 'dxf roundtrip expanded ' + back.entities.length);
 ok(back.entities.some(e => e.layer === 'EQUIP'), 'dxf roundtrip equip layer');
 
-console.log('ai-convert-test: ' + n + ' passed');
+// #238 Excel 版面樣式：pageText transform 格式歸位（舊版全壓一列）
+const tt = C.itemsToTable([
+  { str: '描述', transform: [12,0,0,12,40,700], width: 24, height: 12, fontName: 'X,Bold' },
+  { str: '價格', transform: [12,0,0,12,500,700], width: 24, height: 12 },
+  { str: '安裝冷氣', transform: [11,0,0,11,40,660], width: 60, height: 11 },
+  { str: '$332.50', transform: [11,0,0,11,470,660], width: 54, height: 11 },
+], { pageW: 595 });
+ok(tt.rows.length === 2 && tt.rows[0][0] === '描述' && tt.rows[1][1] === '$332.50',
+  'transform items grid ' + JSON.stringify(tt.rows));
+ok(tt.styledRows[0][0].style.bold && tt.styledRows[0][0].style.fill === 'F2F2F2', 'header style');
+ok(tt.styledRows[1][1].value === 332.5 && tt.styledRows[1][1].style.numFmt.includes('$'), 'currency cell');
+ok(tt.colWidths.length === 2 && tt.colWidths[0] > tt.colWidths[1], 'col widths by layout');
+// AI 結構 -> 樣式工作表：全部區塊保留，不只第一個表格
+const aiSheet = C.structureToSheet(C.parseAiStructure(JSON.stringify({ blocks: [
+  { kind: 'heading', level: 1, text: '報價單 報價-2025-001',
+    style: { fill: '0E6B7A', color: 'FFFFFF', align: 'center', size: 18 } },
+  { kind: 'paragraph', text: '客戶: 陳美玲' },
+  { kind: 'table', header: true, colWidths: [3, 1], rows: [
+    ['描述', '價格'],
+    ['安裝冷氣', { text: '$332.50', style: { align: 'right' } }],
+    ['總計', '$10,045,551.50'],
+  ]},
+  { kind: 'paragraph', text: '感謝您的惠顧！' },
+]}), 'sheet'));
+ok(aiSheet.plainRows.some(r => r[0].includes('報價單')) &&
+   aiSheet.plainRows.some(r => r[0].includes('客戶')) &&
+   aiSheet.plainRows.some(r => r[0].includes('感謝')), 'sheet keeps all blocks');
+ok(aiSheet.merges.length >= 2, 'heading/paragraph merged');
+const titleCell = aiSheet.rows[0][0];
+ok(titleCell.style.fill === '0E6B7A' && titleCell.style.color === 'FFFFFF', 'title fill/color');
+const totalRow = aiSheet.rows.find(r => r[0].text === '總計');
+ok(totalRow && totalRow[0].style.bold && totalRow[1].value === 10045551.5, 'total bold/value');
+ok(C.aiPrompt('sheet').includes('不要只給表格'), 'sheet prompt');
+// buildXlsx 樣式寫入：styles.xml、合併、欄寬、金額格式、真數值
+(async () => {
+  const Core2 = require('../src/core2.js');
+  const JSZip = require('jszip');
+  const bytes = await Core2.buildXlsx(JSZip, [{ name: '第1頁', rows: aiSheet.rows,
+    colWidths: aiSheet.colWidths, rowHeights: aiSheet.rowHeights,
+    merges: aiSheet.merges, freeze: false }]);
+  const zip = await JSZip.loadAsync(bytes);
+  const styles = await zip.file('xl/styles.xml').async('string');
+  const sheetXml = await zip.file('xl/worksheets/sheet1.xml').async('string');
+  ok(!styles.includes('</>') && styles.includes('0E6B7A') && styles.includes('Microsoft JhengHei'), 'xlsx styles written');
+  ok(sheetXml.includes('mergeCell') && sheetXml.includes('customWidth'), 'xlsx merges/widths');
+  ok(sheetXml.includes('10045551.5') && sheetXml.includes('報價單'), 'xlsx values/text');
+  ok(styles.includes('$#,##0.00') || styles.includes('$'), 'xlsx currency fmt');
+  console.log('ai-convert-test: ' + n + ' passed');
+})().catch(e => { console.error(e); process.exit(1); });
