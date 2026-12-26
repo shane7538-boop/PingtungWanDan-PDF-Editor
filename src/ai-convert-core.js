@@ -58,7 +58,8 @@
       size: i.size || h, bold: !!i.bold || /bold|black|heavy/i.test(font),
       italic: !!i.italic || /italic|oblique/i.test(font),
       color: normColor(i.color), fill: normColor(i.fill),
-      align: normAlign(i.align), strike: !!i.strike };
+      align: normAlign(i.align), strike: !!i.strike,
+      conf: i.conf != null ? i.conf : i.confidence };
   }
   function normColor(c) {
     if (!c) return null;
@@ -95,10 +96,34 @@
     }
     return cell;
   }
+  /* OCR 清理（#238 wang 4 張報價單實測）：低解析圖 OCR 會把表格格線
+     認成 | ˍ 等符號、每字一詞，欄數爆到上限、內容全是噪聲。
+     濾低信心與純符號詞，同行相鄰字合併成詞組再分欄。 */
+  function cleanOcrItems(its) {
+    var ws = its.filter(function (w) {
+      if (w.conf != null && w.conf < 35) return false;
+      return !/^[|ˍ﹍_~﹁﹂【】\[\]{}()<>\\\/+=*•·.,:;'"`^﹒﹕-]+$/.test(w.str.trim());
+    }).sort(function (a, b) { return a.y - b.y || a.x - b.x; });
+    var out = [];
+    ws.forEach(function (w) {
+      var last = out[out.length - 1];
+      if (last && Math.abs(w.y - last.y) <= Math.max(4, Math.min(w.h, last.h) * 0.6) &&
+          w.x >= last.x && w.x - (last.x + last.w) <= Math.max(6, last.h * 0.9)) {
+        var gap = w.x - (last.x + last.w);
+        last.str += (gap > last.h * 0.55 &&
+          !/[\u4e00-\u9fff]$/.test(last.str) ? ' ' : '') + w.str;
+        last.w = w.x + w.w - last.x;
+        last.h = Math.max(last.h, w.h);
+        last.size = Math.max(last.size || 0, w.size || 0);
+      } else out.push(Object.assign({}, w));
+    });
+    return out;
+  }
   function itemsToTable(items, opts) {
     opts = opts || {};
     var its = (items || []).map(function (i) { return normalizeTextItem(i, opts); })
       .filter(Boolean).sort(function (a, b) { return a.y - b.y || a.x - b.x; });
+    if (its.some(function (i) { return i.conf != null; })) its = cleanOcrItems(its);
     if (!its.length) return { rows: [], cols: 0, typedRows: [], styledRows: [],
       colWidths: [], rowHeights: [], merges: [] };
     var rowTol = opts.rowTol || 4;
@@ -122,7 +147,7 @@
     });
     cols.sort(function (a, b) { return a.x - b.x; });
     /* 欄數過多（每字一欄）時併到上限，保留最左欄界 */
-    var maxCols = opts.maxCols || 12;
+    var maxCols = opts.maxCols || 8;
     if (cols.length > maxCols) cols = cols.slice(0, maxCols - 1)
       .concat([{ x: cols[maxCols - 1].x, right: cols[cols.length - 1].right }]);
     function colOf(it) {
@@ -918,7 +943,8 @@
     blocksToStructure: blocksToStructure, classifyArchEntities: classifyArchEntities,
     estimateScale: estimateScale, aiPrompt: aiPrompt, parseAiStructure: parseAiStructure,
     structureToBlocks: structureToBlocks, itemsToSheet: itemsToSheet,
-    structureToSheet: structureToSheet, styledCell: styledCell, archAiToEntities: archAiToEntities,
+    structureToSheet: structureToSheet, styledCell: styledCell, cleanOcrItems: cleanOcrItems,
+    archAiToEntities: archAiToEntities,
     classifyFlowEntities: classifyFlowEntities, flowAiToEntities: flowAiToEntities,
     EQUIP_TYPES: EQUIP_TYPES, equipSymbolEntities: equipSymbolEntities,
     sanitizeSymbols: sanitizeSymbols, equipSymbolsToBlocks: equipSymbolsToBlocks,

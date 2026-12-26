@@ -188,6 +188,19 @@ ok(titleCell.style.fill === '0E6B7A' && titleCell.style.color === 'FFFFFF', 'tit
 const totalRow = aiSheet.rows.find(r => r[0].text === '總計');
 ok(totalRow && totalRow[0].style.bold && totalRow[1].value === 10045551.5, 'total bold/value');
 ok(C.aiPrompt('sheet').includes('不要只給表格'), 'sheet prompt');
+// OCR 清理（wang 4 張報價單）：格線符號/低信心濾掉、同行字合併、欄數不爆
+const ocrSheet = C.itemsToSheet([
+  { text: '報', conf: 90, x: 40, y: 10, w: 12, h: 12 },
+  { text: '價', conf: 88, x: 54, y: 10, w: 12, h: 12 },
+  { text: '單', conf: 92, x: 68, y: 10, w: 12, h: 12 },
+  { text: '|', conf: 95, x: 100, y: 10, w: 4, h: 12 },
+  { text: '噪', conf: 10, x: 120, y: 10, w: 12, h: 12 },
+  { text: '總計', conf: 90, x: 40, y: 40, w: 28, h: 12 },
+  { text: '154,350', conf: 90, x: 300, y: 40, w: 55, h: 12 },
+], { pageW: 595 });
+ok(ocrSheet.plainRows.flat().join(' ').includes('報價單'), 'ocr chars merged');
+ok(!ocrSheet.plainRows.flat().join(' ').includes('噪'), 'ocr low-conf filtered');
+ok(ocrSheet.cols <= 8, 'ocr cols capped');
 // buildXlsx 樣式寫入：styles.xml、合併、欄寬、金額格式、真數值
 (async () => {
   const Core2 = require('../src/core2.js');

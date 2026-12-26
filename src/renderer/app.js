@@ -2960,7 +2960,7 @@ async function aiConvertVision(kind, pg) {
 async function ocrWordsForExport(pg) {
   if (pg.ocrWords && pg.ocrWords.length) {
     const vs0 = pageViewSize(pg);
-    return pg.ocrWords.map(w => ({ str: w.text, x: w.x,
+    return pg.ocrWords.map(w => ({ str: w.text, x: w.x, conf: w.confidence,
       y: vs0.baseH - w.y - w.h, w: w.w, h: w.h, size: Math.max(9, w.h * 0.85) }));
   }
   if (!window.api || !window.api.ocrRecognize) return [];
@@ -2977,7 +2977,7 @@ async function ocrWordsForExport(pg) {
     w: (w.bbox.x1 - w.bbox.x0) / renderScale,
     h: (w.bbox.y1 - w.bbox.y0) / renderScale
   }));
-  return words.map(w => ({ str: w.text, x: w.bbox.x0 / renderScale,
+  return words.map(w => ({ str: w.text, conf: w.confidence, x: w.bbox.x0 / renderScale,
     y: w.bbox.y0 / renderScale, w: (w.bbox.x1 - w.bbox.x0) / renderScale,
     h: (w.bbox.y1 - w.bbox.y0) / renderScale,
     size: Math.max(9, (w.bbox.y1 - w.bbox.y0) / renderScale * 0.85) }));
