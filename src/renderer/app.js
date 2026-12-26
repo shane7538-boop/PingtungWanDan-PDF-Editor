@@ -7207,7 +7207,7 @@ Object.assign(actions, {
         const counts = {};
         entities.forEach(e => { counts[e.layer] = (counts[e.layer] || 0) + 1; });
         archNote += '，分層 ' + Object.entries(counts).map(([k, v]) => k + ' ' + v).join('/') +
-          (sc ? '，比例約 ' + sc.mmPerUnit.toFixed(2) + ' mm/單位' : '');
+          (sc ? '，比例 ' + (sc.label ? sc.label + '（圖面標註）' : '約 ' + sc.mmPerUnit.toFixed(2) + ' mm/單位') + (sc.reliable ? '' : '（樣本不足，不可靠，請以尺寸標註校準）') : '，比例無法判定（不可靠，請手動校準）');
       }
       // 設備圖塊：向量圖重複小圖示也歸成圖塊；圖塊清單預覽校正後才寫檔
       if (useEquip && window.AiConvertCore) {

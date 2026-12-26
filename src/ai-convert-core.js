@@ -114,21 +114,34 @@
       var c = {}; for (var k in e) c[k] = e[k]; c.layer = 'OTHER'; return c;
     });
     var lines = [];
-    out.forEach(function (e, i) { if (e.type === 'line') lines.push({ e: e, i: i, g: lineGeom(e) }); });
+    out.forEach(function (e, i) {
+      if (e.type === 'line') lines.push({ e: e, i: i, g: lineGeom(e) });
+      // 施工圖向量多為 polyline：拆段參與分層，整條依多數段歸層（修 98% OTHER）
+      else if (e.type === 'polyline' && e.points) {
+        for (var k = 0; k + 1 < e.points.length; k++) {
+          var seg = { type:'line', x1:e.points[k][0], y1:e.points[k][1], x2:e.points[k+1][0], y2:e.points[k+1][1] };
+          lines.push({ e: e, i: i, seg: seg, g: lineGeom(seg) });
+        }
+        if (e.closed && e.points.length > 2) {
+          var last = e.points[e.points.length-1], seg2 = { type:'line', x1:last[0], y1:last[1], x2:e.points[0][0], y2:e.points[0][1] };
+          lines.push({ e: e, i: i, seg: seg2, g: lineGeom(seg2) });
+        }
+      }
+    });
     // 門：弧 + 由弧心出發的線（門扇）=> DOOR
     out.forEach(function (e) {
-      if (e.type !== 'arc' || !(e.r >= 15 && e.r <= 200)) return;
+      if (e.type !== 'arc' || !(e.r >= 8 && e.r <= 400)) return;
       var doorLine = lines.some(function (L) {
-        var d1 = Math.hypot(L.e.x1 - e.cx, L.e.y1 - e.cy);
-        var d2 = Math.hypot(L.e.x2 - e.cx, L.e.y2 - e.cy);
-        return Math.min(d1, d2) < 3 && Math.abs(L.g.len - e.r) < e.r * 0.35;
+        var q=L.seg||L.e; var d1 = Math.hypot(q.x1 - e.cx, q.y1 - e.cy);
+        var d2 = Math.hypot(q.x2 - e.cx, q.y2 - e.cy);
+        return Math.min(d1, d2) < Math.max(3, e.r*0.08) && Math.abs(L.g.len - e.r) < e.r * 0.5;
       });
       if (doorLine) {
         e.layer = 'DOOR';
         lines.forEach(function (L) {
-          var d1 = Math.hypot(L.e.x1 - e.cx, L.e.y1 - e.cy);
-          var d2 = Math.hypot(L.e.x2 - e.cx, L.e.y2 - e.cy);
-          if (Math.min(d1, d2) < 3 && Math.abs(L.g.len - e.r) < e.r * 0.35) L.e.layer = 'DOOR';
+          var q=L.seg||L.e; var d1 = Math.hypot(q.x1 - e.cx, q.y1 - e.cy);
+          var d2 = Math.hypot(q.x2 - e.cx, q.y2 - e.cy);
+          if (Math.min(d1, d2) < Math.max(3, e.r*0.08) && Math.abs(L.g.len - e.r) < e.r * 0.5) L.e.layer = 'DOOR';
         });
       }
     });
@@ -136,8 +149,8 @@
     var partners = lines.map(function () { return []; });
     for (var a = 0; a < lines.length; a++) for (var b = a + 1; b < lines.length; b++) {
       var A = lines[a], B = lines[b];
-      if (A.g.len < 30 || B.g.len < 30) continue;
-      if (angDiff(A.g.ang, B.g.ang) > 0.03) continue;
+      if (A.g.len < 15 || B.g.len < 15) continue;
+      if (angDiff(A.g.ang, B.g.ang) > 0.06) continue;
       // 中點連線在法線方向的距離 = 線間距；沿線方向偏移需小於較短線長
       var nx = -Math.sin(A.g.ang), ny = Math.cos(A.g.ang);
       var tx = Math.cos(A.g.ang), ty = Math.sin(A.g.ang);
@@ -167,6 +180,13 @@
 
   /* ---------- 比例校正：尺寸標註推算 mm/pt ---------- */
   function estimateScale(entities) {
+    // 圖面比例標註（如 1:100 / SCALE 1/100）優先：1pt=25.4/72mm
+    var label = null;
+    (entities || []).forEach(function (e) {
+      if (e.type !== 'text') return;
+      var m = String(e.text || '').match(/(?:^|[^0-9])1\s*[:\/]\s*(20|25|30|40|50|60|75|80|100|125|150|200|250|300|400|500)(?![0-9])/);
+      if (m) label = parseFloat(m[1]);
+    });
     var dims = (entities || []).filter(function (e) {
       return e.type === 'text' && /^\d{3,5}$/.test(String(e.text || '').trim());
     });
@@ -184,9 +204,14 @@
       // 比例合理性：建築圖常見 1:20~1:500，mm/pt 約 7~180；太小多半抓到非尺寸線，丟棄避免誤導
       if (best) { var r0 = mm / best.len; if (r0 >= 5 && r0 <= 250) ratios.push(r0); }
     });
-    if (!ratios.length) return null;
+    if (!ratios.length && !label) return null;
     ratios.sort(function (a, b) { return a - b; });
-    return { mmPerUnit: ratios[Math.floor(ratios.length / 2)], samples: ratios.length };
+    var med = ratios.length ? ratios[Math.floor(ratios.length / 2)] : null;
+    var spread = ratios.length > 1 ? (ratios[ratios.length-1] - ratios[0]) / med : 1;
+    if (label) return { mmPerUnit: label * 25.4 / 72, samples: ratios.length,
+      source: 'label', label: '1:' + label, reliable: true };
+    return { mmPerUnit: med, samples: ratios.length, source: 'dim',
+      reliable: ratios.length >= 3 && spread < 0.5 };
   }
 
   /* ---------- 設備圖示 -> CAD 圖塊 ----------

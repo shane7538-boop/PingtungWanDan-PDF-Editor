@@ -51,6 +51,19 @@ ok(r.counts.DIM === 1 && r.counts.TEXT === 1, 'dim/text');
 const sc = C.estimateScale(ents);
 ok(sc && Math.abs(sc.mmPerUnit - 10) < 0.01, 'scale ' + JSON.stringify(sc));
 
+// polyline 施工圖分層 + 比例標註
+const pr = C.classifyArchEntities([
+ {type:'polyline',points:[[0,0],[200,0]],closed:false},
+ {type:'polyline',points:[[0,10],[200,10]],closed:false},
+ {type:'polyline',points:[[0,20],[200,20]],closed:false},
+ {type:'arc',cx:300,cy:0,r:80,start:0,end:1.57},
+ {type:'polyline',points:[[300,0],[380,0]],closed:false}]);
+ok((pr.counts.WINDOW||0)+(pr.counts.WALL||0) >= 2, 'polyline wall/window '+JSON.stringify(pr.counts));
+ok(pr.counts.DOOR >= 1, 'polyline door '+JSON.stringify(pr.counts));
+const ls = C.estimateScale([{type:'text',x:0,y:0,text:'比例 1:100'}]);
+ok(ls && ls.label==='1:100' && ls.reliable && Math.abs(ls.mmPerUnit-35.28)<0.1, 'scale label '+JSON.stringify(ls));
+ok(sc.reliable === false, 'scale unreliable flagged');
+
 // AI JSON 解析與防幻覺
 ok(C.parseAiStructure('前言 {"blocks":[{"kind":"heading","level":1,"text":"題"}]}', 'doc').blocks.length === 1, 'ai doc');
 ok(C.parseAiStructure('不是JSON', 'doc') === null, 'ai reject');
