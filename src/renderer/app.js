@@ -4595,12 +4595,13 @@ async function saveAs(onlyIndices, defaultName, extraOpts, transform) {
     let bytes = await buildOutput(onlyIndices, extraOpts);
     if (transform) bytes = await transform(bytes);
     const saved = await window.api.savePdf(bytes, defaultName || defaultSaveName());
-    if (saved && !onlyIndices && sources[0] && /[\\/]/.test(String(saved))) {
+    const keepWorking = !!(extraOpts && extraOpts.keepWorkingFile);
+    if (saved && !onlyIndices && !keepWorking && sources[0] && /[\\/]/.test(String(saved))) {
       // 另存後更新原路徑，後續 Ctrl+S 存到新位置（#7）
       sources[0].path = String(saved);
       sources[0].name = String(saved).split(/[\\/]/).pop();
     }
-    if (saved && !onlyIndices) markClean();
+    if (saved && !onlyIndices && !keepWorking) markClean();
     status(saved ? '已儲存：' + saved : '已取消儲存');
     return saved;
   } catch (err) {
@@ -6867,8 +6868,15 @@ Object.assign(actions, {
   },
   flattenAll: async () => {
     if (!needDoc()) return;
-    await saveAs(null, defaultSaveName('-扁平化'), { flattenForms: true });
-    status('已扁平化另存（註解與表單固定在頁面上）');
+    const ok = await showModal('壓平另存',
+      '<p>把註解、表單填寫與圖章壓進頁面內容，另存成定版檔。</p>' +
+      '<p><b>壓平後不可逆</b>：定版檔的註解與表單不能再編輯或填寫，連結會移除，數位簽章會失效。</p>' +
+      '<p>原檔不會被覆蓋，目前開啟的文件也不會切換到定版檔。</p>',
+      '壓平另存');
+    if (!ok) return;
+    const saved = await saveAs(null, defaultSaveName('-壓平'),
+      { flattenAll: true, flattenForms: true, keepWorkingFile: true });
+    if (saved) status('已壓平另存（註解、表單與圖章固定在頁面上）');
   }
 });
 
