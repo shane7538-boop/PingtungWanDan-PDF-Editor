@@ -557,6 +557,162 @@
     }
     return size;
   }
+  /* #193 翻譯排版防遮擋（wang 截圖：譯文變長後字級/換行壓到圖片與線條）：
+     先依圖片、線條、表格格線與鄰近文字算安全框，再在安全框內找
+     「字級最大、擴框最少」的排版；縮到可讀下限仍放不下就標 overflow，
+     由預覽取消勾選、執行時跳過，不靜默套用壓住其他內容。 */
+  function wrapTranslateText(text, width, size, bold) {
+    var maxW = Math.max(8, (width || 0) - 4); // 左右各留 2pt，不貼格線
+    var factor = bold ? 1.06 : 1;
+    var lines = [];
+    String(text || '').split('\n').forEach(function (para) {
+      if (!para.trim()) { lines.push(''); return; }
+      /* Unicode 單字整體換行（俄文/英文不斷字）；只有單字本身寬於欄寬
+         才逐字斷，避免截圖中「Функци/я」「Препятст/вие」式亂斷。 */
+      var tokens = para.match(/[\p{L}\p{N}][\p{L}\p{N}._%+\/-]*|\s+|./gu) || [];
+      var line = '';
+      function push() { if (line.trim()) lines.push(line.replace(/\s+$/, '')); line = ''; }
+      tokens.forEach(function (tok) {
+        if (/^\s+$/.test(tok)) {
+          if (line && estimateWidth(line + ' ', size) * factor <= maxW) line += ' ';
+          return;
+        }
+        if (estimateWidth(line + tok, size) * factor * 1.04 <= maxW) { line += tok; return; }
+        if (line.trim()) push();
+        if (estimateWidth(tok, size) * factor * 1.04 <= maxW) { line = tok; return; }
+        Array.from(tok).forEach(function (ch) {
+          if (line && estimateWidth(line + ch, size) * factor * 1.04 > maxW) push();
+          line += ch;
+        });
+      });
+      push();
+    });
+    return lines.length ? lines : [''];
+  }
+  function rectOverlap(a, b) {
+    var ix = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+    var iy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+    return ix > 0 && iy > 0 ? { x: ix, y: iy, area: ix * iy } : null;
+  }
+  function origSizeCap(seg) { return Math.max(6, (seg && seg.fontSize) || 12); }
+  function planTranslateLayout(seg, translated, obstacles, page) {
+    seg = seg || {}; page = page || {};
+    var pageW = page.w || seg.pageW || 612, pageH = page.h || seg.pageH || 792;
+    var orig = { x: seg.x || 0, y: seg.y || 0,
+      w: Math.max(12, seg.w || 120), h: Math.max(8, seg.h || (seg.fontSize || 12) * 1.3) };
+    var top = orig.y + orig.h;
+    var obs = (obstacles || seg.obstacles || []).filter(function (o) {
+      return o && isFinite(o.x) && isFinite(o.y) && o.w > 0 && o.h > 0;
+    });
+    /* 表格格線：垂直線決定欄左右界、水平線決定格上下界。
+       只認跨過本段中心附近的長線，避免一般底線把段落誤判成表格。 */
+    var cx = orig.x + orig.w / 2, cy = orig.y + orig.h / 2;
+    var cellLeft = null, cellRight = null, cellBottom = null, cellTop = null;
+    obs.forEach(function (o) {
+      if (o.kind !== 'line') return;
+      var vertical = o.w <= 2.5 && o.h >= Math.max(18, orig.h * 0.8);
+      var horizontal = o.h <= 2.5 && o.w >= Math.max(24, orig.w * 0.5);
+      if (vertical && cy >= o.y - 2 && cy <= o.y + o.h + 2) {
+        if (o.x + o.w <= cx && (cellLeft == null || o.x + o.w > cellLeft)) cellLeft = o.x + o.w;
+        if (o.x >= cx && (cellRight == null || o.x < cellRight)) cellRight = o.x;
+      }
+      if (horizontal && cx >= o.x - 2 && cx <= o.x + o.w + 2) {
+        if (o.y + o.h <= cy && (cellBottom == null || o.y + o.h > cellBottom)) cellBottom = o.y + o.h;
+        if (o.y >= cy && (cellTop == null || o.y < cellTop)) cellTop = o.y;
+      }
+    });
+    var inTable = cellLeft != null && cellRight != null && cellRight - cellLeft >= 24;
+    var left = inTable ? Math.max(orig.x, cellLeft + 3) : orig.x;
+    var rightLimit = Math.min(pageW - 24, inTable ? cellRight - 3 : pageW - 24);
+    var bottomLimit = Math.max(24, inTable && cellBottom != null ? cellBottom + 3 : 24);
+    var topLimit = Math.min(pageH - 18, inTable && cellTop != null ? cellTop - 2 : pageH - 18);
+    /* 鄰近文字/圖片/線條：右方同高者限制擴寬，下方同欄者限制增高，
+       上方同欄者限制往上。原框已壓到的圖片/線條也要把安全框縮回來。 */
+    obs.forEach(function (o) {
+      if (o.kind === 'line' && inTable) return; // 格線已處理
+      var overlapY = Math.min(top, o.y + o.h) - Math.max(orig.y, o.y);
+      var overlapX = Math.min(orig.x + orig.w, o.x + o.w) - Math.max(left, o.x);
+      if (overlapY > 2 && o.x > left + 8)
+        rightLimit = Math.min(rightLimit, o.x - (o.kind === 'text' ? 8 : 4));
+      if (overlapX > 4 && o.y + o.h < top - 2)
+        bottomLimit = Math.max(bottomLimit, o.y + o.h + (o.kind === 'text' ? 3 : 4));
+      if (overlapX > 4 && o.y > orig.y + 2)
+        topLimit = Math.min(topLimit, o.y - 2);
+    });
+    if (rightLimit < left + 24) rightLimit = Math.min(pageW - 18, left + Math.max(24, orig.w));
+    if (bottomLimit > orig.y) bottomLimit = orig.y;
+    var maxW = Math.max(24, Math.min(rightLimit - left,
+      inTable ? rightLimit - left : Math.max(orig.w * 2.4, orig.w + 180)));
+    /* 無下方障礙時也不能無限往下長：最多多用約兩行空白，
+       超過就縮字或標 overflow，避免蓋住未偵測到的內容。 */
+    var maxH = Math.max(8, Math.min(Math.min(top, topLimit) - bottomLimit,
+      inTable ? Math.min(top, topLimit) - bottomLimit
+        : orig.h + Math.max(24, origSizeCap(seg) * 2.2)));
+    var baseW = Math.min(orig.w, maxW), baseH = Math.min(orig.h, maxH);
+    var origSize = Math.max(6, seg.fontSize || 12);
+    var minSize = Math.max(6.5, Math.min(origSize, origSize >= 15 ? 10 : 7));
+    var widths = [];
+    [baseW, Math.min(maxW, baseW * 1.25), Math.min(maxW, baseW * 1.6), maxW]
+      .forEach(function (w) { w = Math.round(w * 10) / 10;
+        if (w >= 24 && widths.indexOf(w) < 0) widths.push(w); });
+    var heights = [];
+    [baseH, Math.min(maxH, baseH * 1.35), Math.min(maxH, baseH * 1.8), maxH]
+      .forEach(function (h) { h = Math.round(h * 10) / 10;
+        if (h >= 8 && heights.indexOf(h) < 0) heights.push(h); });
+    var best = null;
+    for (var size = origSize; size >= minSize - 0.01; size -= 0.25) {
+      size = Math.round(size * 100) / 100;
+      var lh = Math.max(1.16, Math.min(1.35, seg.lineHeight || 1.3));
+      if (size < origSize * 0.85) lh = Math.min(lh, 1.22);
+      var candW = widths.slice();
+      var exactW = Math.min(maxW, Math.max.apply(null, String(translated || '')
+        .split('\n').map(function (para) {
+          return estimateWidth(para, size) * (seg.bold ? 1.06 : 1) * 1.04 + 6;
+        })));
+      exactW = Math.round(exactW * 10) / 10;
+      if (exactW >= 24 && candW.indexOf(exactW) < 0) candW.push(exactW);
+      candW.forEach(function (w) {
+        var lines = wrapTranslateText(translated, w, size, seg.bold);
+        var needH = size + Math.max(0, lines.length - 1) * size * lh + 2;
+        var candH = heights.slice();
+        if (needH <= maxH && candH.indexOf(Math.round(needH * 10) / 10) < 0)
+          candH.push(Math.round(needH * 10) / 10);
+        candH.forEach(function (h) {
+          if (needH > h) return;
+          var rect = { x: left, y: top - h, w: w, h: h };
+          var hits = obs.filter(function (o) {
+            if (o.kind === 'line' && inTable) return false;
+            var ov = rectOverlap(rect, o);
+            if (!ov || ov.x <= 1 || ov.y <= 1) return false;
+            if (o.kind === 'text') {
+              var origOv = rectOverlap(orig, o);
+              return ov.x > 2 && ov.y > 2 &&
+                ov.area > (origOv ? origOv.area : 0) + 4;
+            }
+            return true;
+          });
+          if (hits.length) return;
+          var score = (origSize - size) * 100 +
+            Math.max(0, w - orig.w) * (origSize >= 15 ? 0.45 : 1.15) +
+            Math.max(0, h - orig.h) * 1.35 +
+            Math.max(0, lines.length - Math.max(1, (seg.lines || []).length)) *
+              Math.max(12, size * 1.7) + lines.length * 0.5;
+          if (!best || score < best.score)
+            best = { x: rect.x, y: rect.y, w: w, h: h, size: size,
+              lineHeight: lh, lines: lines, score: score, overflow: false,
+              inTable: inTable, shrunk: size < origSize - 0.01,
+              expanded: w > orig.w + 1 || h > orig.h + 1 };
+        });
+      });
+    }
+    if (best) { delete best.score; return best; }
+    var lines = wrapTranslateText(translated, maxW, minSize, seg.bold);
+    return { x: left, y: top - maxH, w: maxW, h: maxH, size: minSize,
+      lineHeight: 1.18, lines: lines, overflow: true, inTable: inTable,
+      shrunk: true, expanded: maxW > orig.w + 1 || maxH > orig.h + 1,
+      reason: inTable ? '表格格子太小，譯文縮到可讀下限仍放不下'
+        : '安全框太小，譯文縮到可讀下限仍放不下，會壓到圖片、線條或鄰近文字' };
+  }
   /* 翻譯取代排版（wang 回報清單擠成段落、換行亂）：
      清單型區塊逐項拆段，每項保留原 x/y/欄寬/可用高/字級/行距，
      譯文逐項塞回原位置；一般段落（多行滿欄）不拆，維持整段翻譯品質。
@@ -625,7 +781,9 @@
     cleanTranslateText: cleanTranslateText,
     validateTranslation: validateTranslation,
     splitTranslateBlock: splitTranslateBlock,
-    estimateWidth: estimateWidth };
+    estimateWidth: estimateWidth,
+    wrapTranslateText: wrapTranslateText,
+    planTranslateLayout: planTranslateLayout };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.AgentCore = api;
 })(typeof window !== 'undefined' ? window : globalThis);

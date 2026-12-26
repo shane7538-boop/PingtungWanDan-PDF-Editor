@@ -1755,7 +1755,7 @@ function wrapCanvas(ctx, text, maxW) {
   String(text || '').split('\n').forEach(para => {
     if (!para) { out.push(''); return; }
     // 英文單字不斷字：Latin 詞整體換行，CJK 逐字可斷
-    const tokens = para.match(/[A-Za-z0-9][A-Za-z0-9._%+\/-]*|\s+|./g) || [];
+    const tokens = para.match(/[\p{L}\p{N}][\p{L}\p{N}._%+\/-]*|\s+|./gu) || [];
     let line = '';
     const push = () => { out.push(line.replace(/\s+$/, '')); line = ''; };
     for (const tok of tokens) {

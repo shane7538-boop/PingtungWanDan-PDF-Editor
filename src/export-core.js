@@ -31,7 +31,7 @@
     var lines = [];
     String(text || '').split('\n').forEach(function (para) {
       if (!para) { lines.push(''); return; }
-      var tokens = para.match(/[A-Za-z0-9][A-Za-z0-9._%+\/-]*|\s+|./g) || [];
+      var tokens = para.match(/[\p{L}\p{N}][\p{L}\p{N}._%+\/-]*|\s+|./gu) || [];
       var line = '';
       var push = function () { lines.push(line.replace(/\s+$/, '')); line = ''; };
       tokens.forEach(function (tok) {
