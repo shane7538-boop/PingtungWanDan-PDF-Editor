@@ -1461,8 +1461,20 @@ body.ribbon-label-icon-only .zoom-fit{min-width:calc(var(--rb-icon-lg)*.9 + 14px
   .aux-dl-side{display:none}
 }
 
-/* AI 製作簡報大綱預覽 */
-.aipres-list{overflow:auto;min-height:0;display:flex;flex-direction:column;gap:12px}
+/* AI 製作簡報大綱預覽（#240：寬對話框內容區 overflow:hidden，
+   大綱容器必須撐滿高度、清單在框內捲動，否則後面的頁被裁掉捲不到；
+   底部按鈕列由對話框 flex 固定在可見區） */
+#modal-body:has(>.aipres-outline){display:flex;flex-direction:column;
+  height:100%;box-sizing:border-box;overflow:hidden}
+.aipres-outline{display:flex;flex-direction:column;flex:1 1 auto;
+  min-height:0;height:100%}
+.aipres-outline>.hint{flex:none;margin-top:0}
+.aipres-notice{flex:none;margin:0 0 10px;padding:10px 12px;border-radius:10px;
+  border:1px solid #f59e0b;background:#fffbeb;color:#92400e;line-height:1.55}
+.aipres-list{flex:1 1 auto;overflow-y:auto;overflow-x:hidden;min-height:0;
+  display:flex;flex-direction:column;gap:12px;padding-right:6px;
+  padding-bottom:4px;scrollbar-width:auto}
+.aipres-row{flex:none}
 .aipres-row{border:1px solid var(--border);border-radius:12px;padding:10px 12px;background:var(--card)}
 .aipres-row .aipres-title{flex:1;min-width:0}
 .aipres-bullets{width:100%;box-sizing:border-box;margin:8px 0;resize:vertical}
