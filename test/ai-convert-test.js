@@ -353,3 +353,59 @@ ok(C.parseAiStructure('{"blocks":[{"kind":"table","rows":[["",""]]}]}', 'doc') =
   ok(xstyles.includes('<bottom style="thin">'), 'xlsx horizontal border style');
   console.log('vision-table extra: ' + n + ' passed total');
 })().catch(e => { console.error(e); process.exit(1); });
+
+// #238 文字型優先：AI 亂改文字/欄位不採用，只補樣式；原文欄位合併欄寬保留
+const textSheet = C.itemsToSheet([
+  { str: '描述', transform: [12,0,0,12,40,700], width: 24, height: 12, fontName: 'X,Bold' },
+  { str: '價格', transform: [12,0,0,12,500,700], width: 24, height: 12 },
+  { str: '安裝冷氣', transform: [11,0,0,11,40,660], width: 60, height: 11 },
+  { str: '$332.50', transform: [11,0,0,11,470,660], width: 54, height: 11 },
+], { pageW: 595 });
+const badAi = C.parseAiStructure(JSON.stringify({ blocks: [
+  { kind: 'table', borders: 'all', colWidths: [1, 9, 9], rows: [
+    [{ text: '描 述', style: { fill: '0000FF', color: 'FFFFFF', bold: true } },
+     { text: '價錢', style: { fill: 'FF0000' } }, { text: '幻覺欄' }],
+    [{ text: '安裝冷氣', style: { fill: 'FFF3CD', strike: true } },
+     { text: '$999.99', style: { fill: 'FF0000' } }, { text: '多出來' }],
+  ]},
+]}), 'sheet');
+const mergedSheet = C.mergeAiStylesIntoSheet(textSheet, badAi);
+ok(JSON.stringify(mergedSheet.sheet.plainRows) === JSON.stringify(textSheet.plainRows),
+  'text-first sheet keeps original text/columns');
+ok(JSON.stringify(mergedSheet.sheet.colWidths) === JSON.stringify(textSheet.colWidths) &&
+   JSON.stringify(mergedSheet.sheet.merges) === JSON.stringify(textSheet.merges),
+  'text-first sheet keeps widths/merges');
+ok(mergedSheet.sheet.rows[0][0].style.fill === '0000FF' &&
+   mergedSheet.sheet.rows[1][0].style.fill === 'FFF3CD' &&
+   mergedSheet.sheet.rows[1][0].style.strike === true, 'ai styles applied to matched cells');
+ok(!JSON.stringify(mergedSheet.sheet.plainRows).includes('999') &&
+   mergedSheet.rejected >= 3, 'ai changed text rejected ' + mergedSheet.rejected);
+ok(mergedSheet.sheet.rows[1][1].value === 332.5, 'original amount value kept');
+// Word blocks 同理
+const textBlocks = [
+  { type: 'heading', level: 1, text: '報價單', style: { size: 18 } },
+  { type: 'table', rows: [['描述', '價格'], ['安裝冷氣', '$332.50']],
+    colWidths: [75, 25], rowStyles: [[{}, {}], [{}, {}]] },
+];
+const mergedBlocks = C.mergeAiStylesIntoBlocks(textBlocks, C.parseAiStructure(JSON.stringify({ blocks: [
+  { kind: 'heading', level: 3, text: '報價單', style: { fill: '0E6B87', color: 'FFFFFF', align: 'center' } },
+  { kind: 'table', borders: 'horizontal', colWidths: [10, 90], rows: [
+    [{ text: '描述', style: { fill: '0000FF', bold: true } }, { text: '價錢' }],
+    ['安裝冷氣', { text: '$999.99' }],
+  ]},
+  { kind: 'paragraph', text: 'AI 幻覺段落' },
+]}), 'doc'));
+ok(mergedBlocks.blocks[0].level === 1 && mergedBlocks.blocks[0].style.fill === '0E6B87',
+  'word heading style only, level kept');
+ok(mergedBlocks.blocks[1].rows[1][1] === '$332.50' &&
+   mergedBlocks.blocks[1].colWidths[0] === 75 &&
+   mergedBlocks.blocks[1].borders === 'horizontal' &&
+   mergedBlocks.blocks[1].rowStyles[0][0].fill === '0000FF',
+  'word table text/widths kept, style/borders supplemented');
+ok(mergedBlocks.rejected >= 3, 'word ai changed text rejected ' + mergedBlocks.rejected);
+// 匯出端守門：文字型走 merge、圖片型才整批採用 AI
+const appSrcTextFirst = require('fs').readFileSync(require('path').join(__dirname, '..', 'src/renderer/app.js'), 'utf8');
+ok(appSrcTextFirst.includes('mergeAiStylesIntoBlocks(blocks[k], r.parsed)') &&
+   appSrcTextFirst.includes('mergeAiStylesIntoSheet(sheet, r.parsed)') &&
+   appSrcTextFirst.includes('文字型先程式抽，AI 只補樣式'), 'export wiring text-first');
+console.log('text-first extra: ' + n + ' passed total');

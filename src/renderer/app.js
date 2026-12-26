@@ -2922,7 +2922,7 @@ async function aiConvertRangeModal(title, hint) {
   const ok = await showModal(title,
     '<div class="row"><label>頁面範圍</label><input id="range-input" type="text" value="1-' + pages.length + '"></div>' +
     '<div class="row"><label>AI 辨識</label><input id="ai-convert-use" type="checkbox" checked>' +
-    '<span class="hint">用目前啟動的視覺模型看圖辨識表格版面；圖片型 PDF 沒有視覺模型時會先警告，不靜默產出劣質檔</span></div>' +
+    '<span class="hint">文字型 PDF 先由程式照座標抽文字表格，AI 只補樣式不改文字欄位；圖片型 PDF 才用視覺模型辨識，沒有視覺模型時會先警告</span></div>' +
     '<p class="hint">格式：1-3,5,8-（共 ' + pages.length + ' 頁）' + (hint ? '<br>' + hint : '') + '</p>');
   if (!ok) return null;
   const idx = Core2.parsePageRange($('#range-input').value, pages.length);
@@ -7492,9 +7492,17 @@ Object.assign(actions, {
         status('AI 辨識版面中（第 ' + (sel.idx[k] + 1) + ' 頁）…');
         const r = await aiConvertVision('doc', pages[sel.idx[k]]);
         if (r.parsed) {
-          const aiBlocks = window.AiConvertCore.structureToBlocks(r.parsed);
-          if (aiBlocks.length) { blocks[k] = aiBlocks; aiNote = '（' + r.note + '）'; }
-        } else aiNote = '（' + r.note + '）';
+          if (blocksHaveContent(blocks[k])) {
+            /* 文字型：程式抽的文字/欄位為準，AI 只補樣式（#238） */
+            const m = window.AiConvertCore.mergeAiStylesIntoBlocks(blocks[k], r.parsed);
+            blocks[k] = m.blocks;
+            aiNote = '（文字型先程式抽，AI 只補樣式' +
+              (m.rejected ? '，AI 改字 ' + m.rejected + ' 處未採用' : '') + '）';
+          } else {
+            const aiBlocks = window.AiConvertCore.structureToBlocks(r.parsed);
+            if (aiBlocks.length) { blocks[k] = aiBlocks; aiNote = '（' + r.note + '）'; }
+          }
+        } else if (!blocksHaveContent(blocks[k])) aiNote = '（' + r.note + '）';
       }
     }
     const emptyIdx = sel.idx.filter((_, k) => !blocksHaveContent(blocks[k]));
@@ -7546,11 +7554,18 @@ Object.assign(actions, {
         status('AI 辨識版面中（第 ' + (i + 1) + ' 頁）…');
         const r = await aiConvertVision('sheet', pg);
         if (r.parsed && C) {
-          const aiSheet = C.structureToSheet(r.parsed);
-          if (aiSheet.plainRows.some(row => row.some(c => c))) {
-            sheet = aiSheet; aiNote = '（AI 版面辨識）';
+          if (sheet) {
+            /* 文字型：程式抽的文字/欄位為準，AI 只補樣式（#238） */
+            const m = C.mergeAiStylesIntoSheet(sheet, r.parsed);
+            sheet = m.sheet;
+            aiNote = '（文字型先程式抽，AI 只補樣式' +
+              (m.rejected ? '，AI 改字 ' + m.rejected + ' 處未採用' : '') + '）';
+          } else {
+            const aiSheet = C.structureToSheet(r.parsed);
+            if (aiSheet.plainRows.some(row => row.some(c => c))) {
+              sheet = aiSheet; aiNote = '（AI 版面辨識）';
+            } else aiNote = '（' + r.note + '）';
           }
-          aiNote = '（' + r.note + '）';
         } else if (!sheet) aiNote = '（' + r.note + '）';
       }
       if (!sheet) {

@@ -1248,6 +1248,136 @@
     return out.filter(function (b) { return b.type === 'table' ? b.rows.length : (b.items || b.text); });
   }
 
+
+  /* ---------- 文字型優先：AI 只補樣式（#238 wang 實測） ----------
+     文字型 PDF 程式照座標抽的文字/欄位比 AI 看圖猜的準；AI 整批
+     取代反而更糟。故有文字層時保留程式結果的文字、欄位、合併、
+     欄寬列高，AI 樣式只套到文字對得上的格子/區塊；AI 改字、
+     漏字、幻覺的格子一律不採用（rejected 計數）。圖片型無文字
+     層才由匯出端整批採用 AI 結構。 */
+  function normMatchText(t) {
+    return String(t == null ? '' : t).toLowerCase()
+      .replace(/[\s　]+/g, '')
+      .replace(/[，。、；：！？·・|｜\-—_~～'"“”‘’()（）\[\]【】{}<>《》/\\]/g, '');
+  }
+  function styleOnly(st) {
+    var out = sanitizeStyle(st || {});
+    if (st && st.border && BORDER_MODES.indexOf(st.border) < 0 &&
+        ['bottom', 'bottom-light'].indexOf(st.border) >= 0) out.border = st.border;
+    return out;
+  }
+  function applyStyleOnly(cell, aiStyle) {
+    var st = styleOnly(aiStyle), applied = 0;
+    ['bold', 'italic', 'strike', 'wrap', 'size', 'color', 'fill',
+     'align', 'valign', 'border'].forEach(function (k) {
+      if (st[k] != null && st[k] !== '' && cell.style[k] !== st[k]) {
+        cell.style[k] = st[k]; applied++;
+      }
+    });
+    return applied;
+  }
+  function mergeAiStylesIntoSheet(sheet, structure) {
+    if (!sheet || !structure) return { sheet: sheet, applied: 0, rejected: 0 };
+    var out = JSON.parse(JSON.stringify(sheet));
+    var aiSheet = structureToSheet(structure);
+    var byText = {};
+    out.rows.forEach(function (row, ri) {
+      row.forEach(function (cell, ci) {
+        var key = normMatchText(cell && cell.text);
+        if (key) (byText[key] = byText[key] || []).push({ ri: ri, ci: ci, cell: cell });
+      });
+    });
+    var applied = 0, rejected = 0;
+    aiSheet.rows.forEach(function (row, ri) {
+      row.forEach(function (aiCell, ci) {
+        var key = normMatchText(aiCell && aiCell.text);
+        if (!key) return;
+        var cands = byText[key];
+        if (!cands || !cands.length) { rejected++; return; }
+        var best = cands[0], bestD = 1e18;
+        cands.forEach(function (c) {
+          var d = Math.abs(c.ri - ri) * 4 + Math.abs(c.ci - ci);
+          if (d < bestD) { bestD = d; best = c; }
+        });
+        if (applyStyleOnly(best.cell, aiCell.style)) applied++;
+      });
+    });
+    return { sheet: out, applied: applied, rejected: rejected };
+  }
+  function mergeAiStylesIntoBlocks(blocks, structure) {
+    if (!blocks || !structure) return { blocks: blocks, applied: 0, rejected: 0 };
+    var out = JSON.parse(JSON.stringify(blocks));
+    var aiBlocks = structureToBlocks(structure);
+    var textTargets = [], cellTargets = [];
+    out.forEach(function (b) {
+      if (b.type === 'table') {
+        (b.rows || []).forEach(function (row, ri) {
+          row.forEach(function (text, ci) {
+            var key = normMatchText(text && text.text != null ? text.text : text);
+            if (!key) return;
+            b.rowStyles = b.rowStyles || [];
+            b.rowStyles[ri] = b.rowStyles[ri] || [];
+            if (!b.rowStyles[ri][ci]) b.rowStyles[ri][ci] = {};
+            cellTargets.push({ key: key, ri: ri, ci: ci,
+              style: b.rowStyles[ri][ci], block: b });
+          });
+        });
+      } else if (b.text) {
+        var key2 = normMatchText(b.text);
+        if (key2) { b.style = b.style || {};
+          textTargets.push({ key: key2, style: b.style }); }
+      } else if (b.items) {
+        b.items.forEach(function (t) {
+          var k = normMatchText(t);
+          if (k) textTargets.push({ key: k, style: null });
+        });
+      }
+    });
+    var applied = 0, rejected = 0;
+    function applyTo(targets, key, aiStyle, ri, ci) {
+      var cands = targets.filter(function (t) { return t.key === key; });
+      if (!cands.length) { rejected++; return; }
+      var best = cands[0], bestD = 1e18;
+      cands.forEach(function (c) {
+        var d = ri == null ? 0 :
+          Math.abs((c.ri || 0) - ri) * 4 + Math.abs((c.ci || 0) - ci);
+        if (d < bestD) { bestD = d; best = c; }
+      });
+      if (best.style) {
+        var holder = { style: best.style };
+        if (applyStyleOnly(holder, aiStyle)) applied++;
+      }
+      return best;
+    }
+    aiBlocks.forEach(function (b) {
+      if (b.type === 'table') {
+        var matchedBlock = null;
+        (b.rows || []).forEach(function (row, ri) {
+          row.forEach(function (text, ci) {
+            var key = normMatchText(text);
+            if (!key) return;
+            var hit = applyTo(cellTargets, key,
+              (b.rowStyles && b.rowStyles[ri] && b.rowStyles[ri][ci]) || {}, ri, ci);
+            if (hit && hit.block) matchedBlock = hit.block;
+          });
+        });
+        /* 框線是樣式可補；欄寬/合併屬結構，保留程式結果 */
+        if (matchedBlock && b.borders && matchedBlock.borders !== b.borders) {
+          matchedBlock.borders = b.borders; applied++;
+        }
+      } else if (b.type === 'list') {
+        (b.items || []).forEach(function (t) {
+          var key = normMatchText(t);
+          if (key) applyTo(textTargets, key, {});
+        });
+      } else if (b.text) {
+        var key3 = normMatchText(b.text);
+        if (key3) applyTo(textTargets, key3, b.style || {});
+      }
+    });
+    return { blocks: out, applied: applied, rejected: rejected };
+  }
+
   /* ---------- 第二期：掃描圖 AI 辨識 -> CAD 圖元 ----------
      ai: parseAiStructure(text,'arch') 結果，座標為圖片像素（左上原點）。
      opts: {imgW,imgH,pageW,pageH,yOffset} 換算到頁面 pt（左下原點）。
@@ -1474,6 +1604,8 @@
     estimateScale: estimateScale, scaleEntities: scaleEntities, aiPrompt: aiPrompt, parseAiStructure: parseAiStructure,
     structureToBlocks: structureToBlocks, itemsToSheet: itemsToSheet,
     structureToSheet: structureToSheet, styledCell: styledCell,
+    mergeAiStylesIntoSheet: mergeAiStylesIntoSheet,
+    mergeAiStylesIntoBlocks: mergeAiStylesIntoBlocks, normMatchText: normMatchText,
     repairDocBlocks: repairDocBlocks, AI_RETRY_SUFFIX: AI_RETRY_SUFFIX, sanitizeStyle: sanitizeStyle, sanitizeCell: sanitizeCell, cleanOcrItems: cleanOcrItems,
     archAiToEntities: archAiToEntities,
     classifyFlowEntities: classifyFlowEntities, flowAiToEntities: flowAiToEntities,
