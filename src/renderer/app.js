@@ -7109,7 +7109,7 @@ Object.assign(actions, {
       '<span class="hint">掃描圖用視覺模型辨識牆/門/窗/尺寸或流程圖框/菱形/箭頭；向量圖自動分層</span></div>' +
       '<div class="row"><label>設備圖塊</label><input id="cad-equip" type="checkbox" checked>' +
       '<span class="hint">設備圖示（閥門/泵浦/馬達/開關等）辨識成 CAD 圖塊，同類共用一個圖塊重複插入</span></div>' +
-      '<p class="hint">抽取 PDF 向量路徑與文字，依圖種分圖層、多頁上下排列。掃描圖辨識結果僅供底圖參考，尺寸須核對。</p>');
+      '<p class="hint">抽取 PDF 向量路徑與文字，依圖種分圖層、多頁上下排列。掃描圖辨識結果僅供底圖參考，尺寸須核對。轉換完成後會跳出存檔視窗，請選擇存放位置與檔名。</p>');
     if (!ok) return;
     const fmt = $('#cad-fmt').value;
     const useAiCad = $('#cad-ai').checked;
@@ -7264,8 +7264,25 @@ Object.assign(actions, {
       } else {
         bytes = new TextEncoder().encode(window.DxfCore.entitiesToDxf(entities.concat(equipInserts), null, equipBlocks));
       }
+      status('轉換完成，請在存檔視窗選擇存放位置與檔名…');
       const saved = await window.api.saveFile(bytes, defaultSaveName('').replace(/\.pdf$/, '.' + fmt));
-      status(saved ? '已轉出 ' + fmt.toUpperCase() + '：' + entities.length + ' 個圖元（向量 ' + totalPaths + ' 條）' + archNote + ' → ' + saved : '已取消');
+      if (!saved) {
+        status('PDF 轉 CAD：已取消存檔，檔案尚未儲存');
+        await showModal('PDF 轉 CAD', '<p>已取消存檔，CAD 檔案尚未儲存。</p>');
+        return;
+      }
+      status('已轉出 ' + fmt.toUpperCase() + '：' + entities.length + ' 個圖元（向量 ' + totalPaths + ' 條）' + archNote + ' → ' + saved);
+      await showModal('PDF 轉 CAD 完成',
+        '<p>CAD 檔案已儲存到：</p><p style="word-break:break-all"><b>' + esc(saved) + '</b></p>' +
+        '<p class="hint">共 ' + entities.length + ' 個圖元' + esc(archNote) + '。</p>' +
+        '<div class="row"><button id="cad-open-folder" type="button">開啟所在資料夾</button></div>',
+        '完成', () => {
+          const b = $('#cad-open-folder');
+          if (b) b.onclick = async () => {
+            try { await window.api.openFolder(saved); }
+            catch (e) { status('開啟資料夾失敗：' + e.message); }
+          };
+        });
     } catch (err) {
       status('PDF 轉 CAD 失敗：' + err.message);
     }

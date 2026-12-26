@@ -155,4 +155,11 @@ const back = Dxf.parseDxf(dxfText);
 ok(back.entities.length === 1 + 17, 'dxf roundtrip expanded ' + back.entities.length);
 ok(back.entities.some(e => e.layer === 'EQUIP'), 'dxf roundtrip equip layer');
 
+// #238 wang 實機：PDF 轉 CAD 完成要跳存檔視窗、明說路徑、可開資料夾；取消明說未存
+const appJs = require('fs').readFileSync(require('path').join(__dirname, '..', 'src/renderer/app.js'), 'utf8');
+ok(appJs.includes('轉換完成，請在存檔視窗選擇存放位置與檔名'), 'cad save dialog prompt');
+ok(appJs.includes('CAD 檔案已儲存到：') && appJs.includes('cad-open-folder') &&
+   appJs.includes('window.api.openFolder(saved)'), 'cad saved path + open folder');
+ok(appJs.includes('已取消存檔，CAD 檔案尚未儲存'), 'cad save cancel notice');
+
 console.log('ai-convert-test: ' + n + ' passed');
