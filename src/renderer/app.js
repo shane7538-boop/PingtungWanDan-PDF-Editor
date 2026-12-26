@@ -7188,6 +7188,7 @@ Object.assign(actions, {
       }
       // #238 建築語意分層（牆/門/窗/尺寸）+ 比例校正；無 AI 模型時用幾何辨識
       let archNote = aiNote;
+      let cadScale = null; // 可靠比例才套 1:1 mm 還原
       if (window.AiConvertCore) {
         // AI 掃描辨識圖元已有語意圖層，不再被幾何分類覆蓋
         const aiEnts = entities.filter(e => ['WALL', 'DOOR', 'WINDOW', 'DIM',
@@ -7203,11 +7204,15 @@ Object.assign(actions, {
             ? fc : window.AiConvertCore.classifyArchEntities(vecEnts);
         }
         entities = cls.entities.concat(aiEnts);
-        const sc = window.AiConvertCore.estimateScale(entities);
+        const sc = cls.scale || window.AiConvertCore.estimateScale(entities);
+        if (sc && sc.reliable && cadKind !== 'flow') cadScale = sc;
         const counts = {};
         entities.forEach(e => { counts[e.layer] = (counts[e.layer] || 0) + 1; });
         archNote += '，分層 ' + Object.entries(counts).map(([k, v]) => k + ' ' + v).join('/') +
-          (sc ? '，比例 ' + (sc.label ? sc.label + '（圖面標註）' : '約 ' + sc.mmPerUnit.toFixed(2) + ' mm/單位') + (sc.reliable ? '' : '（樣本不足，不可靠，請以尺寸標註校準）') : '，比例無法判定（不可靠，請手動校準）');
+          (sc ? '，比例 ' + (sc.label || ('約 ' + sc.mmPerUnit.toFixed(2) + ' mm/單位')) +
+            (sc.source === 'label' ? '（圖面標註）' : '（尺寸鏈實測）') +
+            (cadScale ? '，已套用 1:1 mm 還原' : '（不可靠，未套用比例，請以尺寸標註校準）')
+            : '，比例無法判定（未套用比例，請手動校準）');
       }
       // 設備圖塊：向量圖重複小圖示也歸成圖塊；圖塊清單預覽校正後才寫檔
       if (useEquip && window.AiConvertCore) {
@@ -7256,14 +7261,20 @@ Object.assign(actions, {
           archNote += '，設備圖塊 ' + equipBlocks.length + ' 種/' + equipInserts.length + ' 個插入';
         }
       }
+      // 1:1 還原：線條/文字/圖塊插入座標乘 mmPerUnit，單位 mm
+      if (cadScale && window.AiConvertCore) {
+        entities = window.AiConvertCore.scaleEntities(entities, cadScale.mmPerUnit);
+        equipInserts = window.AiConvertCore.scaleEntities(equipInserts, cadScale.mmPerUnit);
+      }
+      const cadOpts = cadScale ? { units: 'mm' } : null;
       let bytes;
       if (fmt === 'dwg') {
         const AcadTs = await loadAcadTs();
         // DWG 寫入不支援圖塊定義，展開成一般圖元（形狀不變）
         bytes = window.DxfCore.entitiesToDwgBytes(AcadTs,
-          entities.concat(window.AiConvertCore ? window.AiConvertCore.expandInserts(equipBlocks, equipInserts) : []));
+          entities.concat(window.AiConvertCore ? window.AiConvertCore.expandInserts(equipBlocks, equipInserts) : []), cadOpts);
       } else {
-        bytes = new TextEncoder().encode(window.DxfCore.entitiesToDxf(entities.concat(equipInserts), null, equipBlocks));
+        bytes = new TextEncoder().encode(window.DxfCore.entitiesToDxf(entities.concat(equipInserts), null, equipBlocks, cadOpts));
       }
       const saved = await window.api.saveFile(bytes, defaultSaveName('').replace(/\.pdf$/, '.' + fmt));
       status(saved ? '已轉出 ' + fmt.toUpperCase() + '：' + entities.length + ' 個圖元（向量 ' + totalPaths + ' 條）' + archNote + ' → ' + saved : '已取消');

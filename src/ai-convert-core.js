@@ -95,7 +95,16 @@
     });
   }
 
-  /* ---------- 建築圖語意分層 ---------- */
+  /* ---------- 建築圖語意分層 ----------
+     施工圖實測（224 頁社會住宅，平面圖 1:200）要點：
+     - 圖元多為 polyline/碎線，牆厚在圖面僅 1.4~4.3pt，門弧是
+       折線化弧（無 arc 圖元），hatch 碎片佔圖元數九成。
+     - 因此先以尺寸鏈投票估比例，門檻全部換算 mm 再判讀；
+       共線碎段合併成 run 後找平行雙線（牆）/三線（窗）；
+       門弧以圓擬合辨識；尺寸線以「數字文字置中於線上且
+       長度與標註值吻合比例」辨識，箭頭/斜劃一併歸 DIM；
+       微小圖案碎片歸 HATCH，不再灌爆 OTHER。
+     圖層：WALL/DOOR/WINDOW/DIM/TEXT/HATCH/OTHER。 */
   function lineGeom(e) {
     var dx = e.x2 - e.x1, dy = e.y2 - e.y1;
     return { len: Math.hypot(dx, dy), ang: Math.atan2(dy, dx),
@@ -105,113 +114,454 @@
     var d = Math.abs(a - b) % Math.PI;
     return Math.min(d, Math.PI - d);
   }
-  // entities: dxf-core 圖元格式。回傳新陣列（不改原物件），layer 改為
-  // WALL/DOOR/WINDOW/DIM/TEXT/OTHER，並附 counts。
-  function classifyArchEntities(entities, opts) {
-    opts = opts || {};
-    var wallGapMin = opts.wallGapMin || 3, wallGapMax = opts.wallGapMax || 45;
-    var out = (entities || []).map(function (e) {
-      var c = {}; for (var k in e) c[k] = e[k]; c.layer = 'OTHER'; return c;
-    });
-    var lines = [];
-    out.forEach(function (e, i) {
-      if (e.type === 'line') lines.push({ e: e, i: i, g: lineGeom(e) });
-      // 施工圖向量多為 polyline：拆段參與分層，整條依多數段歸層（修 98% OTHER）
-      else if (e.type === 'polyline' && e.points) {
-        for (var k = 0; k + 1 < e.points.length; k++) {
-          var seg = { type:'line', x1:e.points[k][0], y1:e.points[k][1], x2:e.points[k+1][0], y2:e.points[k+1][1] };
-          lines.push({ e: e, i: i, seg: seg, g: lineGeom(seg) });
-        }
-        if (e.closed && e.points.length > 2) {
-          var last = e.points[e.points.length-1], seg2 = { type:'line', x1:last[0], y1:last[1], x2:e.points[0][0], y2:e.points[0][1] };
-          lines.push({ e: e, i: i, seg: seg2, g: lineGeom(seg2) });
-        }
-      }
-    });
-    // 門：弧 + 由弧心出發的線（門扇）=> DOOR
-    out.forEach(function (e) {
-      if (e.type !== 'arc' || !(e.r >= 8 && e.r <= 400)) return;
-      var doorLine = lines.some(function (L) {
-        var q=L.seg||L.e; var d1 = Math.hypot(q.x1 - e.cx, q.y1 - e.cy);
-        var d2 = Math.hypot(q.x2 - e.cx, q.y2 - e.cy);
-        return Math.min(d1, d2) < Math.max(3, e.r*0.08) && Math.abs(L.g.len - e.r) < e.r * 0.5;
-      });
-      if (doorLine) {
-        e.layer = 'DOOR';
-        lines.forEach(function (L) {
-          var q=L.seg||L.e; var d1 = Math.hypot(q.x1 - e.cx, q.y1 - e.cy);
-          var d2 = Math.hypot(q.x2 - e.cx, q.y2 - e.cy);
-          if (Math.min(d1, d2) < Math.max(3, e.r*0.08) && Math.abs(L.g.len - e.r) < e.r * 0.5) L.e.layer = 'DOOR';
-        });
-      }
-    });
-    // 牆/窗：平行、投影重疊的線對；三線平行近距=窗，雙線=牆
-    var partners = lines.map(function () { return []; });
-    for (var a = 0; a < lines.length; a++) for (var b = a + 1; b < lines.length; b++) {
-      var A = lines[a], B = lines[b];
-      if (A.g.len < 15 || B.g.len < 15) continue;
-      if (angDiff(A.g.ang, B.g.ang) > 0.06) continue;
-      // 中點連線在法線方向的距離 = 線間距；沿線方向偏移需小於較短線長
-      var nx = -Math.sin(A.g.ang), ny = Math.cos(A.g.ang);
-      var tx = Math.cos(A.g.ang), ty = Math.sin(A.g.ang);
-      var gap = Math.abs((B.g.mx - A.g.mx) * nx + (B.g.my - A.g.my) * ny);
-      var along = Math.abs((B.g.mx - A.g.mx) * tx + (B.g.my - A.g.my) * ty);
-      if (gap >= wallGapMin && gap <= wallGapMax && along < Math.min(A.g.len, B.g.len) * 0.8) {
-        partners[a].push({i:b,gap:gap}); partners[b].push({i:a,gap:gap});
-      }
+  // 折線圓擬合（Kasa）：回傳 {cx,cy,r,dev,sweepDeg} 或 null
+  function fitCircle(pts) {
+    var n = pts.length, sx = 0, sy = 0, i, u, v;
+    for (i = 0; i < n; i++) { sx += pts[i][0]; sy += pts[i][1]; }
+    var mx = sx / n, my = sy / n;
+    var Suu = 0, Svv = 0, Suv = 0, Suuu = 0, Svvv = 0, Suvv = 0, Svuu = 0;
+    for (i = 0; i < n; i++) {
+      u = pts[i][0] - mx; v = pts[i][1] - my;
+      Suu += u * u; Svv += v * v; Suv += u * v;
+      Suuu += u * u * u; Svvv += v * v * v; Suvv += u * v * v; Svuu += v * u * u;
     }
-    lines.forEach(function (L, i) {
-      if (L.e.layer === 'DOOR') return;
-      var close = partners[i].filter(function (p) { return p.gap <= 16; }).length;
-      if (close >= 2) L.e.layer = 'WINDOW';
-      else if (partners[i].length >= 1) L.e.layer = 'WALL';
-    });
-    // 尺寸：純數字文字（常見 mm 標註）=> DIM，並標記鄰近標註線
-    out.forEach(function (e) {
-      if (e.type !== 'text') return;
-      var t = String(e.text || '').trim();
-      if (/^\d{2,5}(\.\d+)?$/.test(t) || /^\d+\s*[xX×]\s*\d+$/.test(t)) e.layer = 'DIM';
-      else e.layer = 'TEXT';
-    });
-    var counts = {};
-    out.forEach(function (e) { counts[e.layer] = (counts[e.layer] || 0) + 1; });
-    return { entities: out, counts: counts };
+    var det = 2 * (Suu * Svv - Suv * Suv);
+    if (Math.abs(det) < 1e-9) return null;
+    var cx = mx + (Svv * (Suuu + Suvv) - Suv * (Svvv + Svuu)) / det;
+    var cy = my + (Suu * (Svvv + Svuu) - Suv * (Suuu + Suvv)) / det;
+    var r = 0, dev = 0, sweep = 0, prev = null;
+    for (i = 0; i < n; i++) r += Math.hypot(pts[i][0] - cx, pts[i][1] - cy);
+    r /= n;
+    for (i = 0; i < n; i++) {
+      dev = Math.max(dev, Math.abs(Math.hypot(pts[i][0] - cx, pts[i][1] - cy) - r));
+      var a = Math.atan2(pts[i][1] - cy, pts[i][0] - cx);
+      if (prev !== null) {
+        var d = a - prev;
+        while (d > Math.PI) d -= 2 * Math.PI;
+        while (d < -Math.PI) d += 2 * Math.PI;
+        sweep += d;
+      }
+      prev = a;
+    }
+    return { cx: cx, cy: cy, r: r, dev: dev, sweepDeg: Math.abs(sweep) * 180 / Math.PI };
+  }
+  function entitySegments(e) {
+    var pts = null;
+    if (e.type === 'line') pts = [[e.x1, e.y1], [e.x2, e.y2]];
+    else if (e.type === 'polyline' && e.points) pts = e.points;
+    if (!pts) return [];
+    var segs = [], n = e.closed && pts.length > 2 ? pts.length : pts.length - 1;
+    for (var k = 0; k < n; k++) {
+      var a = pts[k], b = pts[(k + 1) % pts.length];
+      segs.push({ x1: a[0], y1: a[1], x2: b[0], y2: b[1] });
+    }
+    return segs;
+  }
+  function entityBBox(e) {
+    var xs = [], ys = [];
+    if (e.type === 'line') { xs = [e.x1, e.x2]; ys = [e.y1, e.y2]; }
+    else if (e.type === 'polyline' && e.points) e.points.forEach(function (p) { xs.push(p[0]); ys.push(p[1]); });
+    else if (e.type === 'circle' || e.type === 'arc') { xs = [e.cx - e.r, e.cx + e.r]; ys = [e.cy - e.r, e.cy + e.r]; }
+    else if (e.x != null) { xs = [e.x]; ys = [e.y]; }
+    if (!xs.length) return null;
+    return { x1: Math.min.apply(null, xs), y1: Math.min.apply(null, ys),
+             x2: Math.max.apply(null, xs), y2: Math.max.apply(null, ys) };
+  }
+  var DIM_TEXT_RE = /^[±+\-]?\d{1,5}(\.\d+)?\s*(mm|cm)?$/i;
+  function isDimText(t) {
+    t = String(t || '').trim();
+    return DIM_TEXT_RE.test(t) || /^\d+\s*[xX×]\s*\d+$/.test(t) ||
+      /^[RØø]\s*\d+(\.\d+)?$/.test(t);
   }
 
-  /* ---------- 比例校正：尺寸標註推算 mm/pt ---------- */
+  /* ---------- 比例校正：尺寸鏈投票吸附標準比例 ----------
+     尺寸文字置中於尺寸線、線長與標註值（mm 或 cm，柱距常標
+     900=9m）換算出 mm/pt；對標準比例 1:50~1:500 投票。
+     圖面標註（1:100）在一頁多圖時常屬詳圖，只作無尺寸鏈時
+     的退路，不再壓過尺寸鏈實測。 */
+  var STD_SCALES = [20, 25, 30, 40, 50, 60, 75, 80, 100, 125, 150, 200, 250, 300, 400, 500];
   function estimateScale(entities) {
-    // 圖面比例標註（如 1:100 / SCALE 1/100）優先：1pt=25.4/72mm
-    var label = null;
+    var label = null, labels = {};
     (entities || []).forEach(function (e) {
       if (e.type !== 'text') return;
       var m = String(e.text || '').match(/(?:^|[^0-9])1\s*[:\/]\s*(20|25|30|40|50|60|75|80|100|125|150|200|250|300|400|500)(?![0-9])/);
-      if (m) label = parseFloat(m[1]);
+      if (m) { labels[m[1]] = (labels[m[1]] || 0) + 1; label = parseFloat(m[1]); }
     });
-    var dims = (entities || []).filter(function (e) {
-      return e.type === 'text' && /^\d{3,5}$/.test(String(e.text || '').trim());
-    });
-    var lines = (entities || []).filter(function (e) { return e.type === 'line'; });
-    var ratios = [];
-    dims.forEach(function (d) {
-      var mm = parseFloat(d.text);
-      var best = null;
-      lines.forEach(function (L) {
-        var g = lineGeom(L);
-        if (g.len < 20) return;
-        var dist = Math.hypot(g.mx - d.x, g.my - d.y);
-        if (dist < 60 && (!best || dist < best.dist)) best = { len: g.len, dist: dist };
+    // 候選尺寸線段（長 >=8），空間格索引避免全配對
+    var segs = [];
+    (entities || []).forEach(function (e) {
+      entitySegments(e).forEach(function (s) {
+        var g = lineGeom(s);
+        if (g.len >= 8) segs.push({ s: s, len: g.len, mx: g.mx, my: g.my });
       });
-      // 比例合理性：建築圖常見 1:20~1:500，mm/pt 約 7~180；太小多半抓到非尺寸線，丟棄避免誤導
-      if (best) { var r0 = mm / best.len; if (r0 >= 5 && r0 <= 250) ratios.push(r0); }
     });
+    var cell = 60, grid = {};
+    segs.forEach(function (sg, i) {
+      var key = Math.floor(sg.mx / cell) + ',' + Math.floor(sg.my / cell);
+      (grid[key] = grid[key] || []).push(i);
+    });
+    var votes = {}, ratios = [], dimTexts = 0;
+    (entities || []).forEach(function (e) {
+      if (e.type !== 'text') return;
+      var t = String(e.text || '').trim();
+      if (!/^\d{2,5}(\.\d+)?$/.test(t)) return;
+      var v = parseFloat(t);
+      if (v < 100) return;
+      dimTexts++;
+      var rot = e.rotation || 0, h = e.height || 6;
+      var cx = e.x + t.length * h * 0.3 * Math.cos(rot);
+      var cy = e.y + t.length * h * 0.3 * Math.sin(rot);
+      var perDenom = {}, bestRatio = null, bestDist = 1e18;
+      for (var gx = -2; gx <= 2; gx++) for (var gy = -2; gy <= 2; gy++) {
+        var list = grid[(Math.floor(cx / cell) + gx) + ',' + (Math.floor(cy / cell) + gy)] || [];
+        list.forEach(function (i) {
+          var sg = segs[i], s = sg.s;
+          var dx = s.x2 - s.x1, dy = s.y2 - s.y1;
+          var tt = ((cx - s.x1) * dx + (cy - s.y1) * dy) / (sg.len * sg.len);
+          if (tt < 0.22 || tt > 0.78) return;
+          var dist = Math.hypot(cx - (s.x1 + tt * dx), cy - (s.y1 + tt * dy));
+          if (dist > 14) return;
+          if (dist < bestDist) { bestDist = dist; bestRatio = v / sg.len; }
+          [1, 10].forEach(function (mult) {
+            var denom = v * mult / sg.len * 72 / 25.4;
+            STD_SCALES.forEach(function (sd) {
+              if (Math.abs(denom - sd) / sd < 0.055 && (perDenom[sd] || 0) < 3) {
+                perDenom[sd] = (perDenom[sd] || 0) + 1;
+                votes[sd] = (votes[sd] || 0) + 1;
+              }
+            });
+          });
+        });
+      }
+      if (bestRatio && bestRatio >= 5 && bestRatio <= 250) ratios.push(bestRatio);
+    });
+    var ranked = Object.keys(votes).map(function (k) { return [+k, votes[k]]; })
+      .sort(function (a, b) { return b[1] - a[1]; });
+    if (ranked.length && ranked[0][1] >= 6) {
+      var denom = ranked[0][0], support = ranked[0][1];
+      // mm/cm 十倍歧義：平面圖不可能是 1:20（整棟僅數公尺），
+      // 票數接近時取十倍分母（1:200）
+      if (denom < 50 && votes[denom * 10] >= support * 0.7) {
+        denom = denom * 10; support = votes[denom];
+      }
+      var rival = 0;
+      ranked.forEach(function (r) {
+        if (r[0] !== denom && r[0] * 10 !== denom && r[0] !== denom * 10)
+          rival = Math.max(rival, r[1]);
+      });
+      return { mmPerUnit: denom * 25.4 / 72, samples: dimTexts, support: support,
+        source: 'dim', label: '1:' + denom,
+        reliable: support >= 6 && support >= rival * 1.35 };
+    }
+    if (label && !ranked.length)
+      return { mmPerUnit: label * 25.4 / 72, samples: 0, support: 0,
+        source: 'label', label: '1:' + label, reliable: true };
     if (!ratios.length && !label) return null;
+    if (label && ratios.length < 3)
+      return { mmPerUnit: label * 25.4 / 72, samples: ratios.length, support: 0,
+        source: 'label', label: '1:' + label, reliable: false };
     ratios.sort(function (a, b) { return a - b; });
-    var med = ratios.length ? ratios[Math.floor(ratios.length / 2)] : null;
-    var spread = ratios.length > 1 ? (ratios[ratios.length-1] - ratios[0]) / med : 1;
-    if (label) return { mmPerUnit: label * 25.4 / 72, samples: ratios.length,
-      source: 'label', label: '1:' + label, reliable: true };
-    return { mmPerUnit: med, samples: ratios.length, source: 'dim',
+    var med = ratios[Math.floor(ratios.length / 2)];
+    var spread = ratios.length > 1 ? (ratios[ratios.length - 1] - ratios[0]) / med : 1;
+    return { mmPerUnit: med, samples: ratios.length, support: 0, source: 'dim',
       reliable: ratios.length >= 3 && spread < 0.5 };
+  }
+
+  // entities: dxf-core 圖元格式。回傳新陣列（不改原物件），layer 改為
+  // WALL/DOOR/WINDOW/DIM/TEXT/HATCH/OTHER，並附 counts 與 scale。
+  function classifyArchEntities(entities, opts) {
+    opts = opts || {};
+    var out = (entities || []).map(function (e) {
+      var c = {}; for (var k in e) c[k] = e[k]; c.layer = 'OTHER'; return c;
+    });
+    var scale = opts.scale || estimateScale(out);
+    var mm = (scale && scale.mmPerUnit > 0 && (scale.reliable || scale.support >= 6))
+      ? scale.mmPerUnit : null;
+    // mm 門檻 -> 圖面單位；無可靠比例時退回舊 pt 門檻（合成圖/詳圖）
+    function T(mmVal, legacyPt) { return mm ? mmVal / mm : legacyPt; }
+    var wallGapMin = opts.wallGapMin || T(55, 2.5);
+    var wallGapMax = opts.wallGapMax || T(520, 45);
+    var winGapMax = T(190, 16);          // 窗三線相鄰間距上限
+    var minRunSeg = Math.min(15, Math.max(3.5, T(300, 15)));
+    var doorRMin = T(420, 8), doorRMax = T(1850, 400);
+    var doorTypMin = T(560, 8), doorTypMax = T(1250, 400);
+    var hatchMax = T(240, 3);
+    var votes = out.map(function () { return {}; });
+    function vote(i, layer, w) {
+      if (!(w > 0)) return;
+      votes[i][layer] = (votes[i][layer] || 0) + w;
+    }
+    // 全部線段（附圖元索引/線寬/顏色）
+    var segs = [];
+    out.forEach(function (e, i) {
+      entitySegments(e).forEach(function (s) {
+        var g = lineGeom(s);
+        if (g.len < 0.01) return;
+        segs.push({ ei: i, x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2,
+          len: g.len, ang: g.ang, mx: g.mx, my: g.my,
+          width: e.width || 0, color: e.color, filled: !!e.filled });
+      });
+    });
+    var widths = segs.map(function (s) { return s.width; }).filter(function (w) { return w > 0; })
+      .sort(function (a, b) { return a - b; });
+    var medWidth = widths.length ? widths[Math.floor(widths.length / 2)] : 0;
+
+    /* --- 尺寸文字先標記，尺寸線/箭頭靠它定位 --- */
+    var dimTexts = [];
+    out.forEach(function (e, i) {
+      if (e.type !== 'text') return;
+      if (isDimText(e.text)) {
+        e.layer = 'DIM';
+        var t = String(e.text).trim(), rot = e.rotation || 0, h = e.height || 6;
+        dimTexts.push({ i: i, v: parseFloat(t),
+          cx: e.x + t.length * h * 0.3 * Math.cos(rot),
+          cy: e.y + t.length * h * 0.3 * Math.sin(rot) });
+      } else e.layer = 'TEXT';
+    });
+
+    /* --- 門：arc 圖元 + 折線圓擬合（門弧）+ 門扇線 --- */
+    function findLeaf(cx, cy, r) {
+      var found = [];
+      segs.forEach(function (s) {
+        if (s.len < r * 0.55 || s.len > r * 1.45) return;
+        var d1 = Math.hypot(s.x1 - cx, s.y1 - cy);
+        var d2 = Math.hypot(s.x2 - cx, s.y2 - cy);
+        if (Math.min(d1, d2) < Math.max(2.5, r * 0.16)) found.push(s);
+      });
+      return found;
+    }
+    out.forEach(function (e, i) {
+      var arc = null;
+      if (e.type === 'arc' && e.r >= doorRMin && e.r <= doorRMax)
+        arc = { cx: e.cx, cy: e.cy, r: e.r, sweepDeg: 90 };
+      else if (e.type === 'polyline' && !e.closed && e.points && e.points.length >= 5) {
+        var b = entityBBox(e);
+        // 門弧常被切成兩半（各掃約 45 度），bbox 一邊會很窄
+        if (b && Math.max(b.x2 - b.x1, b.y2 - b.y1) >= doorRMin * 0.55 &&
+            (b.x2 - b.x1) <= doorRMax * 1.6 && (b.y2 - b.y1) <= doorRMax * 1.6) {
+          var f = fitCircle(e.points);
+          if (f && f.r >= doorRMin && f.r <= doorRMax &&
+              f.dev < Math.max(0.7, f.r * 0.07) &&
+              f.sweepDeg >= 32 && f.sweepDeg <= 135) arc = f;
+        }
+      }
+      if (!arc) return;
+      var leaves = findLeaf(arc.cx, arc.cy, arc.r);
+      var typical = arc.r >= doorTypMin && arc.r <= doorTypMax &&
+        arc.sweepDeg >= 65 && arc.sweepDeg <= 115;
+      if (!leaves.length && !typical) return;
+      vote(i, 'DOOR', 1000 + arc.r * 10);
+      leaves.forEach(function (s) { vote(s.ei, 'DOOR', 500 + s.len * 10); });
+    });
+
+    /* --- 共線合併 run：碎段接成長線再找平行關係 --- */
+    var runSegs = segs.filter(function (s) { return s.len >= minRunSeg; });
+    var buckets = {};
+    runSegs.forEach(function (s) {
+      var ang = s.ang % Math.PI; if (ang < 0) ang += Math.PI;
+      var nx = -Math.sin(ang), ny = Math.cos(ang);
+      var off = s.mx * nx + s.my * ny;
+      var key = Math.round(ang / 0.02) + ':' + Math.round(off / 0.7);
+      (buckets[key] = buckets[key] || []).push({ s: s, ang: ang, off: off });
+    });
+    var runs = [];
+    Object.keys(buckets).forEach(function (key) {
+      var items = buckets[key];
+      var ang = items[0].ang, tx = Math.cos(ang), ty = Math.sin(ang);
+      items.forEach(function (it) {
+        var p1 = it.s.x1 * tx + it.s.y1 * ty, p2 = it.s.x2 * tx + it.s.y2 * ty;
+        it.t0 = Math.min(p1, p2); it.t1 = Math.max(p1, p2);
+      });
+      items.sort(function (a, b) { return a.t0 - b.t0; });
+      var cur = null;
+      items.forEach(function (it) {
+        if (cur && it.t0 <= cur.t1 + Math.max(2, T(180, 2))) {
+          cur.t1 = Math.max(cur.t1, it.t1);
+          cur.members.push(it.s);
+          cur.width = Math.max(cur.width, it.s.width);
+        } else {
+          cur = { ang: ang, off: it.off, t0: it.t0, t1: it.t1,
+            members: [it.s], width: it.s.width };
+          runs.push(cur);
+        }
+      });
+    });
+    runs.forEach(function (r) { r.span = r.t1 - r.t0; });
+    runs = runs.filter(function (r) { return r.span >= minRunSeg; });
+
+    /* --- 平行雙線=牆、三線=窗（同角度桶內比 offset） --- */
+    var byAng = {};
+    runs.forEach(function (r, i) {
+      var k = Math.round(r.ang / 0.02);
+      (byAng[k] = byAng[k] || []).push(i);
+    });
+    var partners = runs.map(function () { return []; });
+    Object.keys(byAng).forEach(function (k) {
+      var idx = [];
+      [-1, 0, 1].forEach(function (d) { idx = idx.concat(byAng[+k + d] || []); });
+      // 只處理本桶為起點，避免重複；鄰桶作夥伴候選
+      (byAng[k] || []).forEach(function (ai) {
+        var A = runs[ai];
+        idx.forEach(function (bi) {
+          if (bi <= ai) return;
+          var B = runs[bi];
+          if (angDiff(A.ang, B.ang) > 0.045) return;
+          var gap = Math.abs(A.off - B.off);
+          if (gap < wallGapMin || gap > wallGapMax) return;
+          var overlap = Math.min(A.t1, B.t1) - Math.max(A.t0, B.t0);
+          if (overlap < Math.max(T(420, 10), Math.min(A.span, B.span) * 0.32)) return;
+          partners[ai].push({ i: bi, gap: gap, overlap: overlap });
+          partners[bi].push({ i: ai, gap: gap, overlap: overlap });
+        });
+      });
+    });
+    // 窗群：以小間距相連且總寬不超過牆厚上限的 >=3 條平行線
+    var inWindow = {};
+    runs.forEach(function (r, i) {
+      var close = partners[i].filter(function (p) { return p.gap <= winGapMax; });
+      if (close.length < 2) return;
+      var offs = [r.off].concat(close.map(function (p) { return runs[p.i].off; }));
+      if (Math.max.apply(null, offs) - Math.min.apply(null, offs) <= T(430, 22)) {
+        inWindow[i] = true;
+        close.forEach(function (p) { inWindow[p.i] = true; });
+      }
+    });
+    runs.forEach(function (r, i) {
+      var layer = null, strength = 0;
+      if (inWindow[i]) { layer = 'WINDOW'; strength = 3; }
+      else if (partners[i].length) { layer = 'WALL'; strength = 2; }
+      // 粗線（線寬明顯大於中位數）多為牆/結構線
+      if (medWidth > 0 && r.width >= medWidth * 1.8 && r.width >= 0.35) {
+        if (!layer) { layer = 'WALL'; strength = 2.5; }
+        else strength += 1;
+      }
+      if (!layer) return;
+      r.members.forEach(function (s) { vote(s.ei, layer, s.len * strength); });
+    });
+    // 填實牆/柱：封閉填實、長寬比高或近方形小塊（柱），寬度合牆厚
+    out.forEach(function (e, i) {
+      if (e.type !== 'polyline' || !e.closed || !e.filled) return;
+      var b = entityBBox(e); if (!b) return;
+      var w = b.x2 - b.x1, h = b.y2 - b.y1;
+      var mn = Math.min(w, h), mx = Math.max(w, h);
+      var white = e.color && e.color[0] > 240 && e.color[1] > 240 && e.color[2] > 240;
+      if (white) return; // 白色填實多為遮罩
+      if (mn >= wallGapMin * 0.8 && mn <= wallGapMax * 1.6 && mx >= T(500, 12))
+        vote(i, 'WALL', 200 + mx * 4);
+    });
+
+    /* --- 尺寸線：數字文字置中、線長吻合標註值/比例 --- */
+    var dimRuns = [], dimVoted = {};
+    dimTexts.forEach(function (d) {
+      if (!(d.v >= 50)) return;
+      runs.forEach(function (r) {
+        if (r.span < T(350, 20)) return;
+        var tx = Math.cos(r.ang), ty = Math.sin(r.ang);
+        var nx = -ty, ny = tx;
+        var along = d.cx * tx + d.cy * ty;
+        var off = d.cx * nx + d.cy * ny;
+        if (Math.abs(off - r.off) > T(1000, 16)) return;
+        var tt = (along - r.t0) / r.span;
+        if (tt < 0.12 || tt > 0.88) return;
+        if (mm) {
+          // 尺寸鏈共線合併後 span 是單格長度的整數倍
+          var okLen = [d.v / mm, d.v * 10 / mm].some(function (expect) {
+            var k = Math.round(r.span / expect);
+            if (k < 1 || k > 10) return false;
+            // 小格距的整數倍幾乎任何長度都吻合，只認單格
+            if (k > 1 && expect < 900 / mm) return false;
+            return Math.abs(r.span - k * expect) / (k * expect) < (k > 1 ? 0.06 : 0.14);
+          });
+          if (!okLen) return;
+        }
+        if (!dimVoted[runs.indexOf(r)]) {
+          dimVoted[runs.indexOf(r)] = true;
+          dimRuns.push(r);
+        }
+        // 只投文字所在格附近的成員段，共線延伸的牆段不被尺寸吞掉
+        var reach = mm ? Math.max(d.v, d.v * 10 / 10) / mm * 1.2 : r.span;
+        r.members.forEach(function (s) {
+          var mAlong = s.mx * tx + s.my * ty;
+          if (Math.abs(mAlong - along) <= Math.max(reach, s.len))
+            vote(s.ei, 'DIM', s.len * 4 + 40);
+        });
+      });
+    });
+    // 箭頭/斜劃：填實小三角或短斜線，落在尺寸線端點或尺寸文字旁
+    function nearDim(x, y, rad) {
+      return dimTexts.some(function (d) {
+        return Math.hypot(d.cx - x, d.cy - y) < rad;
+      }) || dimRuns.some(function (r) {
+        var tx = Math.cos(r.ang), ty = Math.sin(r.ang);
+        var along = x * tx + y * ty, off = x * -ty + y * tx;
+        return Math.abs(off - r.off) < T(500, 8) &&
+          along > r.t0 - T(600, 10) && along < r.t1 + T(600, 10);
+      });
+    }
+    out.forEach(function (e, i) {
+      if (e.type !== 'polyline' || !e.closed || !e.filled) return;
+      var b = entityBBox(e); if (!b) return;
+      var w = b.x2 - b.x1, h = b.y2 - b.y1;
+      if (Math.max(w, h) > T(650, 10) || Math.max(w, h) < T(120, 1.5)) return;
+      var white = e.color && e.color[0] > 240 && e.color[1] > 240 && e.color[2] > 240;
+      if (white) return;
+      if (nearDim((b.x1 + b.x2) / 2, (b.y1 + b.y2) / 2, T(2200, 40)))
+        vote(i, 'DIM', 400);
+    });
+    segs.forEach(function (s) {
+      if (s.len < T(140, 3) || s.len > T(700, 14)) return;
+      var diag = angDiff(s.ang, 0) > 0.35 && angDiff(s.ang, Math.PI / 2) > 0.35;
+      if (diag && nearDim(s.mx, s.my, T(1600, 30))) vote(s.ei, 'DIM', s.len * 4 + 30);
+    });
+
+    /* --- hatch 碎片：微小圖元（圖案/點陣），不灌爆 OTHER --- */
+    out.forEach(function (e, i) {
+      if (e.type === 'text' || votes[i].DOOR || votes[i].DIM) return;
+      var b = entityBBox(e); if (!b) return;
+      var w = b.x2 - b.x1, h = b.y2 - b.y1;
+      if (Math.max(w, h) <= hatchMax) vote(i, 'HATCH', 50);
+    });
+
+    /* --- 依票重定層（門/尺寸優先於牆窗） --- */
+    var prio = { DOOR: 5, DIM: 4, WINDOW: 3, WALL: 2, HATCH: 1, OTHER: 0 };
+    out.forEach(function (e, i) {
+      if (e.type === 'text') return;
+      var best = 'OTHER', bestW = 0;
+      Object.keys(votes[i]).forEach(function (layer) {
+        var w = votes[i][layer];
+        if (w > bestW * 1.15 || (w >= bestW * 0.87 && prio[layer] > prio[best] && w > 0)) {
+          if (w > bestW || prio[layer] > prio[best]) { best = layer; bestW = Math.max(bestW, w); }
+        }
+      });
+      e.layer = best;
+    });
+    var counts = {};
+    out.forEach(function (e) { counts[e.layer] = (counts[e.layer] || 0) + 1; });
+    return { entities: out, counts: counts, scale: scale };
+  }
+
+  /* ---------- 1:1 還原：圖元座標乘 mmPerUnit 轉 mm 模型空間 ----------
+     線條/弧/文字高度/圖塊插入一併縮放；線寬是出圖寬度不縮放。 */
+  function scaleEntities(entities, factor) {
+    if (!factor || factor === 1) return entities;
+    return (entities || []).map(function (e) {
+      var c = {}; for (var k in e) c[k] = e[k];
+      if (e.type === 'line') { c.x1 *= factor; c.y1 *= factor; c.x2 *= factor; c.y2 *= factor; }
+      else if (e.type === 'polyline' && e.points)
+        c.points = e.points.map(function (p) { return [p[0] * factor, p[1] * factor]; });
+      else if (e.type === 'circle' || e.type === 'arc') {
+        c.cx *= factor; c.cy *= factor; c.r *= factor;
+      } else if (e.type === 'ellipse') {
+        c.cx *= factor; c.cy *= factor; c.rx *= factor; c.ry *= factor;
+      } else if (e.type === 'text' || e.type === 'point') {
+        c.x *= factor; c.y *= factor;
+        if (e.height) c.height = e.height * factor;
+      } else if (e.type === 'insert') {
+        c.x *= factor; c.y *= factor;
+        c.scale = (e.scale || 1) * factor;
+      }
+      return c;
+    });
   }
 
   /* ---------- 設備圖示 -> CAD 圖塊 ----------
@@ -698,7 +1048,7 @@
 
   var api = { classifyCellValue: classifyCellValue, itemsToTable: itemsToTable,
     blocksToStructure: blocksToStructure, classifyArchEntities: classifyArchEntities,
-    estimateScale: estimateScale, aiPrompt: aiPrompt, parseAiStructure: parseAiStructure,
+    estimateScale: estimateScale, scaleEntities: scaleEntities, aiPrompt: aiPrompt, parseAiStructure: parseAiStructure,
     structureToBlocks: structureToBlocks, archAiToEntities: archAiToEntities,
     classifyFlowEntities: classifyFlowEntities, flowAiToEntities: flowAiToEntities,
     EQUIP_TYPES: EQUIP_TYPES, equipSymbolEntities: equipSymbolEntities,

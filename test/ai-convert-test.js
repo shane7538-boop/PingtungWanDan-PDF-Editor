@@ -45,7 +45,7 @@ const r = C.classifyArchEntities(ents);
 ok(r.counts.WALL >= 2, 'wall ' + JSON.stringify(r.counts));
 ok(r.counts.WINDOW >= 2, 'window ' + JSON.stringify(r.counts));
 ok(r.counts.DOOR === 2, 'door ' + JSON.stringify(r.counts));
-ok(r.counts.DIM === 1 && r.counts.TEXT === 1, 'dim/text');
+ok(r.counts.DIM >= 2 && r.counts.TEXT === 1, 'dim text+line/text ' + JSON.stringify(r.counts));
 
 // 比例：3000mm 對 300 單位 = 10 mm/unit
 const sc = C.estimateScale(ents);
@@ -167,5 +167,42 @@ ok(dxfText.includes('BLOCKS') && dxfText.includes('EQ_VALVE') && dxfText.include
 const back = Dxf.parseDxf(dxfText);
 ok(back.entities.length === 1 + 17, 'dxf roundtrip expanded ' + back.entities.length);
 ok(back.entities.some(e => e.layer === 'EQUIP'), 'dxf roundtrip equip layer');
+
+// 施工圖實測型態：1:200 尺寸鏈投票（柱距 900cm=127.6pt）、折線門弧、hatch、1:1
+const plan = [];
+for (let k = 0; k < 6; k++) { // 尺寸鏈：900 置中於 127.6pt 尺寸線
+  plan.push({ type: 'line', x1: k * 127.6, y1: 500, x2: (k + 1) * 127.6, y2: 500 });
+  plan.push({ type: 'text', x: k * 127.6 + 52, y: 504, height: 6.5, rotation: 0, text: '900' });
+}
+plan.push({ type: 'text', x: 0, y: 560, height: 8, rotation: 0, text: '1 : 100' }); // 詳圖標註不壓過尺寸鏈
+// 牆雙線（間距 2.8pt=200mm）+ 窗三線（間距 1.4pt）
+plan.push({ type: 'line', x1: 0, y1: 0, x2: 200, y2: 0, width: 0.48 });
+plan.push({ type: 'line', x1: 0, y1: 2.8, x2: 200, y2: 2.8, width: 0.48 });
+plan.push({ type: 'line', x1: 220, y1: 0, x2: 300, y2: 0 });
+plan.push({ type: 'line', x1: 220, y1: 1.4, x2: 300, y2: 1.4 });
+plan.push({ type: 'line', x1: 220, y1: 2.8, x2: 300, y2: 2.8 });
+// 門：折線四分之一弧 r=12.8pt（900mm）+ 門扇線
+const arcPts = [];
+for (let k = 0; k <= 8; k++) { const a = k / 8 * Math.PI / 2; arcPts.push([400 + 12.8 * Math.cos(a), 12.8 * Math.sin(a)]); }
+plan.push({ type: 'polyline', points: arcPts, closed: false });
+plan.push({ type: 'line', x1: 400, y1: 0, x2: 412.8, y2: 0 });
+// hatch 碎片 + 尺寸箭頭（填實小三角近尺寸線）
+plan.push({ type: 'line', x1: 50, y1: 50, x2: 51, y2: 51 });
+plan.push({ type: 'polyline', points: [[0, 500], [4, 501], [4, 499]], closed: true, filled: true });
+const pc = C.classifyArchEntities(plan);
+ok(pc.scale && pc.scale.label === '1:200' && pc.scale.reliable, 'dim chain scale 1:200 ' + JSON.stringify(pc.scale));
+ok((pc.counts.DOOR || 0) >= 2, 'polyline door arc ' + JSON.stringify(pc.counts));
+ok((pc.counts.WALL || 0) >= 2 && (pc.counts.WINDOW || 0) >= 2, 'wall/window at 1:200 ' + JSON.stringify(pc.counts));
+ok((pc.counts.HATCH || 0) >= 1, 'hatch layer ' + JSON.stringify(pc.counts));
+ok((pc.counts.DIM || 0) >= 12, 'dim lines+text ' + JSON.stringify(pc.counts));
+// 1:1 還原：座標/文字高/插入比例乘 mmPerUnit
+const scaled = C.scaleEntities([
+  { type: 'line', layer: 'WALL', x1: 0, y1: 0, x2: 127.6, y2: 0 },
+  { type: 'text', layer: 'DIM', x: 10, y: 10, height: 6.5, text: '900' },
+  { type: 'insert', layer: 'EQUIP', block: 'EQ_VALVE', x: 5, y: 5, scale: 2 },
+], pc.scale.mmPerUnit);
+ok(Math.abs(scaled[0].x2 - 9003) < 30, '1:1 grid 900cm ' + scaled[0].x2);
+ok(Math.abs(scaled[1].height - 458.6) < 2, '1:1 text height ' + scaled[1].height);
+ok(Math.abs(scaled[2].scale - 2 * pc.scale.mmPerUnit) < 0.01, '1:1 insert scale');
 
 console.log('ai-convert-test: ' + n + ' passed');
