@@ -7072,6 +7072,15 @@ Object.assign(actions, {
         status('PDF 轉 CAD：無向量，已取消');
         return;
       }
+      // #238 建築語意分層（牆/門/窗/尺寸）+ 比例校正；無 AI 模型時用幾何辨識
+      let archNote = '';
+      if (window.AiConvertCore) {
+        const cls = window.AiConvertCore.classifyArchEntities(entities);
+        entities = cls.entities;
+        const sc = window.AiConvertCore.estimateScale(entities);
+        archNote = '，分層 ' + Object.entries(cls.counts).map(([k, v]) => k + ' ' + v).join('/') +
+          (sc ? '，比例約 ' + sc.mmPerUnit.toFixed(2) + ' mm/單位' : '');
+      }
       let bytes;
       if (fmt === 'dwg') {
         const AcadTs = await loadAcadTs();
@@ -7080,7 +7089,7 @@ Object.assign(actions, {
         bytes = new TextEncoder().encode(window.DxfCore.entitiesToDxf(entities));
       }
       const saved = await window.api.saveFile(bytes, defaultSaveName('').replace(/\.pdf$/, '.' + fmt));
-      status(saved ? '已轉出 ' + fmt.toUpperCase() + '：' + entities.length + ' 個圖元（向量 ' + totalPaths + ' 條）→ ' + saved : '已取消');
+      status(saved ? '已轉出 ' + fmt.toUpperCase() + '：' + entities.length + ' 個圖元（向量 ' + totalPaths + ' 條）' + archNote + ' → ' + saved : '已取消');
     } catch (err) {
       status('PDF 轉 CAD 失敗：' + err.message);
     }
