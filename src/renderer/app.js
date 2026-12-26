@@ -7099,16 +7099,20 @@ Object.assign(actions, {
       '<option value="flow">流程圖（框/菱形/箭頭）</option></select></div>' +
       '<div class="row"><label>AI 辨識</label><input id="cad-ai" type="checkbox" checked>' +
       '<span class="hint">掃描圖用視覺模型辨識牆/門/窗/尺寸或流程圖框/菱形/箭頭；向量圖自動分層</span></div>' +
+      '<div class="row"><label>設備圖塊</label><input id="cad-equip" type="checkbox" checked>' +
+      '<span class="hint">設備圖示（閥門/泵浦/馬達/開關等）辨識成 CAD 圖塊，同類共用一個圖塊重複插入</span></div>' +
       '<p class="hint">抽取 PDF 向量路徑與文字，依圖種分圖層、多頁上下排列。掃描圖辨識結果僅供底圖參考，尺寸須核對。</p>');
     if (!ok) return;
     const fmt = $('#cad-fmt').value;
     const useAiCad = $('#cad-ai').checked;
+    const useEquip = $('#cad-equip').checked;
     const cadKind = $('#cad-kind').value;
     const idx = Core2.parsePageRange($('#cad-range').value, pages.length);
     if (!idx.length) return;
     status('抽取向量中…');
     try {
       let entities = [], totalPaths = 0, totalImages = 0, yOffset = 0, aiNote = '';
+      let equipBlocks = [], equipInserts = [];
       for (const i of idx) {
         const pg = pages[i];
         const vs0 = pageViewSize(pg);
@@ -7125,6 +7129,11 @@ Object.assign(actions, {
                 : window.AiConvertCore.archAiToEntities(r.parsed,
                     { imgW: r.imgW, imgH: r.imgH, pageW: vs0.w, pageH: vs0.h, yOffset }));
               entities = entities.concat(ae.entities);
+              if (useEquip && r.parsed.symbols && r.parsed.symbols.length) {
+                const eb = window.AiConvertCore.equipSymbolsToBlocks(r.parsed.symbols,
+                  { imgW: r.imgW, imgH: r.imgH, pageW: vs0.w, pageH: vs0.h, yOffset });
+                equipBlocks = equipBlocks.concat(eb.blocks); equipInserts = equipInserts.concat(eb.inserts);
+              }
               aiNote = '，AI 掃描辨識 ' + ae.entities.length + ' 個圖元';
             } else aiNote = '，' + r.note;
           }
@@ -7148,6 +7157,11 @@ Object.assign(actions, {
               : window.AiConvertCore.archAiToEntities(r.parsed,
                   { imgW: r.imgW, imgH: r.imgH, pageW: vp.width, pageH: vp.height, yOffset }));
             entities = entities.concat(ae.entities);
+            if (useEquip && r.parsed.symbols && r.parsed.symbols.length) {
+              const eb = window.AiConvertCore.equipSymbolsToBlocks(r.parsed.symbols,
+                { imgW: r.imgW, imgH: r.imgH, pageW: vp.width, pageH: vp.height, yOffset });
+              equipBlocks = equipBlocks.concat(eb.blocks); equipInserts = equipInserts.concat(eb.inserts);
+            }
             aiNote = '，AI 掃描辨識 ' + ae.entities.length + ' 個圖元';
           } else aiNote = '，' + r.note;
         } else {
@@ -7186,12 +7200,61 @@ Object.assign(actions, {
         archNote += '，分層 ' + Object.entries(counts).map(([k, v]) => k + ' ' + v).join('/') +
           (sc ? '，比例約 ' + sc.mmPerUnit.toFixed(2) + ' mm/單位' : '');
       }
+      // 設備圖塊：向量圖重複小圖示也歸成圖塊；圖塊清單預覽校正後才寫檔
+      if (useEquip && window.AiConvertCore) {
+        const det = window.AiConvertCore.detectRepeatedSymbols(entities);
+        if (det.inserts.length) {
+          entities = det.entities;
+          equipBlocks = equipBlocks.concat(det.blocks);
+          equipInserts = equipInserts.concat(det.inserts);
+        }
+        // 同名圖塊去重（多頁 AI 辨識）
+        const seenB = {};
+        equipBlocks = equipBlocks.filter(b => !(b.name in seenB) && (seenB[b.name] = 1));
+        if (equipInserts.length) {
+          const sum = window.AiConvertCore.summarizeBlocks(equipBlocks, equipInserts);
+          const typeOptsFor = (cur) => Object.entries(window.AiConvertCore.EQUIP_TYPES)
+            .map(([k, v]) => '<option value="' + k + '"' + (k === cur ? ' selected' : '') + '>' + v.label + '</option>').join('');
+          const rows = sum.map((g, gi) =>
+            '<div class="row"><input type="checkbox" id="eq-use-' + gi + '" checked>' +
+            '<label>' + esc(g.label) + '（' + esc(g.name) + '）× ' + g.count + '</label>' +
+            (g.uncertain ? '<span class="hint" style="background:#fff3cd">不確定 ' + g.uncertain + ' 個，請核對</span>' : '') +
+            '<select id="eq-type-' + gi + '">' + typeOpts + '</select></div>').join('');
+          const okEq = await showModal('設備圖塊清單',
+            '<p class="hint">同類設備圖示共用一個圖塊插入。取消勾選可刪誤判，右側可改分類。</p>' + rows);
+          if (!okEq) { status('PDF 轉 CAD：已取消'); return; }
+          const keepBlocks = [], keepInserts = [];
+          sum.forEach((g, gi) => {
+            if (!$('#eq-use-' + gi).checked) return;
+            const newType = $('#eq-type-' + gi).value;
+            const blk = equipBlocks.find(b => b.name === g.name);
+            if (newType !== g.type && !g.name.startsWith('EQ_REPEAT')) {
+              const info = window.AiConvertCore.EQUIP_TYPES[newType];
+              let nb = keepBlocks.find(b => b.name === info.block);
+              if (!nb) {
+                nb = { name: info.block, type: newType, label: info.label,
+                  entities: window.AiConvertCore.equipSymbolEntities(newType) };
+                keepBlocks.push(nb);
+              }
+              equipInserts.filter(i => i.block === g.name)
+                .forEach(i => keepInserts.push(Object.assign({}, i, { block: info.block, equipType: newType })));
+            } else {
+              if (blk && !keepBlocks.some(b => b.name === blk.name)) keepBlocks.push(blk);
+              equipInserts.filter(i => i.block === g.name).forEach(i => keepInserts.push(i));
+            }
+          });
+          equipBlocks = keepBlocks; equipInserts = keepInserts;
+          archNote += '，設備圖塊 ' + equipBlocks.length + ' 種/' + equipInserts.length + ' 個插入';
+        }
+      }
       let bytes;
       if (fmt === 'dwg') {
         const AcadTs = await loadAcadTs();
-        bytes = window.DxfCore.entitiesToDwgBytes(AcadTs, entities);
+        // DWG 寫入不支援圖塊定義，展開成一般圖元（形狀不變）
+        bytes = window.DxfCore.entitiesToDwgBytes(AcadTs,
+          entities.concat(window.AiConvertCore ? window.AiConvertCore.expandInserts(equipBlocks, equipInserts) : []));
       } else {
-        bytes = new TextEncoder().encode(window.DxfCore.entitiesToDxf(entities));
+        bytes = new TextEncoder().encode(window.DxfCore.entitiesToDxf(entities.concat(equipInserts), null, equipBlocks));
       }
       const saved = await window.api.saveFile(bytes, defaultSaveName('').replace(/\.pdf$/, '.' + fmt));
       status(saved ? '已轉出 ' + fmt.toUpperCase() + '：' + entities.length + ' 個圖元（向量 ' + totalPaths + ' 條）' + archNote + ' → ' + saved : '已取消');

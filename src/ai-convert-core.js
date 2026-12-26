@@ -188,19 +188,206 @@
     return { mmPerUnit: ratios[Math.floor(ratios.length / 2)], samples: ratios.length };
   }
 
+  /* ---------- 設備圖示 -> CAD 圖塊 ----------
+     流程圖/平面圖的設備圖示（閥門/泵浦/馬達/開關等）辨識後，
+     同類圖示歸成一個 DXF BLOCK 定義，圖面以 INSERT 重複插入
+     （位置/比例/旋轉），在 CAD 裡可整批改圖塊、計數。
+     符號幾何以原點為中心、寬高約 20 單位繪製（通用圖例畫法，
+     非複製任何圖庫）；插入比例 = 圖示實際寬 / 20。 */
+  var EQUIP_TYPES = {
+    valve:    { label: '閥門', block: 'EQ_VALVE' },
+    pump:     { label: '泵浦', block: 'EQ_PUMP' },
+    motor:    { label: '馬達', block: 'EQ_MOTOR' },
+    fan:      { label: '風機', block: 'EQ_FAN' },
+    switch:   { label: '開關', block: 'EQ_SWITCH' },
+    breaker:  { label: '斷路器', block: 'EQ_BREAKER' },
+    instrument: { label: '儀表', block: 'EQ_INSTRUMENT' },
+    tank:     { label: '槽體', block: 'EQ_TANK' },
+    light:    { label: '燈具', block: 'EQ_LIGHT' },
+    outlet:   { label: '插座', block: 'EQ_OUTLET' },
+    equipment: { label: '設備', block: 'EQ_EQUIPMENT' }
+  };
+  var EQUIP_PROMPT = '"symbols":[{"type":"valve|pump|motor|fan|switch|breaker|instrument|tank|light|outlet|equipment",' +
+    '"x":0,"y":0,"w":0,"h":0,"rotation":0,"confidence":0.9,"label":""}]';
+  function equipSymbolEntities(type) {
+    function L(x1, y1, x2, y2) { return { type: 'line', layer: 'EQUIP', x1: x1, y1: y1, x2: x2, y2: y2 }; }
+    function C(cx, cy, r) { return { type: 'circle', layer: 'EQUIP', cx: cx, cy: cy, r: r }; }
+    function T(text, x, y, h) { return { type: 'text', layer: 'EQUIP', x: x, y: y, height: h || 7, rotation: 0, text: text }; }
+    switch (type) {
+      case 'valve': // 雙三角（蝶結）+ 閥桿
+        return [L(-10, -6, -10, 6), L(-10, 6, 10, -6), L(10, -6, 10, 6), L(10, 6, -10, -6),
+                L(0, 0, 0, 10), L(-5, 10, 5, 10)];
+      case 'pump': // 圓 + 出口三角
+        return [C(0, 0, 9), L(-9, 0, 0, -9), L(0, -9, 0, 9), L(0, 9, -9, 0), L(9, 0, 14, 0)];
+      case 'motor': return [C(0, 0, 10), T('M', -3.5, -3.5, 8)];
+      case 'fan': // 圓 + 三葉
+        return [C(0, 0, 10), L(0, 0, 0, 9), L(0, 0, 8, -5), L(0, 0, -8, -5), C(0, 0, 2.5)];
+      case 'switch': // 觸點 + 斜刀
+        return [C(-8, 0, 2), C(8, 0, 2), L(-8, 0, 6, 8), L(-14, 0, -10, 0), L(10, 0, 14, 0)];
+      case 'breaker': // 方框 + X
+        return [L(-8, -8, 8, -8), L(8, -8, 8, 8), L(8, 8, -8, 8), L(-8, 8, -8, -8),
+                L(-8, -8, 8, 8), L(8, -8, -8, 8)];
+      case 'instrument': // 儀表圓 + 指針
+        return [C(0, 0, 10), L(0, 0, 6, 6), L(-10, 0, -14, 0), L(10, 0, 14, 0)];
+      case 'tank': // 槽體 + 液位線
+        return [L(-10, -10, 10, -10), L(10, -10, 10, 10), L(10, 10, -10, 10), L(-10, 10, -10, -10),
+                L(-10, 2, 10, 2)];
+      case 'light': // 燈具圓 + X
+        return [C(0, 0, 9), L(-6.5, -6.5, 6.5, 6.5), L(6.5, -6.5, -6.5, 6.5)];
+      case 'outlet': // 插座半圓 + 兩孔
+        return [{ type: 'arc', layer: 'EQUIP', cx: 0, cy: 0, r: 9, start: 0, end: Math.PI },
+                L(-9, 0, 9, 0), L(-3, 0, -3, 5), L(3, 0, 3, 5)];
+      default: // equipment 通用方框 + 對角
+        return [L(-10, -8, 10, -8), L(10, -8, 10, 8), L(10, 8, -10, 8), L(-10, 8, -10, -8),
+                L(-10, -8, 10, 8)];
+    }
+  }
+  // 驗證 AI symbols：型別在清單內、座標數字、信心度夾 0..1
+  function sanitizeSymbols(list) {
+    if (!Array.isArray(list)) return [];
+    return list.filter(function (s) {
+      return s && EQUIP_TYPES[s.type] &&
+        ['x', 'y', 'w', 'h'].every(function (k) { return typeof s[k] === 'number' && isFinite(s[k]); }) &&
+        s.w > 2 && s.h > 2;
+    }).map(function (s) {
+      var c = typeof s.confidence === 'number' && isFinite(s.confidence) ? s.confidence : 0.5;
+      return { type: s.type, x: s.x, y: s.y, w: s.w, h: s.h,
+        rotation: typeof s.rotation === 'number' && isFinite(s.rotation) ? s.rotation : 0,
+        confidence: Math.min(1, Math.max(0, c)),
+        label: String(s.label == null ? '' : s.label).slice(0, 40) };
+    });
+  }
+  /* AI symbols（圖片像素，左上原點）-> 圖塊定義 + INSERT 清單。
+     同類共用一個 BLOCK；信心度 <0.6 標 uncertain 供預覽校正。 */
+  function equipSymbolsToBlocks(symbols, opts) {
+    opts = opts || {};
+    var imgW = opts.imgW || 1, imgH = opts.imgH || 1;
+    var pageW = opts.pageW || imgW, pageH = opts.pageH || imgH, yOff = opts.yOffset || 0;
+    var sx = pageW / imgW, sy = pageH / imgH;
+    var blocksByName = {}, inserts = [];
+    sanitizeSymbols(symbols).forEach(function (s) {
+      if (s.x < -imgW * 0.5 || s.x > imgW * 1.5 || s.y < -imgH * 0.5 || s.y > imgH * 1.5 ||
+          s.w > imgW || s.h > imgH) return; // 幻覺座標丟棄
+      var info = EQUIP_TYPES[s.type];
+      if (!blocksByName[info.block])
+        blocksByName[info.block] = { name: info.block, type: s.type, label: info.label,
+          entities: equipSymbolEntities(s.type) };
+      inserts.push({ type: 'insert', layer: 'EQUIP', block: info.block, equipType: s.type,
+        x: (s.x + s.w / 2) * sx, y: pageH - (s.y + s.h / 2) * sy + yOff,
+        scale: Math.max(0.1, (s.w * sx) / 20),
+        rotation: -s.rotation * Math.PI / 180,
+        confidence: s.confidence, uncertain: s.confidence < 0.6,
+        label: s.label || info.label });
+    });
+    return { blocks: Object.keys(blocksByName).map(function (k) { return blocksByName[k]; }),
+             inserts: inserts };
+  }
+  /* 向量圖重複小圖示偵測：未分類（OTHER/向量層）的小型封閉圖元
+     （圓/封閉多段線，寬高 6..70）同形同尺寸出現 >=3 次者，
+     歸成圖塊（幾何取第一個正規化到原點），原圖元換成 INSERT。
+     只動重複圖示，不碰牆/門/流程框等已分類圖元。 */
+  function detectRepeatedSymbols(entities, opts) {
+    opts = opts || {};
+    var minCount = opts.minCount || 3;
+    function bbox(e) {
+      if (e.type === 'circle') return { x1: e.cx - e.r, y1: e.cy - e.r, x2: e.cx + e.r, y2: e.cy + e.r };
+      if (e.type === 'polyline' && e.closed && e.points.length >= 3) {
+        var xs = e.points.map(function (p) { return p[0]; }), ys = e.points.map(function (p) { return p[1]; });
+        return { x1: Math.min.apply(null, xs), y1: Math.min.apply(null, ys),
+                 x2: Math.max.apply(null, xs), y2: Math.max.apply(null, ys) };
+      }
+      return null;
+    }
+    var groups = {};
+    (entities || []).forEach(function (e, i) {
+      if (e.layer && !/^(OTHER|PDF)/.test(e.layer)) return;
+      var b = bbox(e); if (!b) return;
+      var w = b.x2 - b.x1, h = b.y2 - b.y1;
+      if (w < 6 || h < 6 || w > 70 || h > 70) return;
+      var sig = e.type + ':' + Math.round(w / 2) + 'x' + Math.round(h / 2) +
+        (e.type === 'polyline' ? ':' + e.points.length : '');
+      (groups[sig] = groups[sig] || []).push({ e: e, i: i, b: b, w: w, h: h });
+    });
+    var blocks = [], inserts = [], replaced = {};
+    Object.keys(groups).forEach(function (sig, gi) {
+      var g = groups[sig];
+      if (g.length < minCount) return;
+      var name = 'EQ_REPEAT_' + (gi + 1);
+      var first = g[0], cx = (first.b.x1 + first.b.x2) / 2, cy = (first.b.y1 + first.b.y2) / 2;
+      var geom;
+      if (first.e.type === 'circle')
+        geom = [{ type: 'circle', layer: 'EQUIP', cx: 0, cy: 0, r: first.e.r }];
+      else
+        geom = [{ type: 'polyline', layer: 'EQUIP', closed: true,
+          points: first.e.points.map(function (p) { return [p[0] - cx, p[1] - cy]; }),
+          bulges: (first.e.bulges || []).slice() }];
+      blocks.push({ name: name, type: 'equipment', label: '重複圖示', entities: geom });
+      g.forEach(function (it) {
+        replaced[it.i] = true;
+        inserts.push({ type: 'insert', layer: 'EQUIP', block: name, equipType: 'equipment',
+          x: (it.b.x1 + it.b.x2) / 2, y: (it.b.y1 + it.b.y2) / 2,
+          scale: first.w ? it.w / first.w : 1, rotation: 0,
+          confidence: 1, uncertain: false, label: '重複圖示' });
+      });
+    });
+    var rest = (entities || []).filter(function (e, i) { return !replaced[i]; });
+    return { entities: rest, blocks: blocks, inserts: inserts };
+  }
+  // 圖塊清單彙總（預覽校正用）：每種圖塊數量、不確定數
+  function summarizeBlocks(blocks, inserts) {
+    return (blocks || []).map(function (b) {
+      var mine = (inserts || []).filter(function (i) { return i.block === b.name; });
+      return { name: b.name, type: b.type, label: b.label, count: mine.length,
+        uncertain: mine.filter(function (i) { return i.uncertain; }).length };
+    }).filter(function (s) { return s.count > 0; });
+  }
+  // 展開 INSERT 成一般圖元（DWG 寫入不支援圖塊時的退路，不變空包彈）
+  function expandInserts(blocks, inserts) {
+    var byName = {};
+    (blocks || []).forEach(function (b) { byName[b.name] = b; });
+    var out = [];
+    (inserts || []).forEach(function (ins) {
+      var b = byName[ins.block]; if (!b) return;
+      var s = ins.scale || 1, cos = Math.cos(ins.rotation || 0), sin = Math.sin(ins.rotation || 0);
+      function xf(x, y) { return [ins.x + (x * cos - y * sin) * s, ins.y + (x * sin + y * cos) * s]; }
+      b.entities.forEach(function (e) {
+        if (e.type === 'line') {
+          var a = xf(e.x1, e.y1), c = xf(e.x2, e.y2);
+          out.push({ type: 'line', layer: ins.layer, x1: a[0], y1: a[1], x2: c[0], y2: c[1] });
+        } else if (e.type === 'circle') {
+          var c2 = xf(e.cx, e.cy);
+          out.push({ type: 'circle', layer: ins.layer, cx: c2[0], cy: c2[1], r: e.r * s });
+        } else if (e.type === 'arc') {
+          var c3 = xf(e.cx, e.cy);
+          out.push({ type: 'arc', layer: ins.layer, cx: c3[0], cy: c3[1], r: e.r * s,
+            start: e.start + (ins.rotation || 0), end: e.end + (ins.rotation || 0) });
+        } else if (e.type === 'polyline') {
+          out.push({ type: 'polyline', layer: ins.layer, closed: !!e.closed,
+            points: e.points.map(function (p) { return xf(p[0], p[1]); }),
+            bulges: (e.bulges || []).slice() });
+        } else if (e.type === 'text') {
+          var c4 = xf(e.x, e.y);
+          out.push({ type: 'text', layer: ins.layer, x: c4[0], y: c4[1],
+            height: (e.height || 7) * s, rotation: (e.rotation || 0) + (ins.rotation || 0), text: e.text });
+        }
+      });
+    });
+    return out;
+  }
+
   /* ---------- AI 視覺模型介面 ---------- */
   function aiPrompt(kind) {
     if (kind === 'flow')
       return '你是流程圖辨識助手。看這張流程圖，只回 JSON：' +
         '{"nodes":[{"id":"n1","type":"process|decision|start|end","x":0,"y":0,"w":0,"h":0,"text":""}],' +
-        '"edges":[{"from":"n1","to":"n2","label":"是|否|"}]}' +
+        '"edges":[{"from":"n1","to":"n2","label":"是|否|"}],' + EQUIP_PROMPT + '}' +
         '。x,y 是框左上角、w,h 是框寬高，座標用圖片像素；判斷用 decision（菱形）、處理用 process（方框）、開始結束用 start/end。無法確定填 null，不要加說明文字。';
     if (kind === 'arch')
       return '你是建築圖辨識助手。看這張建築平面圖，只回 JSON：' +
         '{"walls":[{"x1":0,"y1":0,"x2":0,"y2":0,"thickness_mm":0}],' +
         '"doors":[{"x":0,"y":0,"width_mm":0,"swing":"left|right"}],' +
         '"windows":[{"x1":0,"y1":0,"x2":0,"y2":0,"width_mm":0}],' +
-        '"dimensions":[{"text":"","x":0,"y":0}],"scale_mm_per_px":0}' +
+        '"dimensions":[{"text":"","x":0,"y":0}],' + EQUIP_PROMPT + ',"scale_mm_per_px":0}' +
         '。座標用圖片像素，無法確定填 null，不要加說明文字。';
     return '你是文件版面辨識助手。看這頁文件，只回 JSON：' +
       '{"blocks":[{"kind":"heading|paragraph|list|table","level":1,"text":"",' +
@@ -219,6 +406,7 @@
       obj.nodes = obj.nodes.filter(function (n) {
         return n && ['process', 'decision', 'start', 'end'].indexOf(n.type) >= 0;
       });
+      obj.symbols = sanitizeSymbols(obj.symbols);
       return obj;
     }
     if (kind === 'arch') {
@@ -227,6 +415,7 @@
       ['walls', 'doors', 'windows', 'dimensions'].forEach(function (k) {
         if (!Array.isArray(obj[k])) obj[k] = [];
       });
+      obj.symbols = sanitizeSymbols(obj.symbols);
       return obj;
     }
     if (!Array.isArray(obj.blocks) || !obj.blocks.length) return null;
@@ -485,7 +674,11 @@
     blocksToStructure: blocksToStructure, classifyArchEntities: classifyArchEntities,
     estimateScale: estimateScale, aiPrompt: aiPrompt, parseAiStructure: parseAiStructure,
     structureToBlocks: structureToBlocks, archAiToEntities: archAiToEntities,
-    classifyFlowEntities: classifyFlowEntities, flowAiToEntities: flowAiToEntities };
+    classifyFlowEntities: classifyFlowEntities, flowAiToEntities: flowAiToEntities,
+    EQUIP_TYPES: EQUIP_TYPES, equipSymbolEntities: equipSymbolEntities,
+    sanitizeSymbols: sanitizeSymbols, equipSymbolsToBlocks: equipSymbolsToBlocks,
+    detectRepeatedSymbols: detectRepeatedSymbols, summarizeBlocks: summarizeBlocks,
+    expandInserts: expandInserts };
   global.AiConvertCore = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);
