@@ -5129,7 +5129,7 @@ async function extractAllText(indices) {
    不再靜默產出只有標題的空檔（#238 報價單範例）。 */
 async function ocrItemsForExport(pg) {
   if (pg.ocrWords && pg.ocrWords.length)
-    return pg.ocrWords.map(w => ({ str: w.text, width: w.w, height: w.h,
+    return pg.ocrWords.map(w => ({ str: w.text, confidence: w.confidence, width: w.w, height: w.h,
       transform: [w.h || 11, 0, 0, w.h || 11, w.x, w.y] }));
   if (!window.api || !window.api.ocrRecognize) return [];
   const vs = pageViewSize(pg);
@@ -5139,7 +5139,7 @@ async function ocrItemsForExport(pg) {
   const result = await window.api.ocrRecognize(canvas.toDataURL('image/png'));
   return (result.words || []).filter(w => w.text && w.text.trim()).map(w => {
     const h = Math.max(7, (w.bbox.y1 - w.bbox.y0) / scale);
-    return { str: w.text, width: (w.bbox.x1 - w.bbox.x0) / scale, height: h,
+    return { str: w.text, confidence: w.confidence, width: (w.bbox.x1 - w.bbox.x0) / scale, height: h,
       transform: [h, 0, 0, h, w.bbox.x0 / scale, vs.baseH - w.bbox.y1 / scale] };
   });
 }

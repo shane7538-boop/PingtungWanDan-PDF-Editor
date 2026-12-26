@@ -175,6 +175,15 @@ function check(name, ok, detail) {
   check('DOCX 表格欄寬表頭', qxml.includes('<w:tblGrid>') && qxml.includes('F2F2F2') &&
     qxml.includes('jc w:val="right"') && qxml.includes('tblHeader'));
   check('DOCX 標題不重複', (qxml.match(/2025-001/g) || []).length === 1);
+  /* OCR 噪聲濾除（wang 4 張報價單）：格線符號/低信心不進 Word、字級夾限 */
+  const ocrB = V7.itemsToBlocks([
+    Object.assign(mk('報價單', 72, 700, 20, 70), { confidence: 90 }),
+    Object.assign(mk('|', 200, 700, 20, 5), { confidence: 95 }),
+    Object.assign(mk('噪聲字', 250, 700, 20, 60), { confidence: 10 }),
+    Object.assign(mk('總計 154,350', 72, 660, 12, 120), { confidence: 88 })]);
+  const ocrText = JSON.stringify(ocrB);
+  check('OCR 噪聲濾除', ocrText.includes('報價單') && !ocrText.includes('噪聲字') &&
+    !ocrText.includes('"|"'), ocrText.slice(0, 200));
   const html = V7.pagesBlocksToHtml([blocks], '測試');
   check('HTML 版面內容', html.includes('<table>') && html.includes('<ul>') && html.includes('總覽'));
   const slide = V7.blocksToSlideLines(blocks);

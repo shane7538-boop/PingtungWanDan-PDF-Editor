@@ -215,7 +215,10 @@ function itemsToBlocks(items){
   var lines=[];
   (items||[]).forEach(function(it){
     if(!it.str||!it.str.trim())return;
-    var y=it.transform[5],size=Math.abs(it.transform[3])||it.height||12;
+    /* OCR 噪聲（#238 報價單實測）：格線被認成符號、低信心字直接濾掉 */
+    if(it.confidence!=null&&it.confidence<35)return;
+    if(/^[|ˍ﹍_~﹁﹂【】\[\]{}()<>\\\/+=*•·.,:;'"`^﹒﹕-]+$/.test(it.str.trim()))return;
+    var y=it.transform[5],size=Math.min(32,Math.abs(it.transform[3])||it.height||12);
     var line=null;
     for(var i=0;i<lines.length;i++)if(Math.abs(lines[i].y-y)<Math.max(3,size*0.35)){line=lines[i];break;}
     if(!line){line={y:y,cells:[],size:size};lines.push(line);}
