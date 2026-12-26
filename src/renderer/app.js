@@ -2913,7 +2913,7 @@ async function aiConvertRangeModal(title, hint) {
   const ok = await showModal(title,
     '<div class="row"><label>頁面範圍</label><input id="range-input" type="text" value="1-' + pages.length + '"></div>' +
     '<div class="row"><label>AI 辨識</label><input id="ai-convert-use" type="checkbox" checked>' +
-    '<span class="hint">用目前啟動的視覺模型看圖辨識；沒有視覺模型時自動退回版面辨識</span></div>' +
+    '<span class="hint">用目前啟動的視覺模型看圖辨識表格版面；圖片型 PDF 沒有視覺模型時會先警告，不靜默產出劣質檔</span></div>' +
     '<p class="hint">格式：1-3,5,8-（共 ' + pages.length + ' 頁）' + (hint ? '<br>' + hint : '') + '</p>');
   if (!ok) return null;
   const idx = Core2.parsePageRange($('#range-input').value, pages.length);
@@ -2922,38 +2922,96 @@ async function aiConvertRangeModal(title, hint) {
 async function aiConvertVision(kind, pg) {
   const Llm = window.LlmCore, C = window.AiConvertCore;
   if (!Llm || !C || !window.api || !window.api.llmChat)
-    return { parsed: null, note: 'AI 核心未載入，退回版面辨識' };
+    return { parsed: null, vision: false, reason: 'no-core', note: 'AI 核心未載入' };
   const cfg = Llm.normalizeConfig(store.prefs || {});
   const invalid = Llm.validateConfig(cfg);
-  if (invalid) return { parsed: null, note: 'AI 未就緒（' + invalid + '），退回版面辨識' };
+  if (invalid) return { parsed: null, vision: false, reason: 'not-ready',
+    note: 'AI 未就緒（' + invalid + '）' };
   const modelName = cfg.engine === 'api' ? cfg.apiModel
     : cfg.engine === 'llama' ? cfg.llamaModel : cfg.ollamaModel;
   if (!Llm.isVisionModelName(modelName))
-    return { parsed: null, note: '目前模型不是視覺模型，退回版面辨識' };
+    return { parsed: null, vision: false, reason: 'not-vision',
+      note: '目前模型不是視覺模型' };
+  const isDoc = kind === 'doc' || kind === 'sheet';
   try {
     const vs = pageViewSize(pg);
-    const scale = Math.min(200 / 72, 1280 / Math.max(1, vs.w));
+    /* 文件表格要看清小字與框線：解析度與輸出 token 都加大，
+       避免密集報價表 JSON 被截斷（#238 1:1 還原） */
+    const scale = Math.min((isDoc ? 220 : 200) / 72,
+      (isDoc ? 1792 : 1280) / Math.max(1, vs.w));
     const { canvas } = await renderPageToCanvas(pg, scale);
-    const img = canvas.toDataURL('image/jpeg', 0.85);
-    const messages = Llm.attachImages(
-      [{ role: 'user', content: C.aiPrompt(kind) }], [img], cfg.engine);
-    const r = await window.api.llmChat({
-      id: 'ai-convert-' + Date.now(),
-      config: {
-        llmEngine: cfg.engine, llmApiBaseUrl: cfg.apiBaseUrl,
-        llmApiKey: cfg.apiKey, llmApiModel: cfg.apiModel,
-        llmOllamaUrl: cfg.ollamaUrl, llmOllamaModel: cfg.ollamaModel,
-        llmLlamaUrl: cfg.llamaUrl, llmLlamaModel: cfg.llamaModel,
-        llmStream: false, llmReasoningEffort: 'none', llmMaxTokens: 4096
-      },
-      messages
-    });
-    const parsed = C.parseAiStructure(r && r.text, kind);
-    if (!parsed) return { parsed: null, note: 'AI 回覆無法驗證，退回版面辨識' };
-    return { parsed, note: 'AI 辨識完成', imgW: canvas.width, imgH: canvas.height, vs };
+    const img = canvas.toDataURL('image/jpeg', 0.88);
+    const ask = async (prompt) => {
+      const messages = Llm.attachImages(
+        [{ role: 'user', content: prompt }], [img], cfg.engine);
+      const r = await window.api.llmChat({
+        id: 'ai-convert-' + Date.now(),
+        config: {
+          llmEngine: cfg.engine, llmApiBaseUrl: cfg.apiBaseUrl,
+          llmApiKey: cfg.apiKey, llmApiModel: cfg.apiModel,
+          llmOllamaUrl: cfg.ollamaUrl, llmOllamaModel: cfg.ollamaModel,
+          llmLlamaUrl: cfg.llamaUrl, llmLlamaModel: cfg.llamaModel,
+          llmStream: false, llmReasoningEffort: 'none',
+          llmMaxTokens: isDoc ? 8192 : 4096
+        },
+        messages
+      });
+      return C.parseAiStructure(r && r.text, kind);
+    };
+    let parsed = await ask(C.aiPrompt(kind));
+    if (!parsed && isDoc) {
+      status('AI 回覆不是合法 JSON，重新辨識一次…');
+      parsed = await ask(C.aiPrompt(kind) + C.AI_RETRY_SUFFIX);
+    }
+    if (!parsed) return { parsed: null, vision: true, reason: 'parse-fail',
+      note: 'AI 回覆無法驗證' };
+    const repairs = (parsed.repairs || []).length;
+    return { parsed, vision: true,
+      note: 'AI 辨識完成' + (repairs ? '（自動修復 ' + repairs + ' 處）' : ''),
+      imgW: canvas.width, imgH: canvas.height, vs };
   } catch (e) {
-    return { parsed: null, note: 'AI 辨識失敗，退回版面辨識' };
+    return { parsed: null, vision: true, reason: 'error', note: 'AI 辨識失敗' };
   }
+}
+/* #238 無視覺模型警告閘門：圖片型頁面（無文字層）表格重建需視覺
+   模型；OCR 退路欄位/樣式不可靠，不靜默產糟糕檔。使用者明選
+   OCR 才匯出，且檔案內標警告；取消則不產檔，先啟動視覺模型。 */
+const OCR_FALLBACK_WARNING = '警告：本頁為圖片型 PDF，未用視覺模型辨識，' +
+  '以下為 OCR 退路結果，表格欄位與樣式可能錯誤。請啟動視覺模型後重新匯出以 1:1 還原。';
+async function ocrFallbackGate(pageNos) {
+  return showModal('需要視覺模型',
+    '<p>第 ' + pageNos.join('、') + ' 頁沒有文字層（圖片型 PDF），' +
+    '表格版面重建需要視覺模型，目前沒有可用的視覺辨識結果。</p>' +
+    '<p class="hint">建議先在模型管理啟動視覺模型，勾選 AI 辨識再匯出。' +
+    '若仍用 OCR 退路，欄位、合併與樣式可能錯誤，檔案開頭會標警告。</p>',
+    '仍用 OCR 退路匯出');
+}
+/* #238 圖片型 PDF（無文字層，如網路報價單範例）Excel 退路：
+   AI 視覺不可用時自動 OCR 取字座標，不再靜默匯出空白工作表。 */
+async function ocrWordsForExport(pg) {
+  if (pg.ocrWords && pg.ocrWords.length) {
+    const vs0 = pageViewSize(pg);
+    return pg.ocrWords.map(w => ({ str: w.text, x: w.x, conf: w.confidence,
+      y: vs0.baseH - w.y - w.h, w: w.w, h: w.h, size: Math.max(9, w.h * 0.85) }));
+  }
+  if (!window.api || !window.api.ocrRecognize) return [];
+  const renderScale = Math.max(72, Math.min(600,
+    (store.prefs && store.prefs.ocrDpi) || 300)) / 72;
+  const { canvas, vs } = await renderPageToCanvas(pg, renderScale);
+  if (window.api.ocrStart)
+    await window.api.ocrStart((store.prefs && store.prefs.ocrLang) || 'chi_tra+eng');
+  const result = await window.api.ocrRecognize(canvas.toDataURL('image/png'));
+  const words = (result.words || []).filter(w => w.text && w.text.trim());
+  pg.ocrWords = words.map(w => ({
+    text: w.text, confidence: w.confidence,
+    x: w.bbox.x0 / renderScale, y: vs.baseH - w.bbox.y1 / renderScale,
+    w: (w.bbox.x1 - w.bbox.x0) / renderScale,
+    h: (w.bbox.y1 - w.bbox.y0) / renderScale
+  }));
+  return words.map(w => ({ str: w.text, conf: w.confidence, x: w.bbox.x0 / renderScale,
+    y: w.bbox.y0 / renderScale, w: (w.bbox.x1 - w.bbox.x0) / renderScale,
+    h: (w.bbox.y1 - w.bbox.y0) / renderScale,
+    size: Math.max(9, (w.bbox.y1 - w.bbox.y0) / renderScale * 0.85) }));
 }
 let progressCancelled = false;
 function showProgress(title) {
@@ -5124,6 +5182,30 @@ async function extractAllText(indices) {
   for (const i of indices) out.push(await pageLines(pages[i]));
   return out;
 }
+
+/* 無文字層（整頁圖片/掃描）時 OCR 取得帶座標的詞，供 Word/Excel 匯出；
+   不再靜默產出只有標題的空檔（#238 報價單範例）。 */
+async function ocrItemsForExport(pg) {
+  if (pg.ocrWords && pg.ocrWords.length)
+    return pg.ocrWords.map(w => ({ str: w.text, confidence: w.confidence, width: w.w, height: w.h,
+      transform: [w.h || 11, 0, 0, w.h || 11, w.x, w.y] }));
+  if (!window.api || !window.api.ocrRecognize) return [];
+  const vs = pageViewSize(pg);
+  const scale = 300 / 72;
+  const { canvas } = await renderPageToCanvas(pg, scale);
+  await window.api.ocrStart((store.prefs && store.prefs.ocrLang) || 'chi_tra+eng');
+  const result = await window.api.ocrRecognize(canvas.toDataURL('image/png'));
+  return (result.words || []).filter(w => w.text && w.text.trim()).map(w => {
+    const h = Math.max(7, (w.bbox.y1 - w.bbox.y0) / scale);
+    return { str: w.text, confidence: w.confidence, width: (w.bbox.x1 - w.bbox.x0) / scale, height: h,
+      transform: [h, 0, 0, h, w.bbox.x0 / scale, vs.baseH - w.bbox.y1 / scale] };
+  });
+}
+function blocksHaveContent(blocks) {
+  return (blocks || []).some(b => b && (b.text || (b.items && b.items.length) ||
+    (b.rows && b.rows.some(r => r.some(c => String(c && c.text != null ? c.text : c || '').trim())))));
+}
+
 async function extractAllBlocks(indices) {
   const out = [];
   for (const i of indices) {
@@ -7339,9 +7421,35 @@ Object.assign(actions, {
         const r = await aiConvertVision('doc', pages[sel.idx[k]]);
         if (r.parsed) {
           const aiBlocks = window.AiConvertCore.structureToBlocks(r.parsed);
-          if (aiBlocks.length) { blocks[k] = aiBlocks; aiNote = '（AI 版面辨識）'; }
+          if (aiBlocks.length) { blocks[k] = aiBlocks; aiNote = '（' + r.note + '）'; }
         } else aiNote = '（' + r.note + '）';
       }
+    }
+    const emptyIdx = sel.idx.filter((_, k) => !blocksHaveContent(blocks[k]));
+    if (emptyIdx.length) {
+      /* 無文字層又無視覺結果：先警告，不靜默 OCR 產劣質檔 */
+      const useOcr = await ocrFallbackGate(emptyIdx.map(i => i + 1));
+      if (!useOcr) {
+        status('Word 未匯出：圖片型頁面需啟動視覺模型後再匯出');
+        return;
+      }
+      for (let k = 0; k < sel.idx.length; k++) {
+        if (blocksHaveContent(blocks[k])) continue;
+        status('此頁沒有文字層，OCR 辨識中（第 ' + (sel.idx[k] + 1) + ' 頁）…');
+        try {
+          const items = await ocrItemsForExport(pages[sel.idx[k]]);
+          if (items.length) {
+            blocks[k] = [{ type: 'para', text: OCR_FALLBACK_WARNING,
+              style: { bold: true, color: 'B00020', fill: 'FFF3CD', size: 11 } }]
+              .concat(window.V7Core.itemsToBlocks(items));
+            aiNote = '（OCR 退路，已標警告）';
+          }
+        } catch (e) { /* 下方統一明說 */ }
+      }
+    }
+    if (!blocks.some(blocksHaveContent)) {
+      status('Word 匯出失敗：這份 PDF 沒有文字層，AI/OCR 也辨識不到內容，未產生空檔。請啟動視覺模型後再試。');
+      return;
     }
     const bytes = await window.V7Core.buildDocxLayout(window.JSZip, blocks, metadata.title || '文件');
     const saved = await window.api.saveFile(bytes, defaultSaveName('').replace(/\.pdf$/, '.docx'));
@@ -7349,27 +7457,72 @@ Object.assign(actions, {
   },
   exportXlsx: async () => {
     if (!needDoc()) return;
-    const sel = await aiConvertRangeModal('匯出 Excel（.xlsx）', '依文字位置分欄，每頁一張工作表；數字/金額/日期轉真數值。');
+    const sel = await aiConvertRangeModal('匯出 Excel（.xlsx）',
+      '照 PDF 版面與表格樣式轉出（欄寬列高、合併、框線底色、粗體對齊）；圖片型 PDF 需視覺模型 AI 辨識，無視覺模型會先警告。');
     if (!sel) return;
     status('產生 Excel 中…');
     const sheets = [];
-    let aiNote = '';
+    let aiNote = '', emptyPages = [], ocrApproved = null;
     for (const i of sel.idx) {
-      const { items } = await pageText(pages[i]);
-      let rows = window.AiConvertCore
-        ? window.AiConvertCore.itemsToTable(items).rows
-        : Core2.itemsToRows(items);
+      const pg = pages[i];
+      const vs = pageViewSize(pg);
+      const { items } = await pageText(pg);
+      const C = window.AiConvertCore;
+      let sheet = C ? C.itemsToSheet(items, { pageW: vs.baseW }) : null;
+      if (!sheet || !sheet.plainRows.some(r => r.some(c => c))) sheet = null;
       if (sel.useAi) {
-        status('AI 辨識表格中（第 ' + (i + 1) + ' 頁）…');
-        const r = await aiConvertVision('doc', pages[i]);
-        const tbl = r.parsed && (r.parsed.blocks || []).find(b => b.kind === 'table' && b.rows && b.rows.length);
-        if (tbl) {
-          rows = tbl.rows.map(row => (Array.isArray(row) ? row : [row])
-            .map(c => c == null ? '' : String(c)));
-          aiNote = '（AI 表格辨識）';
-        } else aiNote = '（' + r.note + '）';
+        status('AI 辨識版面中（第 ' + (i + 1) + ' 頁）…');
+        const r = await aiConvertVision('sheet', pg);
+        if (r.parsed && C) {
+          const aiSheet = C.structureToSheet(r.parsed);
+          if (aiSheet.plainRows.some(row => row.some(c => c))) {
+            sheet = aiSheet; aiNote = '（AI 版面辨識）';
+          }
+          aiNote = '（' + r.note + '）';
+        } else if (!sheet) aiNote = '（' + r.note + '）';
       }
-      sheets.push({ name: '第' + (i + 1) + '頁', rows });
+      if (!sheet) {
+        /* 圖片型 PDF 無文字層又無視覺結果：先警告閘門，不靜默
+           OCR 產劣質表；使用者明選才 OCR 且標警告（#238） */
+        if (ocrApproved === null) ocrApproved = await ocrFallbackGate([i + 1]);
+        if (!ocrApproved) {
+          status('Excel 未匯出：圖片型頁面需啟動視覺模型後再匯出');
+          return;
+        }
+        try {
+          status('本頁無文字層，OCR 辨識中（第 ' + (i + 1) + ' 頁）…');
+          const words = await ocrWordsForExport(pg);
+          if (words.length && C) {
+            sheet = C.itemsToSheet(words, { pageW: vs.baseW });
+            const warnCols = Math.max(2, sheet.cols || 2);
+            sheet.rows.unshift([C.styledCell(OCR_FALLBACK_WARNING,
+              { bold: true, color: 'B00020', fill: 'FFF3CD', wrap: true })]
+              .concat(Array.from({ length: warnCols - 1 },
+                () => C.styledCell('', { fill: 'FFF3CD' }))));
+            sheet.plainRows.unshift([OCR_FALLBACK_WARNING]);
+            sheet.rowHeights.unshift(36);
+            sheet.merges = sheet.merges.map(m => Object.assign({}, m, { r: m.r + 1 }));
+            sheet.merges.unshift({ r: 0, c: 0, rowSpan: 1, colSpan: warnCols });
+            aiNote = '（OCR 退路，已標警告）';
+          }
+        } catch (e) { /* OCR 失敗走下方空頁提示 */ }
+      }
+      if (!sheet || !sheet.plainRows.some(r => r.some(c => c))) {
+        emptyPages.push(i + 1);
+        sheet = { rows: [[C ? C.styledCell('（本頁未辨識到文字）', { italic: true, color: '808080' })
+                              : '（本頁未辨識到文字）']],
+                  colWidths: [60], rowHeights: [22], merges: [] };
+      }
+      sheets.push({ name: '第' + (i + 1) + '頁', rows: sheet.rows,
+        colWidths: sheet.colWidths, rowHeights: sheet.rowHeights,
+        merges: sheet.merges, freeze: false });
+    }
+    if (emptyPages.length === sel.idx.length) {
+      await showModal('Excel 匯出',
+        '<p>選取的頁面沒有辨識到文字，未產生空白 Excel。</p>' +
+        '<p class="hint">這可能是圖片型 PDF：請先在模型管理啟動視覺模型後勾選 AI 辨識，或先執行 OCR 再匯出。</p>');
+      status('Excel 未匯出：未辨識到文字');
+      return;
     }
     const bytes = await Core2.buildXlsx(window.JSZip, sheets);
     const saved = await window.api.saveFile(bytes, defaultSaveName('').replace(/\.pdf$/, '.xlsx'));
