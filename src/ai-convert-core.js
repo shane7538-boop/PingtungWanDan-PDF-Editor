@@ -190,6 +190,11 @@
 
   /* ---------- AI 視覺模型介面 ---------- */
   function aiPrompt(kind) {
+    if (kind === 'flow')
+      return '你是流程圖辨識助手。看這張流程圖，只回 JSON：' +
+        '{"nodes":[{"id":"n1","type":"process|decision|start|end","x":0,"y":0,"w":0,"h":0,"text":""}],' +
+        '"edges":[{"from":"n1","to":"n2","label":"是|否|"}]}' +
+        '。x,y 是框左上角、w,h 是框寬高，座標用圖片像素；判斷用 decision（菱形）、處理用 process（方框）、開始結束用 start/end。無法確定填 null，不要加說明文字。';
     if (kind === 'arch')
       return '你是建築圖辨識助手。看這張建築平面圖，只回 JSON：' +
         '{"walls":[{"x1":0,"y1":0,"x2":0,"y2":0,"thickness_mm":0}],' +
@@ -207,6 +212,15 @@
     if (!m) return null;
     var obj;
     try { obj = JSON.parse(m[0]); } catch (e) { return null; }
+    if (kind === 'flow') {
+      if (!Array.isArray(obj.nodes) && !Array.isArray(obj.edges)) return null;
+      if (!Array.isArray(obj.nodes)) obj.nodes = [];
+      if (!Array.isArray(obj.edges)) obj.edges = [];
+      obj.nodes = obj.nodes.filter(function (n) {
+        return n && ['process', 'decision', 'start', 'end'].indexOf(n.type) >= 0;
+      });
+      return obj;
+    }
     if (kind === 'arch') {
       var okArr = function (v) { return Array.isArray(v); };
       if (!okArr(obj.walls) && !okArr(obj.doors) && !okArr(obj.windows)) return null;
@@ -310,10 +324,168 @@
     return { entities: entities, counts: counts };
   }
 
+
+  /* ---------- 流程圖語意分層（向量圖） ----------
+     方框（兩橫兩直閉合）=FLOW_BOX、菱形（四斜線閉合）=FLOW_DECISION、
+     箭頭連線（含箭頭頭短線）=FLOW_ARROW、框內文字=FLOW_TEXT。 */
+  function classifyFlowEntities(entities) {
+    var out = (entities || []).map(function (e) {
+      var c = {}; for (var k in e) c[k] = e[k]; c.layer = 'OTHER'; return c;
+    });
+    var lines = out.filter(function (e) { return e.type === 'line'; });
+    function near(a, b, t) { return Math.abs(a - b) <= (t || 3); }
+    var horiz = lines.filter(function (e) { return near(e.y1, e.y2) && Math.abs(e.x2 - e.x1) > 20; });
+    var vert = lines.filter(function (e) { return near(e.x1, e.x2) && Math.abs(e.y2 - e.y1) > 15; });
+    var boxes = [];
+    horiz.forEach(function (t) {
+      horiz.forEach(function (b) {
+        if (b === t || Math.abs(b.y1 - t.y1) < 15) return;
+        var x1 = Math.min(t.x1, t.x2), x2 = Math.max(t.x1, t.x2);
+        if (!near(Math.min(b.x1, b.x2), x1) || !near(Math.max(b.x1, b.x2), x2)) return;
+        var y1 = Math.min(t.y1, b.y1), y2 = Math.max(t.y1, b.y1);
+        var hasL = vert.some(function (v) { return near(v.x1, x1) && near(Math.min(v.y1, v.y2), y1) && near(Math.max(v.y1, v.y2), y2); });
+        var hasR = vert.some(function (v) { return near(v.x1, x2) && near(Math.min(v.y1, v.y2), y1) && near(Math.max(v.y1, v.y2), y2); });
+        if (hasL && hasR && !boxes.some(function (x) { return near(x.x1, x1) && near(x.y1, y1); })) {
+          boxes.push({ x1: x1, y1: y1, x2: x2, y2: y2 });
+          [t, b].forEach(function (e) { e.layer = 'FLOW_BOX'; });
+          vert.forEach(function (v) {
+            if ((near(v.x1, x1) || near(v.x1, x2)) && near(Math.min(v.y1, v.y2), y1) && near(Math.max(v.y1, v.y2), y2))
+              v.layer = 'FLOW_BOX';
+          });
+        }
+      });
+    });
+    // 菱形：四條斜線，端點落在上/右/下/左四個頂點
+    var diag = lines.filter(function (e) {
+      return e.layer === 'OTHER' && Math.abs(e.x2 - e.x1) > 10 && Math.abs(e.y2 - e.y1) > 10;
+    });
+    var diamonds = [];
+    diag.forEach(function (e) {
+      var pts = [[e.x1, e.y1], [e.x2, e.y2]];
+      pts.forEach(function (pt) {
+        // pt 視為上或下頂點：找另一條斜線共用此點、且對稱
+        var sharing = diag.filter(function (d) {
+          return d !== e && ((near(d.x1, pt[0]) && near(d.y1, pt[1])) || (near(d.x2, pt[0]) && near(d.y2, pt[1])));
+        });
+        if (!sharing.length) return;
+        var others = [e].concat(sharing).map(function (d) {
+          return (near(d.x1, pt[0]) && near(d.y1, pt[1])) ? [d.x2, d.y2] : [d.x1, d.y1];
+        });
+        if (others.length < 2) return;
+        var cx = pt[0], midY = others[0][1];
+        if (!near(others[1][1], midY, 4)) return;
+        var halfW = Math.abs(others[0][0] - cx);
+        if (halfW < 15 || !near(Math.abs(others[1][0] - cx), halfW, 4)) return;
+        var halfH = Math.abs(midY - pt[1]);
+        if (halfH < 12) return;
+        var cy = midY;
+        if (diamonds.some(function (d) { return near(d.cx, cx, 4) && near(d.cy, cy, 4); })) return;
+        // 需有下半兩條斜線接左右頂點到下頂點
+        var lower = diag.filter(function (d) {
+          var a = [d.x1, d.y1], b = [d.x2, d.y2];
+          var touchSide = others.some(function (o) {
+            return (near(a[0], o[0]) && near(a[1], o[1])) || (near(b[0], o[0]) && near(b[1], o[1]));
+          });
+          var touchBottom = (near(a[0], cx) && near(a[1], cy + (pt[1] < cy ? halfH : -halfH))) ||
+                            (near(b[0], cx) && near(b[1], cy + (pt[1] < cy ? halfH : -halfH)));
+          return touchSide && touchBottom;
+        });
+        if (lower.length < 2) return;
+        diamonds.push({ cx: cx, cy: cy, hw: halfW, hh: halfH });
+        [e].concat(sharing, lower).forEach(function (d) { d.layer = 'FLOW_DECISION'; });
+      });
+    });
+    // 箭頭：短斜線兩條在某線端點附近（箭頭頭），主線與頭都 FLOW_ARROW；
+    // 其餘未分類線若端點靠近框/菱形，也視為連線
+    lines.forEach(function (e) {
+      if (e.layer !== 'OTHER') return;
+      var g = lineGeom(e);
+      var nearShape = boxes.some(function (b) {
+        return [[e.x1, e.y1], [e.x2, e.y2]].some(function (pt) {
+          return pt[0] >= b.x1 - 6 && pt[0] <= b.x2 + 6 && pt[1] >= b.y1 - 6 && pt[1] <= b.y2 + 6;
+        });
+      }) || diamonds.some(function (d) {
+        return [[e.x1, e.y1], [e.x2, e.y2]].some(function (pt) {
+          return Math.abs(pt[0] - d.cx) <= d.hw + 6 && Math.abs(pt[1] - d.cy) <= d.hh + 6;
+        });
+      });
+      if (nearShape || g.len < 25) e.layer = 'FLOW_ARROW';
+    });
+    out.forEach(function (e) {
+      if (e.type !== 'text') return;
+      var inside = boxes.some(function (b) { return e.x >= b.x1 && e.x <= b.x2 && e.y >= b.y1 - 14 && e.y <= b.y2 + 4; }) ||
+        diamonds.some(function (d) { return Math.abs(e.x - d.cx) <= d.hw && Math.abs(e.y - d.cy) <= d.hh; });
+      e.layer = inside ? 'FLOW_TEXT' : 'TEXT';
+    });
+    var counts = {};
+    out.forEach(function (e) { counts[e.layer] = (counts[e.layer] || 0) + 1; });
+    return { entities: out, counts: counts, boxes: boxes.length, diamonds: diamonds.length };
+  }
+
+  /* ---------- 掃描流程圖 AI 辨識 -> CAD 圖元 ---------- */
+  function flowAiToEntities(ai, opts) {
+    opts = opts || {};
+    var imgW = opts.imgW || 1, imgH = opts.imgH || 1;
+    var pageW = opts.pageW || imgW, pageH = opts.pageH || imgH, yOff = opts.yOffset || 0;
+    var sx = pageW / imgW, sy = pageH / imgH;
+    function num(v) { return typeof v === 'number' && isFinite(v) ? v : null; }
+    function pt(x, y) {
+      x = num(x); y = num(y);
+      if (x === null || y === null) return null;
+      if (x < -imgW * 0.5 || x > imgW * 1.5 || y < -imgH * 0.5 || y > imgH * 1.5) return null;
+      return { x: x * sx, y: pageH - y * sy + yOff };
+    }
+    var entities = [], counts = {}, centers = {};
+    function add(list) { list.forEach(function (e) {
+      entities.push(e); counts[e.layer] = (counts[e.layer] || 0) + 1; }); }
+    function seg(a, b, layer) { return { type: 'line', layer: layer, x1: a.x, y1: a.y, x2: b.x, y2: b.y }; }
+    ((ai && ai.nodes) || []).forEach(function (n, idx) {
+      var tl = pt(n.x, n.y);
+      var w = num(n.w), h = num(n.h);
+      if (!tl || !(w > 5) || !(h > 5) || w > imgW * 1.5 || h > imgH * 1.5) return;
+      var br = { x: tl.x + w * sx, y: tl.y - h * sy };
+      var cx = (tl.x + br.x) / 2, cy = (tl.y + br.y) / 2;
+      centers[n.id || ('n' + idx)] = { cx: cx, cy: cy, x1: tl.x, y1: br.y, x2: br.x, y2: tl.y };
+      if (n.type === 'decision') {
+        var top = { x: cx, y: tl.y }, right = { x: br.x, y: cy },
+            bot = { x: cx, y: br.y }, left = { x: tl.x, y: cy };
+        add([seg(top, right, 'FLOW_DECISION'), seg(right, bot, 'FLOW_DECISION'),
+             seg(bot, left, 'FLOW_DECISION'), seg(left, top, 'FLOW_DECISION')]);
+      } else {
+        var layer = 'FLOW_BOX';
+        add([seg(tl, { x: br.x, y: tl.y }, layer), seg({ x: br.x, y: tl.y }, br, layer),
+             seg(br, { x: tl.x, y: br.y }, layer), seg({ x: tl.x, y: br.y }, tl, layer)]);
+      }
+      var t = String(n.text == null ? '' : n.text).trim();
+      if (t) add([{ type: 'text', layer: 'FLOW_TEXT', x: cx - t.length * 4, y: cy - 5,
+                    height: 10, rotation: 0, text: t }]);
+    });
+    ((ai && ai.edges) || []).forEach(function (e) {
+      var a = centers[e.from], b = centers[e.to];
+      if (!a || !b) return;
+      var vertical = Math.abs(b.cy - a.cy) >= Math.abs(b.cx - a.cx);
+      var p1 = vertical ? { x: a.cx, y: b.cy < a.cy ? a.y1 : a.y2 }
+                        : { x: b.cx < a.cx ? a.x1 : a.x2, y: a.cy };
+      var p2 = vertical ? { x: b.cx, y: b.cy < a.cy ? b.y2 : b.y1 }
+                        : { x: b.cx < a.cx ? b.x2 : b.x1, y: b.cy };
+      var dx = p2.x - p1.x, dy = p2.y - p1.y, len = Math.hypot(dx, dy);
+      if (len < 2) return;
+      var ux = dx / len, uy = dy / len, hs = Math.min(12, len * 0.35);
+      var h1 = { x: p2.x - ux * hs - uy * hs * 0.45, y: p2.y - uy * hs + ux * hs * 0.45 };
+      var h2 = { x: p2.x - ux * hs + uy * hs * 0.45, y: p2.y - uy * hs - ux * hs * 0.45 };
+      add([seg(p1, p2, 'FLOW_ARROW'), seg(p2, h1, 'FLOW_ARROW'), seg(p2, h2, 'FLOW_ARROW')]);
+      var lab = String(e.label == null ? '' : e.label).trim();
+      if (lab) add([{ type: 'text', layer: 'FLOW_TEXT', x: (p1.x + p2.x) / 2 + 4,
+                      y: (p1.y + p2.y) / 2, height: 10, rotation: 0, text: lab }]);
+    });
+    return { entities: entities, counts: counts };
+  }
+
   var api = { classifyCellValue: classifyCellValue, itemsToTable: itemsToTable,
     blocksToStructure: blocksToStructure, classifyArchEntities: classifyArchEntities,
     estimateScale: estimateScale, aiPrompt: aiPrompt, parseAiStructure: parseAiStructure,
-    structureToBlocks: structureToBlocks, archAiToEntities: archAiToEntities };
+    structureToBlocks: structureToBlocks, archAiToEntities: archAiToEntities,
+    classifyFlowEntities: classifyFlowEntities, flowAiToEntities: flowAiToEntities };
   global.AiConvertCore = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

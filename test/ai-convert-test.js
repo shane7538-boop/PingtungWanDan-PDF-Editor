@@ -83,4 +83,32 @@ const wallLine = ae.entities.find(e => e.layer === 'WALL');
 ok(Math.abs(wallLine.y1 - 500) < 10, 'y flipped to page coords ' + wallLine.y1);
 ok(C.archAiToEntities(null, {}).entities.length === 0, 'null safe');
 
+// 流程圖向量分層：方框+菱形+箭頭+框內文字
+const flowEnts=[
+ {type:'line',x1:100,y1:500,x2:300,y2:500},{type:'line',x1:100,y1:440,x2:300,y2:440},
+ {type:'line',x1:100,y1:440,x2:100,y2:500},{type:'line',x1:300,y1:440,x2:300,y2:500},
+ {type:'line',x1:200,y1:380,x2:300,y2:320},{type:'line',x1:200,y1:380,x2:100,y2:320},
+ {type:'line',x1:100,y1:320,x2:200,y2:260},{type:'line',x1:300,y1:320,x2:200,y2:260},
+ {type:'line',x1:200,y1:440,x2:200,y2:380},
+ {type:'line',x1:200,y1:380,x2:192,y2:392},{type:'line',x1:200,y1:380,x2:208,y2:392},
+ {type:'text',x:170,y:465,text:'處理步驟'},{type:'text',x:180,y:315,text:'合格?'},
+ {type:'text',x:20,y:20,text:'標題'}];
+const fr=C.classifyFlowEntities(flowEnts);
+ok(fr.boxes===1 && fr.counts.FLOW_BOX===4,'flow box '+JSON.stringify(fr.counts));
+ok(fr.diamonds===1 && fr.counts.FLOW_DECISION===4,'flow diamond '+JSON.stringify(fr.counts));
+ok(fr.counts.FLOW_ARROW===3,'flow arrow '+JSON.stringify(fr.counts));
+ok(fr.counts.FLOW_TEXT===2 && fr.counts.TEXT===1,'flow text');
+// 掃描流程圖 AI
+const aiFlow=C.parseAiStructure(JSON.stringify({nodes:[
+ {id:'a',type:'start',x:300,y:50,w:200,h:60,text:'開始'},
+ {id:'b',type:'decision',x:280,y:200,w:240,h:120,text:'合格?'},
+ {id:'c',type:'process',x:300,y:420,w:200,h:60,text:'出貨'},
+ {id:'bad',type:'process',x:99999,y:0,w:10,h:10,text:'幻覺'}],
+ edges:[{from:'a',to:'b',label:''},{from:'b',to:'c',label:'是'},{from:'b',to:'nope'}]}),'flow');
+ok(aiFlow.nodes.length===4 && C.aiPrompt('flow').includes('decision'),'flow prompt/parse');
+const fe=C.flowAiToEntities(aiFlow,{imgW:800,imgH:600,pageW:800,pageH:600});
+ok(fe.counts.FLOW_BOX===8 && fe.counts.FLOW_DECISION===4,'ai flow shapes '+JSON.stringify(fe.counts));
+ok(fe.counts.FLOW_ARROW===6 && fe.counts.FLOW_TEXT===4,'ai flow arrows/text');
+ok(C.flowAiToEntities(null,{}).entities.length===0,'flow null safe');
+
 console.log('ai-convert-test: ' + n + ' passed');

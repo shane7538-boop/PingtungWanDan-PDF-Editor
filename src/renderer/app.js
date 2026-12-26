@@ -7094,12 +7094,16 @@ Object.assign(actions, {
       '<div class="row"><label>輸出格式</label><select id="cad-fmt">' +
       '<option value="dxf">DXF（通用交換格式）</option><option value="dwg">DWG（R2018）</option></select></div>' +
       '<div class="row"><label>頁面範圍</label><input id="cad-range" type="text" value="1-' + pages.length + '"></div>' +
+      '<div class="row"><label>圖種</label><select id="cad-kind">' +
+      '<option value="auto">自動判斷</option><option value="arch">建築圖（牆/門/窗/尺寸）</option>' +
+      '<option value="flow">流程圖（框/菱形/箭頭）</option></select></div>' +
       '<div class="row"><label>AI 辨識</label><input id="cad-ai" type="checkbox" checked>' +
-      '<span class="hint">掃描圖用視覺模型辨識牆/門/窗/尺寸；向量圖自動分層</span></div>' +
-      '<p class="hint">抽取 PDF 向量路徑與文字，牆/門/窗/尺寸分圖層、多頁上下排列。掃描圖辨識結果僅供底圖參考，尺寸須核對。</p>');
+      '<span class="hint">掃描圖用視覺模型辨識牆/門/窗/尺寸或流程圖框/菱形/箭頭；向量圖自動分層</span></div>' +
+      '<p class="hint">抽取 PDF 向量路徑與文字，依圖種分圖層、多頁上下排列。掃描圖辨識結果僅供底圖參考，尺寸須核對。</p>');
     if (!ok) return;
     const fmt = $('#cad-fmt').value;
     const useAiCad = $('#cad-ai').checked;
+    const cadKind = $('#cad-kind').value;
     const idx = Core2.parsePageRange($('#cad-range').value, pages.length);
     if (!idx.length) return;
     status('抽取向量中…');
@@ -7113,10 +7117,13 @@ Object.assign(actions, {
           // #238 第二期：掃描頁接視覺模型辨識牆/門/窗/尺寸
           if (useAiCad && !pg.blank) {
             status('AI 辨識掃描圖中（第 ' + (i + 1) + ' 頁）…');
-            const r = await aiConvertVision('arch', pg);
+            const r = await aiConvertVision(cadKind === 'flow' ? 'flow' : 'arch', pg);
             if (r.parsed) {
-              const ae = window.AiConvertCore.archAiToEntities(r.parsed,
-                { imgW: r.imgW, imgH: r.imgH, pageW: vs0.w, pageH: vs0.h, yOffset });
+              const ae = (cadKind === 'flow'
+                ? window.AiConvertCore.flowAiToEntities(r.parsed,
+                    { imgW: r.imgW, imgH: r.imgH, pageW: vs0.w, pageH: vs0.h, yOffset })
+                : window.AiConvertCore.archAiToEntities(r.parsed,
+                    { imgW: r.imgW, imgH: r.imgH, pageW: vs0.w, pageH: vs0.h, yOffset }));
               entities = entities.concat(ae.entities);
               aiNote = '，AI 掃描辨識 ' + ae.entities.length + ' 個圖元';
             } else aiNote = '，' + r.note;
@@ -7133,10 +7140,13 @@ Object.assign(actions, {
         if (!vec.paths.length && useAiCad) {
           // 無向量頁（掃描型 PDF）同樣走 AI 辨識
           status('AI 辨識掃描圖中（第 ' + (i + 1) + ' 頁）…');
-          const r = await aiConvertVision('arch', pg);
+          const r = await aiConvertVision(cadKind === 'flow' ? 'flow' : 'arch', pg);
           if (r.parsed) {
-            const ae = window.AiConvertCore.archAiToEntities(r.parsed,
-              { imgW: r.imgW, imgH: r.imgH, pageW: vp.width, pageH: vp.height, yOffset });
+            const ae = (cadKind === 'flow'
+              ? window.AiConvertCore.flowAiToEntities(r.parsed,
+                  { imgW: r.imgW, imgH: r.imgH, pageW: vp.width, pageH: vp.height, yOffset })
+              : window.AiConvertCore.archAiToEntities(r.parsed,
+                  { imgW: r.imgW, imgH: r.imgH, pageW: vp.width, pageH: vp.height, yOffset }));
             entities = entities.concat(ae.entities);
             aiNote = '，AI 掃描辨識 ' + ae.entities.length + ' 個圖元';
           } else aiNote = '，' + r.note;
@@ -7157,9 +7167,18 @@ Object.assign(actions, {
       let archNote = aiNote;
       if (window.AiConvertCore) {
         // AI 掃描辨識圖元已有語意圖層，不再被幾何分類覆蓋
-        const aiEnts = entities.filter(e => ['WALL', 'DOOR', 'WINDOW', 'DIM'].includes(e.layer));
+        const aiEnts = entities.filter(e => ['WALL', 'DOOR', 'WINDOW', 'DIM',
+          'FLOW_BOX', 'FLOW_DECISION', 'FLOW_ARROW', 'FLOW_TEXT'].includes(e.layer));
         const vecEnts = entities.filter(e => !aiEnts.includes(e));
-        const cls = window.AiConvertCore.classifyArchEntities(vecEnts);
+        // 圖種自動判斷：先試流程圖，框+菱形夠多就用流程圖分層，否則建築分層
+        let cls;
+        if (cadKind === 'flow') cls = window.AiConvertCore.classifyFlowEntities(vecEnts);
+        else if (cadKind === 'arch') cls = window.AiConvertCore.classifyArchEntities(vecEnts);
+        else {
+          const fc = window.AiConvertCore.classifyFlowEntities(vecEnts);
+          cls = (fc.boxes + fc.diamonds >= 2 && fc.diamonds >= 1)
+            ? fc : window.AiConvertCore.classifyArchEntities(vecEnts);
+        }
         entities = cls.entities.concat(aiEnts);
         const sc = window.AiConvertCore.estimateScale(entities);
         const counts = {};
