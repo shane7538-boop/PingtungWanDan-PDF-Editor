@@ -875,11 +875,11 @@
           if (line && estimateWidth(line + ' ', size) * factor <= maxW) line += ' ';
           return;
         }
-        if (estimateWidth(line + tok, size) * factor * 1.04 <= maxW) { line += tok; return; }
+        if (estimateWidth(line + tok, size) * factor * 1.05 <= maxW) { line += tok; return; }
         if (line.trim()) push();
-        if (estimateWidth(tok, size) * factor * 1.04 <= maxW) { line = tok; return; }
+        if (estimateWidth(tok, size) * factor * 1.05 <= maxW) { line = tok; return; }
         Array.from(tok).forEach(function (ch) {
-          if (line && estimateWidth(line + ch, size) * factor * 1.04 > maxW) push();
+          if (line && estimateWidth(line + ch, size) * factor * 1.05 > maxW) push();
           line += ch;
         });
       });
@@ -900,7 +900,17 @@
       w: Math.max(12, seg.w || 120), h: Math.max(8, seg.h || (seg.fontSize || 12) * 1.3) };
     var top = orig.y + orig.h;
     var obs = (obstacles || seg.obstacles || []).filter(function (o) {
-      return o && isFinite(o.x) && isFinite(o.y) && o.w > 0 && o.h > 0;
+      if (!o || !isFinite(o.x) || !isFinite(o.y) || !(o.w > 0) || !(o.h > 0))
+        return false;
+      /* 根本修正（翻譯炸開）：障礙清單含自己所屬的整塊文字區塊時，
+         它完全包住本段，舊版文字避讓以「重疊面積不得大於原重疊」
+         判斷，母區塊讓門檻變無限大、避讓形同失效，譯文框一路
+         擴進鄰段。完全包住本段的文字障礙是母區塊，不是鄰居，排除。 */
+      if (o.kind === 'text' && o.x <= orig.x + 1 && o.y <= orig.y + 1 &&
+          o.x + o.w >= orig.x + orig.w - 1 &&
+          o.y + o.h >= orig.y + orig.h - 1 &&
+          (o.w > orig.w + 4 || o.h > orig.h + 4)) return false;
+      return true;
     });
     /* 表格格線：垂直線決定欄左右界、水平線決定格上下界。
        只認跨過本段中心附近的長線，避免一般底線把段落誤判成表格。 */
@@ -940,12 +950,12 @@
     if (rightLimit < left + 24) rightLimit = Math.min(pageW - 18, left + Math.max(24, orig.w));
     if (bottomLimit > orig.y) bottomLimit = orig.y;
     var maxW = Math.max(24, Math.min(rightLimit - left,
-      inTable ? rightLimit - left : Math.max(orig.w * 2.4, orig.w + 180)));
+      inTable ? rightLimit - left : Math.max(orig.w * 1.8, orig.w + 120)));
     /* 無下方障礙時也不能無限往下長：最多多用約兩行空白，
        超過就縮字或標 overflow，避免蓋住未偵測到的內容。 */
     var maxH = Math.max(8, Math.min(Math.min(top, topLimit) - bottomLimit,
       inTable ? Math.min(top, topLimit) - bottomLimit
-        : orig.h + Math.max(24, origSizeCap(seg) * 2.2)));
+        : orig.h + Math.max(18, origSizeCap(seg) * 1.6)));
     var baseW = Math.min(orig.w, maxW), baseH = Math.min(orig.h, maxH);
     var origSize = Math.max(6, seg.fontSize || 12);
     var minSize = Math.max(6.5, Math.min(origSize, origSize >= 15 ? 10 : 7));
@@ -965,13 +975,13 @@
       var candW = widths.slice();
       var exactW = Math.min(maxW, Math.max.apply(null, String(translated || '')
         .split('\n').map(function (para) {
-          return estimateWidth(para, size) * (seg.bold ? 1.06 : 1) * 1.04 + 6;
+          return estimateWidth(para, size) * (seg.bold ? 1.06 : 1) * 1.05 + 6;
         })));
       exactW = Math.round(exactW * 10) / 10;
       if (exactW >= 24 && candW.indexOf(exactW) < 0) candW.push(exactW);
       candW.forEach(function (w) {
         var lines = wrapTranslateText(translated, w, size, seg.bold);
-        var needH = size + Math.max(0, lines.length - 1) * size * lh + 2;
+        var needH = size * 1.28 + Math.max(0, lines.length - 1) * size * lh + 2;
         var candH = heights.slice();
         if (needH <= maxH && candH.indexOf(Math.round(needH * 10) / 10) < 0)
           candH.push(Math.round(needH * 10) / 10);
@@ -990,9 +1000,12 @@
             return true;
           });
           if (hits.length) return;
-          var score = (origSize - size) * 100 +
-            Math.max(0, w - orig.w) * (origSize >= 15 ? 0.45 : 1.15) +
-            Math.max(0, h - orig.h) * 1.35 +
+          /* 根本修正：舊權重縮 1pt 字＝擴寬約 87pt，規劃器寧可把框
+             炸開也不縮字，整頁譯文互相壓。改為優先留在原框內縮字/
+             緊行距，擴框是最後手段且越擴越貴（平方成本）。 */
+          var score = (origSize - size) * 42 +
+            Math.pow(Math.max(0, w - orig.w), 1.35) * (origSize >= 15 ? 0.55 : 1.5) +
+            Math.pow(Math.max(0, h - orig.h), 1.35) * 2.2 +
             Math.max(0, lines.length - Math.max(1, (seg.lines || []).length)) *
               Math.max(12, size * 1.7) + lines.length * 0.5;
           if (!best || score < best.score)
@@ -1010,6 +1023,41 @@
       shrunk: true, expanded: maxW > orig.w + 1 || maxH > orig.h + 1,
       reason: inTable ? '表格格子太小，譯文縮到可讀下限仍放不下'
         : '安全框太小，譯文縮到可讀下限仍放不下，會壓到圖片、線條或鄰近文字' };
+  }
+  /* 整頁聯合排版（根本修正翻譯炸開）：舊版每段各自規劃，只看原文
+     障礙，鄰段同時擴進同一塊空白就互相壓住。改為同頁一起規劃：
+     依閱讀順序逐段規劃，已規劃的譯文框以 reserved 硬障礙傳給
+     後段，任何兩段譯文框不得重疊；放不下標 overflow 跳過，
+     不壓鄰段、不壓圖片線條。items 需含 page/x/y/w/h/translated。 */
+  function planTranslateLayouts(items) {
+    var list = (items || []).slice();
+    var byPage = {};
+    list.forEach(function (it, i) {
+      it._planIdx = i;
+      var pg = it.page == null ? 0 : it.page;
+      (byPage[pg] = byPage[pg] || []).push(it);
+    });
+    var out = new Array(list.length);
+    Object.keys(byPage).forEach(function (pg) {
+      var pageItems = byPage[pg].slice().sort(function (a, b) {
+        return (b.y + b.h) - (a.y + a.h) || a.x - b.x;
+      });
+      var reserved = [];
+      pageItems.forEach(function (it) {
+        var obs = (it.obstacles || []).concat(reserved,
+          pageItems.filter(function (o) { return o !== it; }).map(function (o) {
+            return { x: o.x, y: o.y, w: o.w, h: o.h, kind: 'text' };
+          }));
+        var plan = planTranslateLayout(it, it.translated, obs,
+          { w: it.pageW, h: it.pageH });
+        out[it._planIdx] = plan;
+        if (plan && !plan.overflow)
+          reserved.push({ x: plan.x, y: plan.y, w: plan.w, h: plan.h,
+            kind: 'reserved' });
+      });
+    });
+    list.forEach(function (it) { delete it._planIdx; });
+    return out;
   }
   /* 翻譯取代排版（wang 回報清單擠成段落、換行亂）：
      清單型區塊逐項拆段，每項保留原 x/y/欄寬/可用高/字級/行距，
@@ -1177,7 +1225,8 @@
     fuzzySearchText: fuzzySearchText, fuzzyRelaxNote: fuzzyRelaxNote,
     normalizeKeyword: normalizeKeyword, FUZZY_LEVELS: FUZZY_LEVELS,
     wrapTranslateText: wrapTranslateText,
-    planTranslateLayout: planTranslateLayout };
+    planTranslateLayout: planTranslateLayout,
+    planTranslateLayouts: planTranslateLayouts };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.AgentCore = api;
 })(typeof window !== 'undefined' ? window : globalThis);

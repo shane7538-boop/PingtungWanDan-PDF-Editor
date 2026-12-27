@@ -250,5 +250,38 @@ const layoutHeading=A.planTranslateLayout(
   'Начало работы',[],{w:612,h:792});
 check('#193 標題安全擴寬不亂縮', !layoutHeading.overflow &&
   layoutHeading.size>=20 && layoutHeading.w>120);
+
+/* 翻譯炸開根本修正：整頁聯合排版、母區塊障礙、優先縮字不擴框 */
+(function(){
+  const items=[];
+  for(let r=0;r<8;r++) for(let c=0;c<2;c++)
+    items.push({page:0,x:60+c*260,y:700-r*36,w:220,h:26,fontSize:12,
+      pageW:612,pageH:792,
+      translated:'Подробная информация о расписании поездов и безопасности полёта, описание функции препятствия и работы системы',
+      obstacles:[{x:50,y:430,w:512,h:300,kind:'text'}]});
+  const plans=A.planTranslateLayouts(items);
+  const okPlans=plans.filter(p=>p&&!p.overflow);
+  let overlap=false;
+  for(let i=0;i<okPlans.length;i++) for(let j=i+1;j<okPlans.length;j++){
+    const a=okPlans[i],b=okPlans[j];
+    const ix=Math.min(a.x+a.w,b.x+b.w)-Math.max(a.x,b.x);
+    const iy=Math.min(a.y+a.h,b.y+b.h)-Math.max(a.y,b.y);
+    if(ix>2&&iy>2) overlap=true;
+  }
+  check('炸開修正：密集整頁譯文框互不重疊', !overlap && okPlans.length>=12);
+  check('炸開修正：譯文框不擴進鄰欄原文',
+    okPlans.every(p=>p.x<320 ? p.x+p.w<=322 : p.x>=318));
+  const parent=A.planTranslateLayout({x:60,y:700,w:180,h:15,fontSize:12},
+    'Подробная информация о расписании поездов',
+    [{x:40,y:600,w:500,h:160,kind:'text'},
+     {x:260,y:690,w:200,h:40,kind:'text'}],{w:612,h:792});
+  check('炸開修正：母區塊不讓鄰字避讓失效',
+    parent.overflow || parent.x+parent.w<=254);
+  const shrink=A.planTranslateLayout({x:60,y:700,w:300,h:30,fontSize:12},
+    'Подробная информация о расписании поездов и безопасности полёта '.repeat(2),
+    [],{w:612,h:792});
+  check('炸開修正：優先縮字留在原框附近不炸開',
+    !shrink.overflow && shrink.w<=330 && shrink.h<=52);
+})();
 console.log(pass + '/' + (pass + fail));
 process.exit(fail ? 1 : 0);

@@ -566,7 +566,8 @@ async function collectSegments(scope, targetLang) {
         /* 依目前目標語言篩選：切換語言後重新產生預覽會重新篩選，
            不沿用上一個目標語言的判斷（選俄文時中文段落也要翻） */
         if (!Core.isTranslatable(text, targetLang)) return;
-        pageUnits.push({ id: 'p' + (pi + 1) + 'b' + bi + (parts ? 's' + ui : ''),
+        pageUnits.push({ _blockIdx: bi,
+        id: 'p' + (pi + 1) + 'b' + bi + (parts ? 's' + ui : ''),
           page: pi, x: u.x, y: u.y, w: u.w, h: u.h, lines: u.lines || null,
           origRect: { x: u.x, y: u.y, w: u.w, h: u.h },
           pageW: dims.w, pageH: dims.h,
@@ -576,7 +577,8 @@ async function collectSegments(scope, targetLang) {
     });
     /* 鄰近文字也是障礙：擴寬/增高不得壓到其他段落；自己不算。 */
     pageUnits.forEach(u => {
-      u.obstacles = pageObstacles.concat(blocks.map(o =>
+      u.obstacles = pageObstacles.concat(
+        blocks.filter((o, oi) => oi !== u._blockIdx).map(o =>
         ({ x: o.x, y: o.y, w: o.w, h: o.h, kind: 'text' })),
         pageUnits.filter(o => o !== u)
         .map(o => ({ x: o.x, y: o.y, w: o.w, h: o.h, kind: 'text' })));
@@ -595,14 +597,19 @@ function renderTrPreview() {
     '<button id="ai-tr-all">全選</button><button id="ai-tr-none">全不選</button>' +
     '<span class="hint">共 ' + trItems.length + ' 段，譯文可直接修改</span></div>';
   let lastPage = -1;
+  /* 整頁聯合排版：同頁譯文框互斥，不再每段各自擴框互相壓（炸開）。 */
+  const jointPlans = Core.planTranslateLayouts
+    ? Core.planTranslateLayouts(trItems.map(it => ({ ...it }))) : null;
   trItems.forEach((it, i) => {
     if (it.page !== lastPage) {
       lastPage = it.page;
       html += '<h4 style="margin:8px 0 4px">第 ' + (it.page + 1) + ' 頁</h4>';
     }
-    const layout = it.translated && Core.planTranslateLayout
-      ? Core.planTranslateLayout(it, it.translated, it.obstacles,
-          { w: it.pageW, h: it.pageH }) : null;
+    const layout = it.translated
+      ? (jointPlans ? jointPlans[i]
+        : Core.planTranslateLayout
+          ? Core.planTranslateLayout(it, it.translated, it.obstacles,
+              { w: it.pageW, h: it.pageH }) : null) : null;
     it.layout = layout;
     const layoutNote = layout && layout.overflow
       ? '<br><span class="hint">⚠ 排版放不下：' + esc(layout.reason) +
@@ -860,7 +867,10 @@ async function runTranslateReplace() {
       '」），未執行取代。請在預覽改掉中文或取消勾選那幾段，再按執行。');
     return;
   }
-  picks.forEach(p => {
+  if (Core.planTranslateLayouts) {
+    const plans = Core.planTranslateLayouts(picks.map(p => ({ ...p })));
+    picks.forEach((p, i) => { p.layout = plans[i]; });
+  } else picks.forEach(p => {
     p.layout = Core.planTranslateLayout
       ? Core.planTranslateLayout(p, p.translated, p.obstacles,
           { w: p.pageW, h: p.pageH }) : null;
