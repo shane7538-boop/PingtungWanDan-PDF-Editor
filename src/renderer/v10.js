@@ -1034,5 +1034,6 @@ window.addEventListener('pdf-doc-changed', (e) => {
 });
 setTimeout(refreshEngineLabel, 600);
 window.V10UI = { openAiPane, runAi, llmConfig, chatFn, refreshEngineLabel, sendChat, showAiTab,
+  visionCapability, visionPageImages,
   get chatHistory() { return chatHistory; }, pagesTextInfo,
   _test: { errText, needsVcHelp, VC_REDIST_URL, showAiVcHelp } };

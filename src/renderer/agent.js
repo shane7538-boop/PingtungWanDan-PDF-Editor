@@ -38,7 +38,7 @@ if (host) {
     '<p class="hint">把 PDF 逐段翻成下方所選語言（預設繁體中文台灣用語）並原地取代：' +
     '先產生譯文預覽，逐段勾選（譯文可直接修改）後才套用；' +
     '套用整批可用一次 Ctrl+Z 復原，存檔時舊原文自檔案底層真移除。' +
-    '掃描件無文字層無法定位取代，請先 OCR。也可以在上方指令打「把整份文件翻譯成繁體中文並取代原文」。</p>' +
+    '圖片／掃描頁無文字層會自動 OCR 辨識，視覺模型可用時再以視覺辨識補強，再原地取代。也可以在上方指令打「把整份文件翻譯成繁體中文並取代原文」。</p>' +
     '<div class="ai-tr-controls">' +
     '<label class="ai-tr-field"><span>範圍</span><select id="ai-tr-scope">' +
     '<option value="selection">選取文字</option>' +
@@ -514,6 +514,67 @@ async function pageLayoutObstacles(pi, pg) {
   } catch (e) { /* 線條偵測失敗：仍以圖片/文字避讓 */ }
   return out;
 }
+
+/* 圖片/掃描頁翻譯：無文字層（或文字很少）時自動 OCR 取詞座標；
+   OCR 取得太少且視覺模型可用時，頁面轉圖送視覺模型逐行辨識。
+   回傳可併入文字層的 items（ocr:true），失敗回空陣列不擋整批。 */
+async function imageTranslateItems(pi, pg, existingItems, dims) {
+  let words = (pg.ocrWords && pg.ocrWords.length) ? pg.ocrWords : null;
+  if (!words && window.api && window.api.ocrRecognize) {
+    try {
+      trStatus('第 ' + (pi + 1) + ' 頁是圖片／掃描頁，自動 OCR 辨識中…');
+      const prefs = (B.store && B.store.prefs) || {};
+      const scale = Math.max(150, Math.min(400, prefs.ocrDpi || 300)) / 72;
+      const { canvas, vs } = await B.renderPageToCanvas(pg, scale);
+      if (window.api.ocrStart)
+        await window.api.ocrStart(prefs.ocrLang || 'chi_tra+eng');
+      const result = await window.api.ocrRecognize(canvas.toDataURL('image/png'));
+      words = (result.words || []).filter(w => w.text && w.text.trim())
+        .map(w => ({ text: w.text, confidence: w.confidence,
+          x: w.bbox.x0 / scale, y: vs.baseH - w.bbox.y1 / scale,
+          w: (w.bbox.x1 - w.bbox.x0) / scale,
+          h: (w.bbox.y1 - w.bbox.y0) / scale }));
+      if (words.length) {
+        pg.ocrWords = words;
+        B.extras.ocrText = B.extras.ocrText || {};
+        if (result.text) B.extras.ocrText[pi] = result.text;
+      }
+    } catch (e) { words = null; }
+  }
+  let items = Core.ocrWordsToTranslateItems(words || [], existingItems);
+  const chars = items.reduce((n, it) => n + it.str.length, 0);
+  if (chars < 20 && window.V10UI && window.V10UI.visionCapability) {
+    try {
+      const cfg = window.V10UI.llmConfig();
+      const cap = await window.V10UI.visionCapability(cfg);
+      if (cap.ok) {
+        trStatus('第 ' + (pi + 1) + ' 頁 OCR 文字太少，改用視覺模型辨識圖片文字中…');
+        const imgs = await window.V10UI.visionPageImages('page');
+        // visionPageImages 取目前頁；非目前頁時直接渲染該頁
+        let img = imgs[0];
+        if (pi !== B.current) {
+          const vs = B.pageViewSize(pg);
+          const sc = Math.min(200 / 72, 1280 / Math.max(1, vs.w));
+          const r = await B.renderPageToCanvas(pg, sc);
+          img = r.canvas.toDataURL('image/jpeg', 0.82);
+        }
+        const msgs = window.LlmCore.attachImages(
+          Core.buildVisionOcrMessages(), [img], cfg.engine);
+        const reply = await llmReply(msgs, { signal: trAbort && trAbort.signal });
+        const vItems = Core.parseVisionOcrItems(reply, dims.w, dims.h)
+          .filter(it => !existingItems.some(e =>
+            Math.abs(e.transform[4] - it.transform[4]) < 4 &&
+            Math.abs(e.transform[5] - it.transform[5]) < 4));
+        if (vItems.reduce((n, it) => n + it.str.length, 0) > chars)
+          items = vItems;
+      }
+    } catch (e) {
+      if (window.LlmCore && window.LlmCore.isChatAbortedError(e)) throw e;
+      /* 視覺辨識失敗：保留 OCR 結果 */
+    }
+  }
+  return items;
+}
 async function collectSegments(scope, targetLang) {
   let pageIdxs;
   if (scope === 'doc') pageIdxs = B.pages.map((_, i) => i);
@@ -527,11 +588,21 @@ async function collectSegments(scope, targetLang) {
       ? B.selection.pages : [B.selection.page]; // 跨頁選取涵蓋每一頁
   } else pageIdxs = [B.current];
   const segs = [];
-  let noTextPages = 0;
+  let noTextPages = 0, imagePages = 0;
   for (const pi of pageIdxs) {
     const pg = B.pages[pi];
-    if (!pg || pg.blank || pg.imageDataUrl) { noTextPages++; continue; }
-    const { items } = await B.pageText(pg);
+    if (!pg || pg.blank) { noTextPages++; continue; }
+    let items = pg.imageDataUrl ? [] : (await B.pageText(pg)).items;
+    const dims0 = (B.sources[pg.src] && B.sources[pg.src].dims &&
+      B.sources[pg.src].dims[pg.srcIndex]) ||
+      { w: pg.w || 612, h: pg.h || 792 };
+    const textChars = items.reduce((n, it) => n + String(it.str || '').trim().length, 0);
+    /* 圖片頁/掃描頁/文字很少：自動 OCR＋視覺辨識補圖片文字，
+       不再叫使用者先手動辨識（wang 實機圖片報價單翻俄文被擋）。 */
+    if (pg.imageDataUrl || textChars < 20) {
+      const imgItems = await imageTranslateItems(pi, pg, items, dims0);
+      if (imgItems.length) { items = items.concat(imgItems); imagePages++; }
+    }
     if (!items.length) { noTextPages++; continue; }
     let blocks = window.Core3.groupTextBlocks(items);
     if (scope === 'selection') {
@@ -571,7 +642,11 @@ async function collectSegments(scope, targetLang) {
           origRect: { x: u.x, y: u.y, w: u.w, h: u.h },
           pageW: dims.w, pageH: dims.h,
           fontSize: u.fontSize || 12, lineHeight: u.lineHeight || 1.3,
-          bold: !!u.bold, italic: !!u.italic, text, orig: text });
+          bold: !!u.bold, italic: !!u.italic, text, orig: text,
+          source: items.some(it => it.ocr &&
+            it.transform[4] >= u.x - 2 && it.transform[4] <= u.x + u.w &&
+            it.transform[5] >= u.y - 2 && it.transform[5] <= u.y + u.h + 4)
+            ? 'image' : 'text' });
       });
     });
     /* 鄰近文字也是障礙：擴寬/增高不得壓到其他段落；自己不算。 */
@@ -583,7 +658,7 @@ async function collectSegments(scope, targetLang) {
       segs.push(u);
     });
   }
-  return { segs, noTextPages, pageCount: pageIdxs.length };
+  return { segs, noTextPages, imagePages, pageCount: pageIdxs.length };
 }
 function renderTrPreview() {
   const el = $('#ai-tr-preview'), run = $('#ai-tr-run');
@@ -664,6 +739,7 @@ async function makeTranslatePreview() {
     const collected = await collectSegments(scope, langCode);
     const segs = collected.segs;
     noTextPages = collected.noTextPages;
+    const imagePages = collected.imagePages || 0;
     if (!segs.length)
       throw new Error(Core.emptyTranslateMessage(langCode, noTextPages));
     totalSegs = segs.length;
@@ -769,7 +845,8 @@ async function makeTranslatePreview() {
           ? '，另有 ' + failedSegs.length +
             ' 段模型翻不好（預覽中未勾選，可手填譯文後勾選，或換大一點的模型重跑）'
           : '') +
-        (noTextPages ? '（' + noTextPages + ' 頁無文字層略過）' : '') +
+        (imagePages ? '（圖片頁自動 OCR／視覺辨識：' + imagePages + ' 頁）' : '') +
+        (noTextPages ? '（仍未辨識出文字略過：' + noTextPages + ' 頁）' : '') +
         '。逐段勾選、需要可改譯文，再按「執行勾選取代」。');
   } catch (e) {
     /* #138 取消/逾時/傳輸錯誤：已完成的段落保留預覽，錯誤明說，
@@ -937,9 +1014,12 @@ async function runTranslateReplace() {
            會讓字形歪斜（畫面正常、重開才歪）；粗體維持層級感。 */
         bold: !!p.bold || (p.fontSize || 0) >= 15, italic: false,
         fontFamily: 'sans', cover: true,
-        bg: sampleBg(p), preserveBackground: true,
+        bg: sampleBg(p), preserveBackground: p.source !== 'image',
+        imageSource: p.source === 'image',
         /* 白底貼合文字：逐行緊貼遮蓋，不用整塊框（遮分隔線/表格線/框線） */
-        coverRects: (p.lines && p.lines.length)
+        coverRects: p.source === 'image'
+          ? [{ x: orc.x - 1, y: orc.y - 1, w: orc.w + 2, h: orc.h + 2 }]
+          : (p.lines && p.lines.length)
           ? p.lines.map(l => {
               const cx = Math.max(orc.x, l.x);
               const cy = Math.max(orc.y, l.y - (l.size || p.fontSize) * 0.22);

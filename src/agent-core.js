@@ -590,7 +590,7 @@
   function emptyTranslateMessage(targetLang, noTextPages) {
     var label = TRANSLATE_TARGET_LABELS[normalizeTranslateTarget(targetLang)];
     return noTextPages
-      ? '範圍內沒有可翻譯的文字層（掃描件請先 OCR；或範圍內文字可能已是' +
+      ? '範圍內沒有可翻譯的文字（圖片頁已自動 OCR／視覺辨識仍未取得文字，或文字可能已是' +
         label + '）'
       : '範圍內沒有需要翻譯的段落（可能已是' + label + '）';
   }
@@ -1160,6 +1160,65 @@
       };
     });
   }
+
+  /* 圖片/掃描頁翻譯（wang 實機：圖片型報價單翻俄文被擋）：
+     OCR 詞（PDF 座標、y 為詞底）轉文字層 item 格式供 groupTextBlocks
+     分段；與既有文字層重疊的詞丟棄，避免同一句翻兩次。低信心雜訊
+     （conf<25 且長度<=2）丟棄，數字/金額保留。 */
+  function ocrWordsToTranslateItems(words, existingItems) {
+    var exist = (existingItems || []).map(function (it) {
+      var size = Math.abs((it.transform || [])[3]) || it.height || 12;
+      return { x: it.transform[4], y: it.transform[5], w: it.width || 0, h: size };
+    });
+    return (words || []).filter(function (w) {
+      if (!w || !String(w.text || '').trim() || !(w.w > 0) || !(w.h > 0)) return false;
+      var conf = w.confidence == null ? 100 : w.confidence;
+      if (conf < 25 && String(w.text).trim().length <= 2 &&
+          !/[0-9]/.test(w.text)) return false;
+      return !exist.some(function (e) {
+        var ix = Math.min(w.x + w.w, e.x + e.w) - Math.max(w.x, e.x);
+        var iy = Math.min(w.y + w.h, e.y + e.h) - Math.max(w.y, e.y);
+        return ix > 0 && iy > 0 &&
+          ix * iy > 0.4 * Math.min(w.w * w.h, Math.max(1, e.w * e.h));
+      });
+    }).map(function (w) {
+      var size = Math.max(7, w.h * 0.9);
+      return { str: String(w.text).trim(), width: w.w, height: w.h,
+        transform: [size, 0, 0, size, w.x, w.y], fontName: '',
+        ocr: true, confidence: w.confidence };
+    });
+  }
+  /* 視覺模型辨識圖片文字：固定 JSON 行清單（文字＋0-1000 正規化框，
+     左上原點），程式驗證後轉 PDF 座標 item；座標不合法整行丟棄，
+     不讓模型自由畫圖。 */
+  function buildVisionOcrMessages() {
+    return [
+      { role: 'system', content: '你是圖片文字辨識器。只回 JSON，不要說明。' },
+      { role: 'user', content: '辨識圖片中全部可見文字，逐行列出。' +
+        '回傳格式：{"lines":[{"text":"原文","x":左,"y":上,"w":寬,"h":高}]}，' +
+        'x/y/w/h 為 0 到 1000 的整數（圖片左上為原點）。' +
+        '不要翻譯、不要改寫、不要漏掉數字與金額；看不清的字照最接近的寫。' }
+    ];
+  }
+  function parseVisionOcrItems(reply, pageW, pageH) {
+    var m = String(reply || '').match(/\{[\s\S]*\}/);
+    if (!m) return [];
+    var data;
+    try { data = JSON.parse(m[0]); } catch (e) { return []; }
+    var lines = Array.isArray(data) ? data : (data.lines || []);
+    return lines.filter(function (l) {
+      return l && String(l.text || '').trim() &&
+        [l.x, l.y, l.w, l.h].every(function (v) {
+          return isFinite(v) && v >= 0 && v <= 1000; }) && l.w > 0 && l.h > 0;
+    }).map(function (l) {
+      var w = l.w / 1000 * pageW, h = l.h / 1000 * pageH;
+      var size = Math.max(7, h * 0.9);
+      return { str: String(l.text).trim(), width: w, height: h,
+        transform: [size, 0, 0, size, l.x / 1000 * pageW,
+          pageH - (l.y + l.h) / 1000 * pageH],
+        fontName: '', ocr: true, vision: true };
+    });
+  }
   var api = { ACTIONS: ACTIONS, MAX_ACTIONS: MAX_ACTIONS,
     validatePlan: validatePlan, parsePlan: parsePlan, localPlan: localPlan,
     describeAction: describeAction, buildMessages: buildMessages,
@@ -1177,7 +1236,10 @@
     fuzzySearchText: fuzzySearchText, fuzzyRelaxNote: fuzzyRelaxNote,
     normalizeKeyword: normalizeKeyword, FUZZY_LEVELS: FUZZY_LEVELS,
     wrapTranslateText: wrapTranslateText,
-    planTranslateLayout: planTranslateLayout };
+    planTranslateLayout: planTranslateLayout,
+    ocrWordsToTranslateItems: ocrWordsToTranslateItems,
+    buildVisionOcrMessages: buildVisionOcrMessages,
+    parseVisionOcrItems: parseVisionOcrItems };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.AgentCore = api;
 })(typeof window !== 'undefined' ? window : globalThis);
