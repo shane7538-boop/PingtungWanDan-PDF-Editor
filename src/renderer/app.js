@@ -2923,12 +2923,67 @@ async function aiConvertRangeModal(title, hint) {
     '<div class="row"><label>頁面範圍</label><input id="range-input" type="text" value="1-' + pages.length + '"></div>' +
     '<div class="row"><label>AI 辨識</label><input id="ai-convert-use" type="checkbox" checked>' +
     '<span class="hint">文字型 PDF 先由程式照座標抽文字表格，AI 只補樣式不改文字欄位；圖片型 PDF 才用視覺模型辨識，沒有視覺模型時會先警告</span></div>' +
+    '<div class="row"><label>快速模式</label><input id="ai-convert-fast" type="checkbox">' +
+    '<span class="hint">跳過成品比對修正（較快）；不勾選時 AI 會把成品預覽與原頁比對修正 2 輪</span></div>' +
     '<p class="hint">格式：1-3,5,8-（共 ' + pages.length + ' 頁）' + (hint ? '<br>' + hint : '') + '</p>');
   if (!ok) return null;
   const idx = Core2.parsePageRange($('#range-input').value, pages.length);
-  return idx.length ? { idx, useAi: $('#ai-convert-use').checked } : null;
+  return idx.length ? { idx, useAi: $('#ai-convert-use').checked, fast: $('#ai-convert-fast').checked } : null;
 }
-async function aiConvertVision(kind, pg) {
+
+/* #238 表格還原第4步：依規格畫成品預覽圖，供視覺模型與原頁比對 */
+function renderSpecPreview(structure) {
+  const W = 1000, cv = document.createElement('canvas');
+  cv.width = W; cv.height = 1400;
+  const g = cv.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, W, 1400);
+  g.fillStyle = '#000'; g.strokeStyle = '#999';
+  let y = 30;
+  const text = (t, x, yy, size, bold, align, color) => {
+    g.font = (bold ? 'bold ' : '') + size + 'px sans-serif';
+    g.fillStyle = color ? '#' + color : '#000';
+    g.textAlign = align || 'left';
+    g.fillText(String(t || '').slice(0, 80), x, yy);
+    g.textAlign = 'left';
+  };
+  for (const b of (structure && structure.blocks) || []) {
+    if (y > 1340) break;
+    if (b.kind !== 'table') {
+      const size = Math.min(28, Math.max(12, (b.style && b.style.size) || 14));
+      if (b.style && b.style.fill) {
+        g.fillStyle = '#' + b.style.fill; g.fillRect(20, y - size, W - 40, size + 12);
+      }
+      text(b.text, (b.style && b.style.align) === 'center' ? W / 2 : 24, y, size,
+        b.style && b.style.bold, b.style && b.style.align, b.style && b.style.color);
+      y += size + 16;
+      continue;
+    }
+    const widths = (b.colWidths && b.colWidths.length ? b.colWidths : [1]);
+    const sum = widths.reduce((a, v) => a + v, 0) || 1;
+    const colX = [20];
+    widths.forEach(w => colX.push(colX[colX.length - 1] + (W - 40) * w / sum));
+    for (const row of b.rows || []) {
+      if (y > 1340) break;
+      const rh = 26;
+      (row || []).forEach((cell, ci) => {
+        if (!cell || cell.covered || ci >= widths.length) return;
+        const span = Math.min(cell.colSpan || 1, widths.length - ci);
+        const x0 = colX[ci], x1 = colX[ci + span];
+        const st = cell.style || {};
+        if (st.fill) { g.fillStyle = '#' + st.fill; g.fillRect(x0, y, x1 - x0, rh); }
+        if (b.borders !== 'none') g.strokeRect(x0, y, x1 - x0, rh);
+        const tx = st.align === 'right' ? x1 - 4 : st.align === 'center' ? (x0 + x1) / 2 : x0 + 4;
+        text(String(cell.text || '').split('\n')[0], tx, y + 18,
+          Math.min(16, Math.max(10, st.size || 12)), st.bold, st.align, st.color);
+      });
+      y += rh;
+    }
+    y += 14;
+  }
+  return cv.toDataURL('image/jpeg', 0.85);
+}
+async function aiConvertVision(kind, pg, opts) {
+  opts = opts || {};
   const Llm = window.LlmCore, C = window.AiConvertCore;
   if (!Llm || !C || !window.api || !window.api.llmChat)
     return { parsed: null, vision: false, reason: 'no-core', note: 'AI 核心未載入' };
@@ -2950,9 +3005,9 @@ async function aiConvertVision(kind, pg) {
       (isDoc ? 1792 : 1280) / Math.max(1, vs.w));
     const { canvas } = await renderPageToCanvas(pg, scale);
     const img = canvas.toDataURL('image/jpeg', 0.88);
-    const ask = async (prompt) => {
+    const askRaw = async (prompt, images, schema) => {
       const messages = Llm.attachImages(
-        [{ role: 'user', content: prompt }], [img], cfg.engine);
+        [{ role: 'user', content: prompt }], images || [img], cfg.engine);
       const r = await window.api.llmChat({
         id: 'ai-convert-' + Date.now(),
         config: {
@@ -2961,22 +3016,43 @@ async function aiConvertVision(kind, pg) {
           llmOllamaUrl: cfg.ollamaUrl, llmOllamaModel: cfg.ollamaModel,
           llmLlamaUrl: cfg.llamaUrl, llmLlamaModel: cfg.llamaModel,
           llmStream: false, llmReasoningEffort: 'none',
-          llmMaxTokens: isDoc ? 8192 : 4096
+          llmMaxTokens: isDoc ? 8192 : 4096,
+          llmJsonSchema: schema || null
         },
         messages
       });
-      return C.parseAiStructure(r && r.text, kind);
+      return r && r.text;
     };
+    const ask = async (prompt) =>
+      C.parseAiStructure(await askRaw(prompt, [img],
+        isDoc ? C.docJsonSchema() : null), kind);
     let parsed = await ask(C.aiPrompt(kind));
-    if (!parsed && isDoc) {
+    /* 第3步：固定規格格式不合自動重試（最多再 2 次） */
+    for (let attempt = 0; !parsed && isDoc && attempt < 2; attempt++) {
       status('AI 回覆不是合法 JSON，重新辨識一次…');
       parsed = await ask(C.aiPrompt(kind) + C.AI_RETRY_SUFFIX);
+    }
+    /* 第4步：成品預覽與原頁並排比對修正 2 輪；快速模式跳過。
+       文字型修正不得改文字（allowText 由呼叫端依有無文字層給） */
+    let compareNote = '';
+    if (parsed && isDoc && !opts.fast) {
+      for (let round = 0; round < 2; round++) {
+        status('成品比對修正中（第 ' + (round + 1) + ' 輪）…');
+        const preview = renderSpecPreview(parsed);
+        const fixes = C.parseCompareFixes(
+          await askRaw(C.comparePrompt(), [img, preview], null));
+        if (!fixes || fixes.done || !fixes.fixes.length) break;
+        const applied = C.applyCompareFixes(parsed, fixes,
+          { allowText: !!opts.allowText });
+        if (!applied.applied) break;
+        compareNote = '，比對修正 ' + applied.applied;
+      }
     }
     if (!parsed) return { parsed: null, vision: true, reason: 'parse-fail',
       note: 'AI 回覆無法驗證' };
     const repairs = (parsed.repairs || []).length;
     return { parsed, vision: true,
-      note: 'AI 辨識完成' + (repairs ? '（自動修復 ' + repairs + ' 處）' : ''),
+      note: 'AI 辨識完成' + (repairs ? '（自動修復 ' + repairs + ' 處）' : '') + compareNote,
       imgW: canvas.width, imgH: canvas.height, vs };
   } catch (e) {
     return { parsed: null, vision: true, reason: 'error', note: 'AI 辨識失敗' };
@@ -7490,7 +7566,8 @@ Object.assign(actions, {
     if (sel.useAi) {
       for (let k = 0; k < sel.idx.length; k++) {
         status('AI 辨識版面中（第 ' + (sel.idx[k] + 1) + ' 頁）…');
-        const r = await aiConvertVision('doc', pages[sel.idx[k]]);
+        const r = await aiConvertVision('doc', pages[sel.idx[k]],
+          { fast: sel.fast, allowText: !blocksHaveContent(blocks[k]) });
         if (r.parsed) {
           if (blocksHaveContent(blocks[k])) {
             /* 文字型：程式抽的文字/欄位為準，AI 只補樣式（#238） */
@@ -7552,7 +7629,8 @@ Object.assign(actions, {
       if (!sheet || !sheet.plainRows.some(r => r.some(c => c))) sheet = null;
       if (sel.useAi) {
         status('AI 辨識版面中（第 ' + (i + 1) + ' 頁）…');
-        const r = await aiConvertVision('sheet', pg);
+        const r = await aiConvertVision('sheet', pg,
+          { fast: sel.fast, allowText: !sheet });
         if (r.parsed && C) {
           if (sheet) {
             /* 文字型：程式抽的文字/欄位為準，AI 只補樣式（#238） */

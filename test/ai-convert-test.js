@@ -409,3 +409,44 @@ ok(appSrcTextFirst.includes('mergeAiStylesIntoBlocks(blocks[k], r.parsed)') &&
    appSrcTextFirst.includes('mergeAiStylesIntoSheet(sheet, r.parsed)') &&
    appSrcTextFirst.includes('文字型先程式抽，AI 只補樣式'), 'export wiring text-first');
 console.log('text-first extra: ' + n + ' passed total');
+// 表格還原設計第3步：固定 JSON 規格 schema + llama 格式限制
+const schema = C.docJsonSchema();
+ok(schema.required.includes('blocks') &&
+   schema.properties.blocks.items.properties.kind.enum.includes('table') &&
+   schema.properties.blocks.items.properties.rows.items.items.required.includes('text'),
+  'doc json schema fixed spec');
+const LlmCore = require('../src/llm-core.js');
+const llamaCfg = LlmCore.normalizeConfig({ llmEngine: 'llama', llmLlamaModel: 'm', llmJsonSchema: schema });
+ok(LlmCore.buildChatBody(llamaCfg, []).response_format.type === 'json_schema',
+  'llama gets json_schema response_format');
+const apiCfg = LlmCore.normalizeConfig({ llmEngine: 'api', llmApiModel: 'm', llmApiKey: 'k', llmJsonSchema: schema });
+ok(!LlmCore.buildChatBody(apiCfg, []).response_format, 'cloud api no response_format');
+// 第4步：比對修正規格，文字型不得改文字、圖片型可修
+const cmpStruct = C.parseAiStructure(JSON.stringify({ blocks: [
+  { kind: 'table', colWidths: [50, 50], rows: [[{ text: '品名' }, { text: '金額' }], [{ text: '冷氣' }, { text: '332.50' }]] },
+]}), 'sheet');
+const cmpFix = C.parseCompareFixes(JSON.stringify({ done: false, fixes: [
+  { block: 0, colWidths: [70, 30], borders: 'all', header: true },
+  { block: 0, row: 0, col: 0, style: { fill: 'D9E2F3', bold: true, align: 'center' } },
+  { block: 0, row: 1, col: 1, text: '999.99' },
+  { block: 9, row: 0, col: 0, style: { bold: true } },
+]}));
+const cmpApplied = C.applyCompareFixes(cmpStruct, cmpFix, { allowText: false });
+ok(cmpApplied.applied === 2 && cmpApplied.rejected >= 2 &&
+   cmpStruct.blocks[0].colWidths[0] === 70 &&
+   cmpStruct.blocks[0].rows[0][0].style.fill === 'D9E2F3' &&
+   cmpStruct.blocks[0].rows[1][1].text === '332.50',
+  'compare fixes style/widths, text protected');
+const cmpApplied2 = C.applyCompareFixes(cmpStruct,
+  C.parseCompareFixes('{"fixes":[{"block":0,"row":1,"col":1,"text":"999.99"}]}'),
+  { allowText: true });
+ok(cmpApplied2.applied === 1 && cmpStruct.blocks[0].rows[1][1].text === '999.99' &&
+   cmpStruct.blocks[0].rows[1][1].value === 999.99, 'image-type compare may fix text');
+ok(C.parseCompareFixes('not json') === null &&
+   C.parseCompareFixes('{"done":true,"fixes":[]}').done === true, 'compare parse gate');
+const appSrcCmp = require('fs').readFileSync(require('path').join(__dirname, '..', 'src/renderer/app.js'), 'utf8');
+ok(appSrcCmp.includes('ai-convert-fast') && appSrcCmp.includes('renderSpecPreview(parsed)') &&
+   appSrcCmp.includes('llmJsonSchema: schema || null') &&
+   appSrcCmp.includes('allowText: !blocksHaveContent(blocks[k])'),
+  'export wiring schema+compare+fast');
+console.log('table-restore extra: ' + n + ' passed total');

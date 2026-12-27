@@ -1599,6 +1599,117 @@
     return { entities: entities, counts: counts };
   }
 
+
+  /* ---------- 表格還原設計第 3、4 步（#238 wang 核准） ----------
+     第3步：AI 只能回固定 JSON 表格規格，llama.cpp 以 JSON schema
+     格式限制綁住輸出（llm-core/Rust 只對 llama 引擎送
+     response_format），格式不合由匯出端重試。
+     第4步：成品規格轉預覽圖與原頁並排，視覺模型只回差異修正
+     規格（fixes），程式套用後再比對，2~3 輪、無修正就停；
+     快速模式跳過比對。文字型修正不得改文字（allowText=false，
+     改字計入 rejected），圖片型才可修辨識文字。 */
+  function docJsonSchema() {
+    var style = { type: 'object', additionalProperties: false, properties: {
+      bold: { type: 'boolean' }, italic: { type: 'boolean' },
+      strike: { type: 'boolean' }, size: { type: 'number' },
+      color: { type: ['string', 'null'] }, fill: { type: ['string', 'null'] },
+      align: { type: 'string', enum: ['left', 'center', 'right'] },
+      valign: { type: 'string', enum: ['top', 'center', 'bottom'] } } };
+    var cell = { type: 'object', additionalProperties: false,
+      required: ['text'], properties: {
+        text: { type: 'string' }, colSpan: { type: 'integer', minimum: 1 },
+        rowSpan: { type: 'integer', minimum: 1 }, style: style } };
+    return { type: 'object', additionalProperties: false, required: ['blocks'],
+      properties: { blocks: { type: 'array', items: {
+        type: 'object', additionalProperties: false, required: ['kind'],
+        properties: {
+          kind: { type: 'string', enum: ['heading', 'paragraph', 'list', 'table'] },
+          level: { type: 'integer', minimum: 1, maximum: 3 },
+          text: { type: 'string' }, style: style,
+          header: { type: 'boolean' },
+          borders: { type: 'string', enum: BORDER_MODES.slice() },
+          colWidths: { type: 'array', items: { type: 'number', exclusiveMinimum: 0 } },
+          rows: { type: 'array', items: { type: 'array', items: cell } } } } } } };
+  }
+  function comparePrompt() {
+    return '你是表格還原比對助手。第一張圖是原文件頁，第二張圖是依目前表格規格畫出的成品預覽。' +
+      '逐格比對：欄寬比例、合併格、標題列底色、框線、對齊、粗體、字級、文字錯漏。' +
+      '只回一個 JSON 物件，不要 markdown、不要說明：' +
+      '{"done":false,"fixes":[{"block":0,"row":0,"col":0,"style":{"fill":"D9E2F3","align":"center","bold":true},' +
+      '"colSpan":1,"rowSpan":1,"text":"修正後文字（僅圖片型辨識錯誤時給）"},' +
+      '{"block":1,"colWidths":[20,50,30],"borders":"all|horizontal|vertical|outer|none","header":true}]}。' +
+      'block/row/col 是規格裡的索引（由 0 起）；只給真的有差異的修正，不要重給整份規格；' +
+      '兩圖已一致時回 {"done":true,"fixes":[]}。';
+  }
+  function parseCompareFixes(text) {
+    var obj = extractJson(text);
+    if (!obj || typeof obj !== 'object' || !Array.isArray(obj.fixes)) return null;
+    return { done: !!obj.done, fixes: obj.fixes.slice(0, 200) };
+  }
+  function applyCompareFixes(structure, parsed, opts) {
+    opts = opts || {};
+    var blocks = (structure && structure.blocks) || [];
+    var applied = 0, rejected = 0;
+    ((parsed && parsed.fixes) || []).forEach(function (f) {
+      if (!f || typeof f !== 'object') { rejected++; return; }
+      var b = blocks[Math.floor(f.block)];
+      if (!b) { rejected++; return; }
+      var touched = false;
+      if (b.kind === 'table') {
+        if (Array.isArray(f.colWidths) && f.colWidths.length === (b.cols || f.colWidths.length)) {
+          var w = f.colWidths.map(Number);
+          if (w.every(function (v) { return isFinite(v) && v > 0 && v < 1000; })) {
+            b.colWidths = w; touched = true;
+          } else rejected++;
+        }
+        if (BORDER_MODES.indexOf(f.borders) >= 0) { b.borders = f.borders; touched = true; }
+        if (typeof f.header === 'boolean') { b.header = f.header; touched = true; }
+        var row = Array.isArray(b.rows) ? b.rows[Math.floor(f.row)] : null;
+        var cell = row ? row[Math.floor(f.col)] : null;
+        if (cell && typeof cell === 'object') {
+          if (f.style && typeof f.style === 'object') {
+            cell.style = Object.assign({}, cell.style, sanitizeStyle(f.style));
+            touched = true;
+          }
+          ['colSpan', 'rowSpan'].forEach(function (k) {
+            var v = Math.floor(Number(f[k]) || 0);
+            if (v >= 1 && v <= 16) {
+              if (v > 1) cell[k] = v; else delete cell[k];
+              touched = true;
+            }
+          });
+          if (typeof f.text === 'string' && f.text !== cell.text) {
+            if (opts.allowText) {
+              cell.text = f.text.slice(0, 1000);
+              var t = classifyCellValue(cell.text);
+              if (t.type !== 'text' && t.type !== 'empty') {
+                cell.valueType = t.type; cell.value = t.value;
+              } else { delete cell.value; delete cell.valueType; }
+              touched = true;
+            } else rejected++;
+          }
+        } else if (f.row != null || f.col != null) rejected++;
+      } else {
+        if (f.style && typeof f.style === 'object') {
+          b.style = Object.assign({}, b.style, sanitizeStyle(f.style));
+          touched = true;
+        }
+        if (typeof f.text === 'string' && f.text !== b.text) {
+          if (opts.allowText) { b.text = f.text.slice(0, 4000); touched = true; }
+          else rejected++;
+        }
+      }
+      if (touched) applied++; else if (!rejected) rejected++;
+    });
+    /* 合併修正後重新驗證修復（covered/夾限），文字不被改動 */
+    if (applied && structure && Array.isArray(structure.blocks)) {
+      var repairs = [];
+      structure.blocks = repairDocBlocks(structure.blocks, repairs);
+      structure.repairs = (structure.repairs || []).concat(repairs);
+    }
+    return { structure: structure, applied: applied, rejected: rejected };
+  }
+
   var api = { classifyCellValue: classifyCellValue, itemsToTable: itemsToTable,
     blocksToStructure: blocksToStructure, classifyArchEntities: classifyArchEntities,
     estimateScale: estimateScale, scaleEntities: scaleEntities, aiPrompt: aiPrompt, parseAiStructure: parseAiStructure,
@@ -1606,7 +1717,9 @@
     structureToSheet: structureToSheet, styledCell: styledCell,
     mergeAiStylesIntoSheet: mergeAiStylesIntoSheet,
     mergeAiStylesIntoBlocks: mergeAiStylesIntoBlocks, normMatchText: normMatchText,
-    repairDocBlocks: repairDocBlocks, AI_RETRY_SUFFIX: AI_RETRY_SUFFIX, sanitizeStyle: sanitizeStyle, sanitizeCell: sanitizeCell, cleanOcrItems: cleanOcrItems,
+    repairDocBlocks: repairDocBlocks, AI_RETRY_SUFFIX: AI_RETRY_SUFFIX,
+    docJsonSchema: docJsonSchema, comparePrompt: comparePrompt,
+    parseCompareFixes: parseCompareFixes, applyCompareFixes: applyCompareFixes, sanitizeStyle: sanitizeStyle, sanitizeCell: sanitizeCell, cleanOcrItems: cleanOcrItems,
     archAiToEntities: archAiToEntities,
     classifyFlowEntities: classifyFlowEntities, flowAiToEntities: flowAiToEntities,
     EQUIP_TYPES: EQUIP_TYPES, equipSymbolEntities: equipSymbolEntities,
