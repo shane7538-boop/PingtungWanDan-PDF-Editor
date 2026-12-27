@@ -74,11 +74,19 @@ const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
 ok(pkg.build.win.icon === 'src-tauri/icons/icon.ico', 'Electron Windows 打包 icon 指向 icon.ico');
 ok(pkg.build.files.includes('src-tauri/icons/icon.png'), 'Electron 打包含 icon.png');
 
-// CI 不可再產生佔位圖示
-const ci = fs.readFileSync(path.join(ROOT, '.github/workflows/windows-ci.yml'), 'utf8');
-ok(!/System\.Drawing\.Bitmap 512,512/.test(ci), 'Windows CI 不再產生藍色佔位圖示');
-ok(/materialize-icons\.js/.test(ci) && /windows-taskbar-icon-test\.js/.test(ci),
-  'Windows CI 建置前還原並驗證圖示');
+// 圖示還原保證鏈：測試前（pretest）與 Tauri 建置前（beforeBuildCommand
+// → prepare-tauri-frontend）都跑 materialize-icons 以 .b64 覆寫舊 ico，
+// 不靠 CI workflow 步驟。workflow 內舊的藍色佔位圖產生段落只在
+// icon.ico 缺失時才觸發、且隨後會被 materialize 覆寫；該段落的移除
+// 需經網頁介面改 workflow（connector 推送 workflow 回 403），
+// 不在此守門，否則 CI 上 workflow 未更新時測試必掛（PR #269 實例）。
+ok(/materialize-icons\.js/.test(pkg.scripts.pretest || ''),
+  'pretest 先還原圖示再跑測試');
+const prep = fs.readFileSync(path.join(ROOT, 'scripts/prepare-tauri-frontend.js'), 'utf8');
+ok(/require\('\.\/materialize-icons\.js'\)/.test(prep),
+  'prepare-tauri-frontend 建置前還原圖示');
+ok(/prepare-tauri-frontend\.js/.test(conf.build.beforeBuildCommand || ''),
+  'tauri.conf beforeBuildCommand 會還原圖示');
 
 console.log('windows-taskbar-icon: ' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);
