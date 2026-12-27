@@ -5205,8 +5205,9 @@ async function printDoc() {
       let dx = col * cellW * k + (opts.center ? (cellW * k - dw) / 2 : 18);
       let dy = row * cellH * k + (opts.center ? (cellH * k - dh) / 2 : 18);
       if (sheet.tile) {
-        dx = 18 - (sheet.tile.index % sheet.tile.cols) * (cellW * k - 36);
-        dy = 18 - Math.floor(sheet.tile.index / sheet.tile.cols) * (cellH * k - 36);
+        const tm = opts.ignoreMargins ? 0 : 36, inset = tm / 2;
+        dx = inset - (sheet.tile.index % sheet.tile.cols) * (cellW * k - tm);
+        dy = inset - Math.floor(sheet.tile.index / sheet.tile.cols) * (cellH * k - tm);
       }
       try {
         const { canvas: pc } = await renderPageToCanvas(pg, Math.max(0.3, dw / ps.w));
@@ -5338,8 +5339,9 @@ async function printDoc() {
           let dx = col * cellW * dpiScale + (opts.center ? (cellW - ps.w * sc) / 2 * dpiScale : 0);
           let dy = row * cellH * dpiScale + (opts.center ? (cellH - ps.h * sc) / 2 * dpiScale : 0);
           if (sheet.tile) {
-            dx = -(sheet.tile.index % sheet.tile.cols) * (cellW - 36) * dpiScale;
-            dy = -Math.floor(sheet.tile.index / sheet.tile.cols) * (cellH - 36) * dpiScale;
+            const tm = opts.ignoreMargins ? 0 : 36;
+            dx = -(sheet.tile.index % sheet.tile.cols) * (cellW - tm) * dpiScale;
+            dy = -Math.floor(sheet.tile.index / sheet.tile.cols) * (cellH - tm) * dpiScale;
           }
           if (gray) sctx.filter = 'grayscale(1)';
           sctx.drawImage(pc, dx, dy);
