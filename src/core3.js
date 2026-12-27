@@ -984,9 +984,11 @@
     }).map(function (l) {
       return { y: l.y, x0: Math.min(l.x0, l.x1), x1: Math.max(l.x0, l.x1) };
     });
-    /* 放寬鄰欄防護只在有水平格線可判定列界時；只有豎線就放寬會把
-       無橫線的檢查表整欄黏成一塊（#76 逐列編輯退化）。 */
-    var gridMode = hLines.length > 0;
+    /* 有格線（橫或豎）才放寬鄰欄防護，且放寬只給起點對齊（<=6pt）、
+       不跨豎線的同格續行（#306：只有豎線、右欄有字時續行也要合併，
+       否則送翻譯漏翻尾行）；無格線維持 #76 防護，有鄰欄逐行獨立，
+       無橫線檢查表不整欄黏成一塊。 */
+    var hasGrid = vLines.length > 0 || hLines.length > 0;
     /* 目錄頁掉字根因（wang 實機）：子節編號與標題間隔大於切段門檻、章頁碼被
        定位空白隔開，先被切成不同段，再跨行合併成整頁巨型區塊；編輯時覆蓋框
        涵蓋不屬於該區塊的標題/點線/頁碼，一併擦掉且以單一字級重畫。
@@ -1128,13 +1130,17 @@
     segments.forEach(function (seg) {
       var best = null;
       /* 有格線時改以格線判定：同格多行即使有鄰欄也要合併（日期+時間），
-         跨水平格線才擋；無格線維持舊防護（有鄰欄的表格逐行獨立）。 */
+         跨水平/垂直格線才擋；有鄰欄時另要求起點對齊 <=6pt，避免把
+         鄰欄的錯位行黏進來（#306 過度合併）。無格線維持舊防護
+         （有鄰欄的表格逐行獨立）；無鄰欄的一般段落不要求對齊
+         （置中/縮排續行照常合併）。 */
       if (!seg.leader && !seg.tabular &&
-          (gridMode || !seg.hasColumnNeighbor) &&
           Math.abs(seg.angle || 0) <= 3) blocks.forEach(function (b) {
         var last = b.lines[b.lines.length - 1];
-        if (last.leader || last.tabular ||
-            (!gridMode && last.hasColumnNeighbor)) return; // 目錄/表格逐行獨立
+        if (last.leader || last.tabular) return; // 目錄/表格逐行獨立
+        var neighbor = seg.hasColumnNeighbor || last.hasColumnNeighbor;
+        if (neighbor && !hasGrid) return;
+        if (neighbor && Math.abs(seg.x - last.x) > 6) return;
         var gap = last.y - seg.y;
         var sizeRatio = Math.max(b.fontSize, seg.size) / Math.min(b.fontSize, seg.size);
         var overlap = Math.min(b.x + b.w, seg.x + seg.w) - Math.max(b.x, seg.x);
@@ -1146,7 +1152,15 @@
             Math.min(hl.x1, last.x + last.w) > Math.max(hl.x0, last.x) &&
             Math.min(hl.x1, seg.x + seg.w) > Math.max(hl.x0, seg.x);
         });
-        if (!crossH && lineOverlap > 0 &&
+        /* 跨垂直格線不可合併（#306）：豎線跨兩行高度、且落在兩行
+           合併範圍內部（分開兩行起點或穿過任一行文字）表示兩行
+           分屬豎線兩側儲存格；貼在文字外側的格框邊不擋。 */
+        var crossV = vLines.some(function (vl) {
+          return vl.y0 <= seg.y + seg.size && vl.y1 >= last.y - last.size * 0.3 &&
+            vl.x > Math.min(last.x, seg.x) + 2 &&
+            vl.x < Math.max(last.x + last.w, seg.x + seg.w) - 2;
+        });
+        if (!crossH && !crossV && lineOverlap > 0 &&
             gap > seg.size * 0.4 && gap < Math.max(b.fontSize, seg.size) * 1.7 &&
             sizeRatio < 1.15 && !!last.bold === !!seg.bold && overlap > 0) {
           if (!best || gap < best._gap) { best = b; best._gap = gap; }
