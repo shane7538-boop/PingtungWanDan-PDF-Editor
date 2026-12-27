@@ -227,8 +227,8 @@ const layoutTable=A.planTranslateLayout(
    {x:55,y:689,w:101,h:1,kind:'line'},{x:55,y:739,w:101,h:1,kind:'line'}],
   {w:612,h:792});
 check('#193 表格欄寬約束不跨格線', layoutTable.inTable &&
-  layoutTable.x>=58 && layoutTable.x+layoutTable.w<=152 &&
-  layoutTable.y>=692 && layoutTable.y+layoutTable.h<=737);
+  layoutTable.x>=56 && layoutTable.x+layoutTable.w<=154 &&
+  layoutTable.y>=690 && layoutTable.y+layoutTable.h<=738);
 check('#193 表格內自動縮字適框', layoutTable.size<12 && !layoutTable.overflow);
 const layoutLine=A.planTranslateLayout(
   {x:60,y:700,w:220,h:15,fontSize:12},
@@ -303,6 +303,33 @@ check('#193 標題安全擴寬不亂縮', !layoutHeading.overflow &&
      'описание функции препятствия и работы системы. ').repeat(3),[],{w:612,h:792});
   check('誤判修正：判放不下前自動縮字用安全框再試',
     !relax.overflow && relax.size<=7);
+})();
+/* 放寬限制（wang：翻譯塞不進去、連「好的」都被取消勾選）：
+   表格小列高安全框至少保留原格高、格線留白改小、需高不加
+   過嚴 padding、字級/行距下限放寬；短譯文不縮字、長譯文
+   自動縮字塞進格內，真的放不下才 overflow。 */
+(function(){
+  const cell=(x,y,w,h)=>[{x:x-3,y:600,w:1,h:180,kind:'line'},
+    {x:x+w+2,y:600,w:1,h:180,kind:'line'},
+    {x:x-3,y:y-2,w:w+6,h:1,kind:'line'},
+    {x:x-3,y:y+h+1,w:w+6,h:1,kind:'line'}];
+  const ok=A.planTranslateLayout({x:260,y:700,w:50,h:11,fontSize:9},
+    '好的',cell(260,700,50,11),{w:612,h:792});
+  check('放寬：表格小列高短譯文不誤判不縮字',
+    !ok.overflow && ok.size===9 && ok.inTable);
+  const item=A.planTranslateLayout({x:60,y:700,w:180,h:11,fontSize:9},
+    '9 導航相機鏡頭：無顆粒/刮痕',cell(60,700,180,11),{w:612,h:792});
+  check('放寬：檢查表編號格原字級放得下',
+    !item.overflow && item.size===9 && item.lines.length===1);
+  const ru=A.planTranslateLayout({x:60,y:700,w:180,h:11,fontSize:9},
+    '9. Навигационная камера: без частиц и царапин',
+    cell(60,700,180,11),{w:612,h:792});
+  check('放寬：長譯文自動縮字塞進格內不取消勾選',
+    !ru.overflow && ru.size<9 && ru.size>=6 &&
+    ru.x+ru.w<=241 && ru.y>=698 && ru.y+ru.h<=712);
+  const narrow=A.planTranslateLayout({x:60,y:700,w:90,h:11,fontSize:9},
+    'Проверка камеры и линзы',cell(60,700,90,11),{w:612,h:792});
+  check('放寬：窄欄譯文縮字一行放下', !narrow.overflow);
 })();
 console.log(pass + '/' + (pass + fail));
 process.exit(fail ? 1 : 0);

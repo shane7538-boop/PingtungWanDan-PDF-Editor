@@ -860,7 +860,7 @@
      「字級最大、擴框最少」的排版；縮到可讀下限仍放不下就標 overflow，
      由預覽取消勾選、執行時跳過，不靜默套用壓住其他內容。 */
   function wrapTranslateText(text, width, size, bold) {
-    var maxW = Math.max(8, (width || 0) - 4); // 左右各留 2pt，不貼格線
+    var maxW = Math.max(8, (width || 0) - 2); // 左右各留 1pt（放寬：表格小欄不被留白吃掉）
     var factor = bold ? 1.06 : 1;
     var lines = [];
     String(text || '').split('\n').forEach(function (para) {
@@ -939,10 +939,13 @@
       }
     });
     var inTable = cellLeft != null && cellRight != null && cellRight - cellLeft >= 24;
-    var left = inTable ? Math.max(orig.x, cellLeft + 3) : orig.x;
-    var rightLimit = Math.min(pageW - 24, inTable ? cellRight - 3 : pageW - 24);
-    var bottomLimit = Math.max(24, inTable && cellBottom != null ? cellBottom + 3 : 24);
-    var topLimit = Math.min(pageH - 18, inTable && cellTop != null ? cellTop - 2 : pageH - 18);
+    /* 放寬限制（wang：翻譯塞不進去、連「好的」都被取消勾選）：
+       表格格線留白由 3pt 改 1pt，安全框至少保留原格高度，
+       小列高不被留白吃掉；仍以格線為界，不跨格。 */
+    var left = inTable ? Math.max(orig.x, cellLeft + 1) : orig.x;
+    var rightLimit = Math.min(pageW - 24, inTable ? cellRight - 1 : pageW - 24);
+    var bottomLimit = Math.max(24, inTable && cellBottom != null ? cellBottom + 1 : 24);
+    var topLimit = Math.min(pageH - 18, inTable && cellTop != null ? cellTop - 1 : pageH - 18);
     /* 鄰近文字/圖片/線條：右方同高者限制擴寬，下方同欄者限制增高，
        上方同欄者限制往上。原框已壓到的圖片/線條也要把安全框縮回來。 */
     obs.forEach(function (o) {
@@ -962,12 +965,15 @@
       inTable ? rightLimit - left : Math.max(orig.w * 1.8, orig.w + 120)));
     /* 無下方障礙時也不能無限往下長：最多多用約兩行空白，
        超過就縮字或標 overflow，避免蓋住未偵測到的內容。 */
-    var maxH = Math.max(8, Math.min(Math.min(top, topLimit) - bottomLimit,
-      inTable ? Math.min(top, topLimit) - bottomLimit
-        : orig.h + Math.max(18, origSizeCap(seg) * 1.6)));
+    var maxH = inTable
+      ? Math.max(8, Math.min(top, topLimit) - bottomLimit,
+          Math.min(orig.h, cellTop != null && cellBottom != null
+            ? cellTop - cellBottom - 2 : orig.h))
+      : Math.max(8, Math.min(Math.min(top, topLimit) - bottomLimit,
+          orig.h + Math.max(18, origSizeCap(seg) * 1.6)));
     var baseW = Math.min(orig.w, maxW), baseH = Math.min(orig.h, maxH);
     var origSize = Math.max(6, seg.fontSize || 12);
-    var minSize = Math.max(6.5, Math.min(origSize, origSize >= 15 ? 10 : 7));
+    var minSize = Math.max(6, Math.min(origSize, origSize >= 15 ? 9 : 6.5)); // 放寬可讀下限一級
     function searchLayout(minS, maxWv, maxHv) {
     var widths = [];
     [baseW, Math.min(maxWv, baseW * 1.25), Math.min(maxWv, baseW * 1.6), maxWv]
@@ -980,18 +986,22 @@
     var best = null;
     for (var size = origSize; size >= minS - 0.01; size -= 0.25) {
       size = Math.round(size * 100) / 100;
-      var lh = Math.max(1.16, Math.min(1.35, seg.lineHeight || 1.3));
-      if (size < origSize * 0.85) lh = Math.min(lh, 1.22);
+      var lh = Math.max(1.1, Math.min(1.35, seg.lineHeight || 1.3));
+      if (size < origSize * 0.85) lh = Math.min(lh, 1.16); // 放寬行距下限
       var candW = widths.slice();
       var exactW = Math.min(maxWv, Math.max.apply(null, String(translated || '')
         .split('\n').map(function (para) {
-          return estimateWidth(para, size) * (seg.bold ? 1.06 : 1) * 1.05 + 6;
+          return estimateWidth(para, size) * (seg.bold ? 1.06 : 1) * 1.05 + 4;
         })));
       exactW = Math.round(exactW * 10) / 10;
       if (exactW >= 24 && candW.indexOf(exactW) < 0) candW.push(exactW);
       candW.forEach(function (w) {
         var lines = wrapTranslateText(translated, w, size, seg.bold);
-        var needH = size * 1.28 + Math.max(0, lines.length - 1) * size * lh + 2;
+        /* 放寬需高：原字級本來就塞在原格裡，舊式 size*1.28+2
+           讓單行短譯文（如「好的」）也被判放不下、被迫縮到
+           6pt 以下。改首行 1.12 倍字級（含降部）、不加額外
+           padding；多行仍逐行計行距，不壓下文。 */
+        var needH = size * 1.12 + Math.max(0, lines.length - 1) * size * lh;
         var candH = heights.slice();
         if (needH <= maxHv && candH.indexOf(Math.round(needH * 10) / 10) < 0)
           candH.push(Math.round(needH * 10) / 10);
