@@ -7294,12 +7294,20 @@ Object.assign(actions, {
     if (idx) ocrPages(idx);
   },
   compare: compareFlow,
-  imageToCadBlock: async () => {
-    const files = await window.api.openFiles({ title: '選擇圖片（描成 CAD 圖塊）', multi: false,
-      filters: [{ name: '圖片', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif'] }] });
-    if (!files.length) return;
-    const f = files[0];
-    const baseName = f.name.replace(/\.[^.]+$/, '');
+  /* preset：PDF 內圖片右鍵轉換直接帶入擷取的 dataUrl，不另選檔案；
+     原 PDF 路徑列入保護，絕不刪除或覆寫任何檔案。 */
+  imageToCadBlock: async (preset) => {
+    let f;
+    if (preset && preset.dataUrl) {
+      f = { name: preset.name || 'PDF圖片.png', dataUrl: preset.dataUrl,
+        path: preset.protectPath || null };
+    } else {
+      const files = await window.api.openFiles({ title: '選擇圖片（描成 CAD 圖塊）', multi: false,
+        filters: [{ name: '圖片', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif'] }] });
+      if (!files.length) return;
+      f = files[0];
+    }
+    const baseName = (preset && preset.baseName) || f.name.replace(/\.[^.]+$/, '');
     const ok = await showModal('圖片轉 CAD 圖塊',
       '<div class="row"><label>轉換方式</label><select id="icb-mode">' +
       '<option value="basic" selected>本地 AI＋AutoCAD script（不簡化，全部部件）</option>' +
@@ -7328,8 +7336,7 @@ Object.assign(actions, {
     const icbAi = $('#icb-ai') ? $('#icb-ai').checked : true;
     status('描圖中：' + f.name);
     try {
-      const blob = new Blob([f.bytes]);
-      const url = URL.createObjectURL(blob);
+      const url = f.dataUrl || URL.createObjectURL(new Blob([f.bytes]));
       let img;
       try {
         img = await new Promise((resolve, reject) => {
@@ -7338,7 +7345,7 @@ Object.assign(actions, {
           im.onerror = () => reject(new Error('圖片讀取失敗，格式可能不支援'));
           im.src = url;
         });
-      } finally { URL.revokeObjectURL(url); }
+      } finally { if (!f.dataUrl) URL.revokeObjectURL(url); }
       const maxSide = 900;
       const sc = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
       const cw = Math.max(1, Math.round(img.naturalWidth * sc));
@@ -7397,7 +7404,20 @@ Object.assign(actions, {
       status('圖片轉圖塊失敗：' + err.message);
       await showModal('圖片轉圖塊失敗', '<p>' + esc(err.message) + '</p>');
     }
-  },  exportImages: async () => {
+  },
+  /* PDF 內圖片右鍵「轉成 CAD 圖塊」：dataUrl 由 ux.js 擷取（既有圖片註解
+     或頁面內嵌圖片），沿用同一轉換流程；原 PDF 列入保護不刪不覆寫。 */
+  pdfImageToCadBlock: async (dataUrl, pageIdx) => {
+    if (!dataUrl) { status('此圖片無法擷取像素，無法轉成 CAD 圖塊'); return; }
+    const n = (pageIdx == null ? current : pageIdx) + 1;
+    await actions.imageToCadBlock({
+      dataUrl,
+      name: '第' + n + '頁圖片.png',
+      baseName: '第' + n + '頁圖片',
+      protectPath: sources[0] ? sources[0].path : null
+    });
+  },
+  exportImages: async () => {
     if (!needDoc()) return;
     const ok = await showModal('匯出頁面圖片',
       '<div class="row"><label>格式</label><select id="ei-fmt"><option value="png"' + (store.prefs.exportFormat === 'jpeg' ? '' : ' selected') + '>PNG</option><option value="jpeg"' + (store.prefs.exportFormat === 'jpeg' ? ' selected' : '') + '>JPG</option></select></div>' +

@@ -334,6 +334,11 @@
       items.push('-', { label: '編輯測量標籤', fn: focusProp('prop-text') });
     if (['image','imageedit','signature','stamp'].includes(a.type)) {
       items.push('-',
+        { label: '轉成 CAD 圖塊…', fn: () => {
+            if (!a.dataUrl) { B.status('此圖片無法擷取像素，無法轉成 CAD 圖塊'); return; }
+            if (B.actions.pdfImageToCadBlock)
+              B.actions.pdfImageToCadBlock(a.dataUrl, pageIdx >= 0 ? pageIdx : B.current);
+          } },
         ...(a.dataUrl && window.ImageEditor
           ? [{ label: '編輯圖片…', fn: () => window.ImageEditor.open(a, redraw) }] : []),
         { label: '取代圖片…', fn: async () => {
@@ -468,7 +473,7 @@
             onCommit: () => { B.drawOverlay();
               if (window.ScrollView) window.ScrollView.refreshAnns(); } }));
       } else {
-        showMenu(e.clientX, e.clientY, [
+        const genericItems = [
           { label: '貼上（圖片/文字）', fn: () => B.actions.pasteClipboard && B.actions.pasteClipboard(pageIdx, p.x, p.y) },
           { label: '貼上註解', fn: () => B.actions.pasteAnn && B.actions.pasteAnn() },
           { label: '加入書籤', fn: () => B.actions.addBookmarkFromSelection && B.actions.addBookmarkFromSelection({ page: pageIdx, y: p.y }) },
@@ -478,7 +483,41 @@
           { label: '符合頁面', fn: () => B.actions.fitPage && B.actions.fitPage() },
           { label: '實際大小', fn: () => B.actions.actualSize && B.actions.actualSize() },
           { label: '連續捲動', fn: () => { if (window.__scrollModeCtl) window.__scrollModeCtl.enter(); } }
-        ]);
+        ];
+        /* 右鍵落在 PDF 內嵌圖片（尚未選取成註解）或整頁圖片上：
+           選單最上方給「轉成 CAD 圖塊」，擷取該圖片像素轉換，
+           不刪、不覆寫原 PDF。偵測失敗就只顯示一般選單。 */
+        (async () => {
+          let imgHit = null, wholePageDataUrl = null;
+          try {
+            if (page && page.imageDataUrl) wholePageDataUrl = page.imageDataUrl;
+            else {
+              const imgs = await pageImages(pageIdx);
+              imgHit = imgs.slice().reverse().find(im =>
+                p.x >= im.x && p.x <= im.x + im.w && p.y >= im.y && p.y <= im.y + im.h) || null;
+            }
+          } catch (err) { imgHit = null; }
+          if (!imgHit && !wholePageDataUrl) {
+            showMenu(e.clientX, e.clientY, genericItems);
+            return;
+          }
+          showMenu(e.clientX, e.clientY, [
+            { label: '轉成 CAD 圖塊…', fn: async () => {
+                const dataUrl = wholePageDataUrl ||
+                  await extractImageDataUrl(imgHit.page, imgHit.name);
+                if (!dataUrl) {
+                  B.status('此圖片無法擷取像素，無法轉成 CAD 圖塊');
+                  return;
+                }
+                if (B.actions.pdfImageToCadBlock)
+                  B.actions.pdfImageToCadBlock(dataUrl, pageIdx);
+              } },
+            ...(imgHit ? [{ label: '選取此圖片',
+              fn: () => editObjectAtPage(pageIdx, p.x, p.y, {}) }] : []),
+            '-',
+            ...genericItems
+          ]);
+        })();
       }
     }
   });

@@ -233,5 +233,21 @@ check('Rust 只建新檔不覆寫且已註冊',
 const noDeleteKey = '原圖只讀取，不會刪除或覆寫；存檔位置若已有同名檔案，會自動改用新檔名，不覆寫任何檔案。';
 check('英俄同步 不刪原圖說明', !!i18n.DICT.en[noDeleteKey] && !!i18n.DICT.ru[noDeleteKey]);
 
+// --- wang：PDF 內圖片右鍵轉 CAD ---
+const uxJs = fs.readFileSync(path.join(root, 'src/renderer/ux.js'), 'utf8');
+check('已選取圖片右鍵選單有轉成 CAD 圖塊',
+  uxJs.includes("label: '轉成 CAD 圖塊…'") && uxJs.includes('pdfImageToCadBlock(a.dataUrl'));
+check('頁面內嵌圖片右鍵偵測並給轉成 CAD 圖塊',
+  uxJs.includes('pageImages(pageIdx)') && uxJs.includes('extractImageDataUrl(imgHit.page, imgHit.name)') &&
+  uxJs.includes('wholePageDataUrl'));
+check('PDF 圖片轉換沿用同一流程且保護原 PDF',
+  icbFlow.includes('pdfImageToCadBlock: async') && icbFlow.includes('preset.dataUrl') &&
+  icbFlow.includes('protectPath: sources[0] ? sources[0].path : null'));
+check('擷取不到像素明說不產空檔',
+  uxJs.includes('此圖片無法擷取像素，無法轉成 CAD 圖塊') &&
+  icbFlow.includes('此圖片無法擷取像素，無法轉成 CAD 圖塊'));
+for (const k of ['轉成 CAD 圖塊…', '選取此圖片', '此圖片無法擷取像素，無法轉成 CAD 圖塊'])
+  check('英俄同步 ' + k, !!i18n.DICT.en[k] && !!i18n.DICT.ru[k]);
+
 console.log(`\nimage-cad-block: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
