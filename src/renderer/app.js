@@ -7465,7 +7465,7 @@ Object.assign(actions, {
       const ctx = canvas.getContext('2d', { willReadFrequently: true });
       ctx.drawImage(img, 0, 0, cw, ch);
       const pixels = ctx.getImageData(0, 0, cw, ch);
-      const r = window.ImageCadCore.imageToBlockDxf(window.DxfCore,
+      const r = window.ImageCadCore.imageToBlockDxf(
         { width: cw, height: ch, data: pixels.data },
         { detail, targetWidthMm: widthMm, name: blockName });
       const bytes = new TextEncoder().encode(r.dxf);

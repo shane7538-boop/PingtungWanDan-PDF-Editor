@@ -41,7 +41,7 @@ function bicycle() {
   return img;
 }
 
-const v = C.imageToBlockDxf(D, vase(), { detail: 65, targetWidthMm: 120, name: 'vase-1' });
+const v = C.imageToBlockDxf(vase(), { detail: 65, targetWidthMm: 120, name: 'vase-1' });
 check('花瓶描出外形', v.stats.outline === 1, JSON.stringify(v.stats));
 check('花瓶有細節線', v.stats.detail >= 5, 'detail=' + v.stats.detail);
 check('圖塊寬度照指定 mm', Math.abs(v.stats.widthMm - 120) < 0.01);
@@ -75,14 +75,43 @@ const html = fs.readFileSync(path.join(root, 'src/renderer/index.html'), 'utf8')
 const app = fs.readFileSync(path.join(root, 'src/renderer/app.js'), 'utf8');
 const prepare = fs.readFileSync(path.join(root, 'scripts/prepare-tauri-frontend.js'), 'utf8');
 const convert = html.slice(html.indexOf('data-panel="convert"'), html.indexOf('data-panel="share"'));
-check('轉換頁籤 CAD 群組有圖片轉圖塊入口', convert.includes('data-act="imageToCadBlock"') && convert.includes('圖片轉圖塊'));
+check('轉換頁籤有圖片轉圖塊入口', convert.includes('data-act="imageToCadBlock"') && convert.includes('圖片轉圖塊') && convert.includes('描形狀成圖塊'));
 check('入口在 PDF 轉 CAD 之後', convert.indexOf('data-act="imageToCadBlock"') > convert.indexOf('data-act="pdfToCad"'));
 check('renderer 載入 image-cad-core', html.includes('../image-cad-core.js'));
 check('Tauri 打包清單含 image-cad-core', prepare.includes("'image-cad-core.js'"));
 check('action 實作描圖存檔', app.includes('imageToCadBlock: async') && app.includes('ImageCadCore.imageToBlockDxf'));
+const core = fs.readFileSync(path.join(root, 'src/image-cad-core.js'), 'utf8');
+check('自帶 DXF 寫入不依賴 dxf-core', core.includes('blockToDxf') && !core.includes('DxfCore.entitiesToDxf') && !app.slice(app.indexOf('imageToCadBlock: async'), app.indexOf('exportImages: async')).includes('DxfCore'));
 const i18n = require('../src/i18n-core.js');
 for (const k of ['圖片轉圖塊', '圖片轉 CAD 圖塊', '細節量', '圖塊寬度 mm', '圖塊名稱'])
   check('英俄同步 ' + k, !!i18n.DICT.en[k] && !!i18n.DICT.ru[k]);
+
+
+// --- 乾淨線條：直線吸附 + 圓弧 bulge ---
+const rect=[]; for(let x=0;x<=100;x+=5)rect.push([x,0.4*Math.sin(x)]); for(let y=5;y<=60;y+=5)rect.push([100.3,y]);
+for(let x=95;x>=0;x-=5)rect.push([x,60]); for(let y=55;y>=5;y-=5)rect.push([0.2,y]);
+const rf=C.fitLinesArcs(rect);
+const hv=rf.points.filter((p,i)=>{const q=rf.points[(i+1)%rf.points.length];return Math.abs(p[0]-q[0])<0.01||Math.abs(p[1]-q[1])<0.01;}).length;
+check('近水平/垂直吸附成正直線', hv>=3, 'hv='+hv+' pts='+rf.points.length);
+const circ=[]; for(let a=0;a<Math.PI*2;a+=0.12)circ.push([50+40*Math.cos(a),50+40*Math.sin(a)]);
+const cf=C.fitLinesArcs(circ);
+check('圓擬合成圓弧 bulge', cf.bulges.some(b=>Math.abs(b)>0.05) && cf.points.length<circ.length,
+  'pts '+circ.length+'->'+cf.points.length+' bulges='+cf.bulges.filter(Boolean).length);
+check('DXF 寫出圓弧 bulge 42', v.dxf.includes('\n42\n'));
+// --- 本地 AI 輔助固定規格 ---
+check('AI 提示詞要求固定 JSON 不給座標', /固定 JSON/.test(C.buildAiAssistPrompt()) && /不要座標/.test(C.buildAiAssistPrompt()));
+const spec=C.parseAiAssistSpec('{"detail":80,"outlineLayer":"a-wall","keepText":true}');
+check('AI 規格驗證正規化', spec.detail===80 && spec.outlineLayer==='A-WALL');
+let aiThrew=false; try{C.parseAiAssistSpec({detail:50,points:[[0,0]]});}catch(e){aiThrew=/不得含座標/.test(e.message);}
+check('AI 規格含座標拒絕', aiThrew);
+const aiRun=C.traceImageToBlock(vase(),{targetWidthMm:100,aiSpec:{detail:80,outlineLayer:'A-OUT',detailLayer:'A-DET'}});
+check('AI 規格套用圖層與細節', aiRun.stats.aiAssist && aiRun.block.entities[0].layer==='A-OUT');
+// --- PDF 頁：向量/OCG 照圖層、圖片頁描圖 ---
+const pdfV=C.tracePdfPageToBlock({vectorEntities:[{layer:'A-WALL',points:[[0,0],[100,0],[100,50],[0,50]]},
+  {layer:'A-DOOR',points:[[10,0],[40,0],[40,30]]}]},{name:'plan'});
+check('PDF 向量/OCG 圖層精準保留', pdfV.stats.source==='pdf-vector-ocg' && pdfV.block.entities[1].layer==='A-DOOR');
+const pdfR=C.tracePdfPageToBlock({image:vase()},{targetWidthMm:100});
+check('PDF 圖片頁走描圖管線', pdfR.stats.source==='pdf-raster-trace' && pdfR.stats.entities>1);
 
 console.log(`\nimage-cad-block: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
