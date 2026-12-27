@@ -7424,6 +7424,78 @@ Object.assign(actions, {
       status('PDF 轉 CAD 失敗：' + err.message);
     }
   },
+  imageToCadBlock: async () => {
+    const files = await window.api.openFiles({ title: '選擇圖片（描成 CAD 圖塊）', multi: false,
+      filters: [{ name: '圖片', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif'] }] });
+    if (!files.length) return;
+    const f = files[0];
+    const baseName = f.name.replace(/\.[^.]+$/, '');
+    const ok = await showModal('圖片轉 CAD 圖塊',
+      '<div class="row"><label>細節量</label><select id="icb-detail">' +
+      '<option value="35">少（只描大形狀）</option>' +
+      '<option value="65" selected>中（形狀＋主要細節）</option>' +
+      '<option value="90">多（盡量保留細節線）</option></select></div>' +
+      '<div class="row"><label>圖塊寬度 mm</label><input id="icb-width" type="number" value="100" min="1" max="100000"></div>' +
+      '<div class="row"><label>圖塊名稱</label><input id="icb-name" type="text" value="' + esc(baseName) + '"></div>' +
+      '<p class="hint">描出圖片形狀與內部細節線，做成 CAD 圖塊（BLOCK）存成 DXF，可在 CAD 裡重複插入運用。' +
+      '背景單純、對比清楚的圖案效果最好；照片陰影會影響輪廓。轉換完成後會跳出存檔視窗。</p>');
+    if (!ok) return;
+    const detail = parseInt($('#icb-detail').value, 10) || 65;
+    const widthMm = parseFloat($('#icb-width').value) || 100;
+    const blockName = $('#icb-name').value || baseName;
+    status('描圖中：' + f.name);
+    try {
+      const blob = new Blob([f.bytes]);
+      const url = URL.createObjectURL(blob);
+      let img;
+      try {
+        img = await new Promise((resolve, reject) => {
+          const im = new Image();
+          im.onload = () => resolve(im);
+          im.onerror = () => reject(new Error('圖片讀取失敗，格式可能不支援'));
+          im.src = url;
+        });
+      } finally { URL.revokeObjectURL(url); }
+      const maxSide = 900;
+      const sc = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+      const cw = Math.max(1, Math.round(img.naturalWidth * sc));
+      const ch = Math.max(1, Math.round(img.naturalHeight * sc));
+      const canvas = document.createElement('canvas');
+      canvas.width = cw; canvas.height = ch;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(img, 0, 0, cw, ch);
+      const pixels = ctx.getImageData(0, 0, cw, ch);
+      const r = window.ImageCadCore.imageToBlockDxf(window.DxfCore,
+        { width: cw, height: ch, data: pixels.data },
+        { detail, targetWidthMm: widthMm, name: blockName });
+      const bytes = new TextEncoder().encode(r.dxf);
+      status('描圖完成，請在存檔視窗選擇存放位置與檔名…');
+      const saved = await window.api.saveFile(bytes, baseName + '-圖塊.dxf');
+      if (!saved) {
+        status('圖片轉圖塊：已取消存檔，檔案尚未儲存');
+        await showModal('圖片轉 CAD 圖塊', '<p>已取消存檔，圖塊檔案尚未儲存。</p>');
+        return;
+      }
+      status('已轉出圖塊 ' + r.block.name + '：外形 ' + r.stats.outline + ' 條、細節 ' +
+        r.stats.detail + ' 條，' + r.stats.widthMm + '×' + r.stats.heightMm + ' mm → ' + saved);
+      await showModal('圖片轉圖塊完成',
+        '<p>圖塊檔案已儲存到：</p><p style="word-break:break-all"><b>' + esc(saved) + '</b></p>' +
+        '<p class="hint">圖塊「' + esc(r.block.name) + '」：外形 ' + r.stats.outline + ' 條、細節 ' +
+        r.stats.detail + ' 條，尺寸 ' + r.stats.widthMm + '×' + r.stats.heightMm +
+        ' mm。在 CAD 開啟 DXF 後可用 INSERT 插入此圖塊。</p>' +
+        '<div class="row"><button id="icb-open-folder" type="button">開啟所在資料夾</button></div>',
+        '完成', () => {
+          const b = $('#icb-open-folder');
+          if (b) b.onclick = async () => {
+            try { await window.api.openFolder(saved); }
+            catch (e) { status('開啟資料夾失敗：' + e.message); }
+          };
+        });
+    } catch (err) {
+      status('圖片轉圖塊失敗：' + err.message);
+      await showModal('圖片轉圖塊失敗', '<p>' + esc(err.message) + '</p>');
+    }
+  },
   exportImages: async () => {
     if (!needDoc()) return;
     const ok = await showModal('匯出頁面圖片',
