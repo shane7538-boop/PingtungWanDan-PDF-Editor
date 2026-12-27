@@ -7444,7 +7444,7 @@ Object.assign(actions, {
       '<option value="scr">AutoCAD script</option></select></div>' +
       '<div class="row"><label>圖塊寬度 mm</label><input id="icb-width" type="number" value="100" min="1" max="100000"></div>' +
       '<div class="row"><label>圖塊名稱</label><input id="icb-name" type="text" value="' + esc(baseName) + '"></div>' +
-      '<p class="hint">程式量測部件位置，用矩形、直線、真圓、橢圓、多邊形乾淨畫成 CAD 圖塊，不描照片陰影。' +
+      '<p class="hint">依材質顏色拆部件：筒身/收集杯矩形＋橢圓蓋、白管長矩形、閥門真圓加輻條、底座梯形，分圖層乾淨畫成 CAD 圖塊，不描照片陰影。' +
       '背景單純、對比清楚的圖案效果最好；照片陰影會影響輪廓。轉換完成後會跳出存檔視窗。</p>');
     if (!ok) return;
     const detail = parseInt($('#icb-detail').value, 10) || 35;

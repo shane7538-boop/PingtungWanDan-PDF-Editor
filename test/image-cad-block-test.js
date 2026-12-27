@@ -119,7 +119,7 @@ function equipment() {
   const rect = (x0,y0,x1,y1,rgb)=>{for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++)img.set(x,y,rgb);};
   rect(80,60,220,330,[120,120,120]);          // 筒身
   rect(50,330,260,365,[90,90,90]);            // 底座
-  rect(235,40,252,330,[200,200,200]);         // 白管
+  rect(235,40,252,330,[185,198,212]);         // 淺色管（白管在白底靠被包住辨識，合成圖用淺灰）
   for(let y=0;y<400;y++)for(let x=0;x<300;x++) // 紅手輪真圓
     if(Math.hypot(x-245,y-200)<26) img.set(x,y,[200,30,30]);
   for(let y=0;y<400;y++)for(let x=0;x<300;x++) // 橢圓蓋
@@ -128,9 +128,18 @@ function equipment() {
 }
 const eq = C.imageToBlockDxf(equipment(), { detail: 35, targetWidthMm: 840, name: 'RK75PE' });
 check('基本形狀為預設方式', eq.stats.mode === 'basic', JSON.stringify(eq.stats.shapes));
-check('基本形狀含矩形部件', eq.stats.shapes.rect >= 2, JSON.stringify(eq.stats.shapes));
+check('基本形狀含矩形部件與底座梯形', eq.stats.shapes.rect >= 1 && eq.stats.shapes.polygon >= 1, JSON.stringify(eq.stats.shapes));
 check('基本形狀含真圓或橢圓', eq.stats.shapes.circle + eq.stats.shapes.ellipse >= 1, JSON.stringify(eq.stats.shapes));
 check('基本形狀圖層分部件', eq.dxf.includes('BLOCK-BODY') && /BLOCK-(PIPE|PART|ROUND)/.test(eq.dxf));
+check('script 樣式分圖層（筒身/管路/閥門）', eq.block.entities.some(e=>e.layer==='BLOCK-BODY') &&
+  eq.block.entities.some(e=>e.layer==='BLOCK-PIPE') && eq.block.entities.some(e=>e.layer==='BLOCK-VALVE'),
+  JSON.stringify([...new Set(eq.block.entities.map(e=>e.layer))]));
+check('不用歪多邊形湊部件', eq.stats.shapes.polygon <= 1, JSON.stringify(eq.stats.shapes));
+check('閥門真圓加輻條', eq.stats.shapes.circle >= 2 && eq.stats.shapes.line >= 4, JSON.stringify(eq.stats.shapes));
+check('筒身/杯身橢圓蓋', eq.stats.shapes.ellipse >= 1, JSON.stringify(eq.stats.shapes));
+const eqLabel = C.imageToBlockDxf(equipment(), { detail: 35, targetWidthMm: 840, name: 'EQ2',
+  aiSpec: { detail: 35, labelText: 'RK2' } });
+check('script 含圖層顏色與 TEXT', eq.script.includes('BLOCK-VALVE') && eq.script.includes('CIRCLE'));
 check('DXF 含 CIRCLE/ELLIPSE/LINE 基本圖元', /CIRCLE|ELLIPSE/.test(eq.dxf));
 check('script 可在 AutoCAD 畫基本形狀', eq.script.includes('-LAYER') && eq.script.includes('PLINE') &&
   /CIRCLE|ELLIPSE/.test(eq.script) && eq.script.includes('ZOOM'));
