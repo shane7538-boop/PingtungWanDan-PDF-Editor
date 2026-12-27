@@ -120,7 +120,28 @@
     search: '搜尋', form: '表單欄位', ocr: 'OCR 結果', compare: '比對結果',
     signatures: '簽章', destinations: '目的地', content: '內容', stamps: '圖章調色盤',
     styles: '註解樣式', history: '歷史', links: '連結' };
+  /* 固定針（wang 2026-12-27 恢復應有功能）：釘選＝窗格固定停靠、佔版面寬度，
+     點文件區不收合；取消釘選＝窗格浮動覆蓋在文件上、不擠壓 PDF，
+     滑鼠移開或點文件區自動收合，滑過左欄圖示再浮出。選擇記住、重開保留。 */
   let panePinned = true;
+  try { panePinned = localStorage.getItem('panePinned') !== '0'; } catch (e) { /* 無法讀取時預設釘選 */ }
+  let paneHideTimer = null;
+  function applyPanePin() {
+    sidebar.classList.toggle('pane-unpinned', !panePinned);
+    const pin = $('#pane-pin');
+    pin.classList.toggle('active', panePinned);
+    pin.setAttribute('aria-pressed', panePinned ? 'true' : 'false');
+    pin.title = panePinned
+      ? '釘選窗格（目前固定停靠；點一下改浮動自動收合）'
+      : '未釘選窗格（浮動自動收合；點一下固定停靠）';
+    try { localStorage.setItem('panePinned', panePinned ? '1' : '0'); } catch (e) { /* 存不了不擋操作 */ }
+  }
+  function collapsePaneAuto() {
+    paneHoverSide = null;
+    if (panePinned || sidebar.classList.contains('pane-collapsed')) return;
+    sidebar.classList.add('pane-collapsed');
+    syncSideRailAria();
+  }
   function expandPane() { sidebar.classList.remove('pane-collapsed'); }
   /* wang 2026-12-27：左側欄點一下開功能視窗、再點同一個關閉。
      只攔使用者真的點左欄（isTrusted）；程式 showSide/「更多」選單的
@@ -183,15 +204,53 @@
   if (aiDockCloseBtn) aiDockCloseBtn.addEventListener('click', () => setTimeout(syncSideRailAria, 0));
   syncSideRailAria();
   window.addEventListener('load', syncSideRailAria);
-  $('#pane-pin').addEventListener('click', (e) => {
+  $('#pane-pin').addEventListener('click', () => {
     panePinned = !panePinned;
-    e.currentTarget.classList.toggle('active', panePinned);
-    if (B()) B().status(panePinned ? '窗格已釘選' : '窗格未釘選：點文件區會自動收合');
+    if (paneHideTimer) { clearTimeout(paneHideTimer); paneHideTimer = null; }
+    applyPanePin();
+    if (B()) B().status(panePinned
+      ? '窗格已釘選：固定停靠，不會自動收合'
+      : '窗格未釘選：浮動顯示不擠壓文件，滑鼠移開或點文件區自動收合');
   });
-  $('#pane-pin').classList.add('active');
-  $('#viewer-wrap').addEventListener('mousedown', () => {
-    if (!panePinned) { sidebar.classList.add('pane-collapsed'); syncSideRailAria(); }
+  applyPanePin();
+  $('#viewer-wrap').addEventListener('mousedown', collapsePaneAuto);
+  /* 未釘選：滑鼠移開左欄＋浮動窗格就自動收合；正在窗格裡打字（搜尋等）不收合，
+     焦點離開窗格才收合。滑過左欄圖示，浮動窗格再浮出（不用點）。 */
+  sidebar.addEventListener('mouseenter', () => {
+    if (paneHideTimer) { clearTimeout(paneHideTimer); paneHideTimer = null; }
   });
+  sidebar.addEventListener('mouseleave', () => {
+    if (panePinned) return;
+    const ae = document.activeElement;
+    if (ae && sidebar.contains(ae) && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) return;
+    if (paneHideTimer) clearTimeout(paneHideTimer);
+    paneHideTimer = setTimeout(collapsePaneAuto, 350);
+  });
+  sidebar.addEventListener('focusout', (e) => {
+    if (panePinned) return;
+    if (e.relatedTarget && sidebar.contains(e.relatedTarget)) return;
+    if (!sidebar.matches(':hover')) collapsePaneAuto();
+  });
+  let paneHoverSide = null;
+  let paneSideClickAt = 0;
+  $('#side-tabs').addEventListener('click', (e) => {
+    if (e.isTrusted) paneSideClickAt = Date.now();
+  }, true);
+  $('#side-tabs').addEventListener('mouseover', (e) => {
+    if (panePinned) return;
+    /* 剛用點的開/關窗格，不要被滑過立刻重開或切走 */
+    if (Date.now() - paneSideClickAt < 600) return;
+    const b = e.target.closest('button[data-side]');
+    if (!b || b.dataset.side === 'ai' || b.dataset.side === paneHoverSide) return;
+    const collapsed = sidebar.classList.contains('pane-collapsed');
+    if (!collapsed && b.classList.contains('active')) return;
+    paneHoverSide = b.dataset.side;
+    expandPane();
+    if (!b.classList.contains('active')) b.click();
+    else $('#pane-title').textContent = PANE_TITLES[b.dataset.side] || b.dataset.side;
+    syncSideRailAria();
+  });
+  $('#side-tabs').addEventListener('mouseleave', () => { paneHoverSide = null; });
   $$('[data-pane]').forEach((b) => b.addEventListener('click', () => showPane(b.dataset.pane)));
   const openFind = () => {
     showPane('search');

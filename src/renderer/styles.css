@@ -319,6 +319,12 @@ body.dark .rb-sm .ic{color:#b9c9dc}
   color:var(--muted);display:inline-flex}
 .pane-head-btns button:hover{background:var(--btn-hover)}
 #pane-pin.active{color:var(--accent-dark);background:var(--btn-active)}
+#pane-pin:not(.active) svg{transform:rotate(45deg);opacity:.65}
+/* 未釘選：窗格浮動覆蓋文件、不佔版面（PDF 不被擠壓），滑鼠移開自動收合 */
+#main{position:relative}
+#sidebar.pane-unpinned #side-body{position:absolute;left:56px;top:0;bottom:0;z-index:60;
+  border-right:1px solid var(--border);box-shadow:8px 0 24px rgba(0,0,0,.28)}
+#sidebar.pane-unpinned #side-resize{position:absolute;left:calc(56px + var(--side-w));top:0;bottom:0;z-index:61}
 #side-resize{width:5px;flex:none;cursor:ew-resize;background:transparent}
 #side-resize:hover{background:var(--btn-border)}
 
