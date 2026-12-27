@@ -145,6 +145,36 @@ pub fn write_file_base64(path: String, base64: String) -> Result<String, String>
     Ok(path)
 }
 
+/// 只建新檔、永不覆寫（圖片轉 CAD 等）：目標已存在就回錯，
+/// 由前端自動改新檔名重試；原圖與任何既有檔案都不會被刪/被蓋。
+#[tauri::command]
+pub fn write_file_base64_no_overwrite(path: String, base64: String) -> Result<String, String> {
+    use std::io::Write;
+    let bytes = STANDARD
+        .decode(&base64)
+        .map_err(|e| format!("檔案內容解碼失敗：{}", e))?;
+    if let Some(parent) = Path::new(&path).parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("建立資料夾失敗（{}）：{}", parent.display(), e))?;
+        }
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                format!("檔案已存在，未覆寫：{}", path)
+            } else {
+                format!("寫入檔案失敗（{}）：{}", path, e)
+            }
+        })?;
+    f.write_all(&bytes)
+        .map_err(|e| format!("寫入檔案失敗（{}）：{}", path, e))?;
+    Ok(path)
+}
+
 /// 原地覆寫儲存：先備份 .bak，再寫暫存檔後 rename 取代（與 Electron 版同行為）。
 #[tauri::command]
 pub fn save_overwrite(

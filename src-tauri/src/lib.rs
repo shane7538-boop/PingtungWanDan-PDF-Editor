@@ -16,6 +16,7 @@ pub fn run() {
             commands::llm_test,
             commands::read_file_base64,
             commands::write_file_base64,
+            commands::write_file_base64_no_overwrite,
             commands::save_overwrite,
             commands::store_get,
             commands::store_set,

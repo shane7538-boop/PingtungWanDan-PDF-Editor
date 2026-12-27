@@ -7317,7 +7317,8 @@ Object.assign(actions, {
       '<div class="row"><label>圖塊寬度 mm</label><input id="icb-width" type="number" value="100" min="1" max="100000"></div>' +
       '<div class="row"><label>圖塊名稱</label><input id="icb-name" type="text" value="' + esc(baseName) + '"></div>' +
       '<p class="hint">不要簡化：本地 AI 逐一列出筒身/收集杯/管路/閥門/泵浦/底座/標籤與小配件，程式量測補齊，以矩形/直線/真圓/橢圓分圖層畫成 CAD 圖塊並產生 AutoCAD script，不描照片陰影。' +
-      '背景單純、對比清楚的圖案效果最好；照片陰影會影響輪廓。轉換完成後會跳出存檔視窗。</p>');
+      '背景單純、對比清楚的圖案效果最好；照片陰影會影響輪廓。轉換完成後會跳出存檔視窗。</p>' +
+      '<p class="hint">原圖只讀取，不會刪除或覆寫；存檔位置若已有同名檔案，會自動改用新檔名，不覆寫任何檔案。</p>');
     if (!ok) return;
     const detail = parseInt($('#icb-detail').value, 10) || 95;
     const icbMode = $('#icb-mode').value || 'basic';
@@ -7358,12 +7359,17 @@ Object.assign(actions, {
         { width: cw, height: ch, data: pixels.data },
         { detail, targetWidthMm: widthMm, name: blockName, mode: icbMode, aiSpec });
       status('轉換完成，請在存檔視窗選擇存放位置與檔名…');
+      /* wang 指示：不要刪除任何檔案。原圖只讀取；存檔永不覆寫
+         原圖或任何既有檔案，同名自動改新檔名（noOverwrite）。 */
       let saved = null, savedScript = null;
+      const protect = [f.path].filter(Boolean);
       if (icbOutput !== 'scr')
-        saved = await window.api.saveFile(new TextEncoder().encode(r.dxf), baseName + '-圖塊.dxf');
+        saved = await window.api.saveFile(new TextEncoder().encode(r.dxf), baseName + '-圖塊.dxf',
+          { noOverwrite: true, protectPaths: protect });
       if (saved !== null || icbOutput === 'scr') {
         if (icbOutput !== 'dxf')
-          savedScript = await window.api.saveFile(new TextEncoder().encode(r.script), baseName + '-圖塊.scr');
+          savedScript = await window.api.saveFile(new TextEncoder().encode(r.script), baseName + '-圖塊.scr',
+            { noOverwrite: true, protectPaths: protect.concat(saved || []) });
       }
       saved = saved || savedScript;
       if (!saved) {
