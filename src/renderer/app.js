@@ -1837,7 +1837,7 @@ function drawAnn(ctx, a) {
       break;
     case 'barcode': {
       try {
-        const enc = (a.modules && a.modules.length) ? { kind: 'linear', modules: a.modules } : window.BarcodeCore.encode(a.format || 'qr', a.text || '');
+        const enc = (a.modules && a.modules.length) ? { kind: 'linear', modules: a.modules, text: a.text || '' } : window.BarcodeCore.encode(a.format || 'qr', a.text || '');
         const tl = pdfToView(a.x, a.y + a.h);
         ctx.fillStyle = '#fff'; ctx.fillRect(tl[0], tl[1], a.w * scale, a.h * scale);
         ctx.fillStyle = '#000';

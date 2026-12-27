@@ -1767,3 +1767,37 @@ body.dark #props{background:var(--panel)}
 #ie-main{position:relative}
 #ie-panel{position:absolute;top:0;right:0;bottom:0;z-index:5;
   box-shadow:-10px 0 28px rgba(10,40,80,.28)}
+
+/* wang 2026-12-27 v12.10.32 體檢：窄視窗分頁文字與右側尋找/搜尋重疊。
+   新 UI 區塊的 .tab-tools{background:transparent} 蓋掉實色背景，
+   且與 #ribbon-collapse 同貼 right:0，分頁捲動時文字透出疊字。 */
+.tab-tools {
+  position: sticky;
+  right: 28px; /* 讓出最右側 #ribbon-collapse 空間 */
+  z-index: 4;
+  background: var(--ribbon);
+  box-shadow: -8px 0 8px -4px var(--ribbon);
+  padding-left: 8px;
+}
+#ribbon-collapse {
+  position: sticky;
+  right: 0;
+  z-index: 5;
+  background: var(--ribbon);
+}
+/* wang 2026-12-27 v12.10.32 體檢：左側欄 60px 固定寬，
+   英/俄標籤（Bookmark/Thumbnail）繼承 nowrap 超出邊界被裁切。 */
+#side-tabs button,
+#doc-options button {
+  white-space: normal;
+  width: 100%;
+  padding: 6px 2px;
+}
+#side-tabs button span,
+#doc-options button span {
+  max-width: 100%;
+  font-size: 10px;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
