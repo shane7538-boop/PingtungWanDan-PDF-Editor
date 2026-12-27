@@ -19,7 +19,7 @@
     editannot: '編輯註解工具：點選註解編輯，拖曳移動，控制點縮放，右鍵選單，屬性面板調整',
     hand: '手形：拖曳平移頁面',
     zoomtool: '縮放：框選放大，Alt+點選縮小',
-    editobjects: '編輯物件：點頁面既有圖片選取，拖曳移動/拉角縮放/旋轉，右鍵取代或擷取',
+    editobjects: '編輯物件：點頁面文字、線條/形狀或圖片自動辨識並編輯',
     edittext: '編輯文字：移到文字上框出區塊，點一下原地編輯',
     text: '新增文字：點空白處直接打字，或拖曳框出寬度',
     formfield: '表單欄位：拖曳畫出欄位範圍即建立',
@@ -821,6 +821,24 @@
   }
   async function editObjectAt(e, pending, openEditor) {
     const p = pdfPoint(e);
+    if (!openEditor && B.smartEditObjectAt) {
+      const res = await B.smartEditObjectAt(B.current, p.x, p.y, {
+        holder: $('#page-holder'),
+        scaleVal: B.scale,
+        clientX: e.clientX,
+        clientY: e.clientY,
+        pending
+      });
+      if (res && res.kind === 'ann' && res.ann && pending && pending.down) {
+        objDrag = {
+          startX: pending.startX, startY: pending.startY,
+          lastPdf: pending.startPdf, copyFrom: null, targets: [res.ann],
+          started: false, historyPushed: false, onMove: null
+        };
+      }
+      B.drawOverlay(); B.updateProps(); drawHandles();
+      return res;
+    }
     return editObjectAtPage(B.current, p.x, p.y, { pending, openEditor });
   }
 

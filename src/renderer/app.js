@@ -848,6 +848,119 @@ const ALT_DRAG_TOOLS = ['rect', 'ellipse', 'cloud', 'cover', 'redact', 'link', '
   'highlight', 'underline', 'strikethrough', 'line', 'arrow', 'freehand',
   'fieldText', 'fieldCheck', 'fieldDropdown', 'fieldRadio', 'fieldButton',
   'fieldList', 'fieldSignature', 'snapshot', 'crop'];
+/* 統一物件命中測試（編輯所有內容 editobjects）：
+   既有註解 → 原文件文字區塊 → 原文件向量線條/形狀 → 原文件圖片。
+   審查補強（規格原稿外）：曲線 c/v/y 取樣命中、封閉填色用點在多邊形內
+   （不用 bbox 誤判）、描邊矩形只認邊、最上層（後繪）形狀優先、
+   內容窗格以被點頁面重建（雙頁/分割/連續非目前頁亦正確）。 */
+function distToSeg(px, py, x1, y1, x2, y2) {
+  const dx = x2 - x1, dy = y2 - y1;
+  const len2 = dx * dx + dy * dy;
+  if (!len2) return Math.hypot(px - x1, py - y1);
+  const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / len2));
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+function shapeHitTest(sh, px, py, tol) {
+  const [bx, by, bw, bh] = sh.bbox || [0, 0, 0, 0];
+  if (px < bx - tol || px > bx + bw + tol || py < by - tol || py > by + bh + tol) return false;
+  // 攤平路徑為折線點列（曲線取樣），同時收集封閉子路徑供填色判定
+  const subpaths = [];
+  let cur = null, start = null, pts = null;
+  const begin = (p) => { pts = [p]; subpaths.push(pts); cur = p; start = p; };
+  const cubic = (p0, p1, p2, p3) => {
+    for (let i = 1; i <= 16; i++) {
+      const t = i / 16, u = 1 - t;
+      pts.push([
+        u * u * u * p0[0] + 3 * u * u * t * p1[0] + 3 * u * t * t * p2[0] + t * t * t * p3[0],
+        u * u * u * p0[1] + 3 * u * u * t * p1[1] + 3 * u * t * t * p2[1] + t * t * t * p3[1]]);
+    }
+    cur = p3;
+  };
+  for (const seg of (sh.segments || [])) {
+    if (seg.op === 'm' && seg.pts[0]) begin(seg.pts[0]);
+    else if (seg.op === 'l' && seg.pts[0]) { if (!pts) begin(seg.pts[0]); else { pts.push(seg.pts[0]); cur = seg.pts[0]; } }
+    else if (seg.op === 'c' && cur && seg.pts.length >= 3) cubic(cur, seg.pts[0], seg.pts[1], seg.pts[2]);
+    else if (seg.op === 'v' && cur && seg.pts.length >= 2) cubic(cur, cur, seg.pts[0], seg.pts[1]);
+    else if (seg.op === 'y' && cur && seg.pts.length >= 2) cubic(cur, seg.pts[0], seg.pts[1], seg.pts[1]);
+    else if (seg.op === 're' && seg.pts.length >= 4) {
+      begin(seg.pts[0]);
+      pts.push(seg.pts[1], seg.pts[2], seg.pts[3], seg.pts[0]);
+      cur = seg.pts[0];
+    } else if (seg.op === 'h' && pts && start) { pts.push(start); cur = start; }
+  }
+  // 描邊（含 fillStroke 的邊）：點到任一線段距離在容差內
+  if (sh.paint !== 'fill') {
+    for (const sp of subpaths)
+      for (let i = 1; i < sp.length; i++)
+        if (distToSeg(px, py, sp[i - 1][0], sp[i - 1][1], sp[i][0], sp[i][1]) <= tol) return true;
+  }
+  // 填色：點在封閉子路徑內（ray casting），不用 bbox 誤判
+  if (sh.paint && sh.paint !== 'stroke') {
+    for (const sp of subpaths) {
+      if (sp.length < 3) continue;
+      let inside = false;
+      for (let i = 0, j = sp.length - 1; i < sp.length; j = i++) {
+        const [xi, yi] = sp[i], [xj, yj] = sp[j];
+        if ((yi > py) !== (yj > py) && px < (xj - xi) * (py - yi) / (yj - yi) + xi) inside = !inside;
+      }
+      if (inside) return true;
+    }
+  }
+  return false;
+}
+async function smartEditObjectAt(idx, px, py, ctx) {
+  ctx = ctx || {};
+  const pg = pages[idx];
+  if (!pg) return null;
+  // 1. 優先偵測既有註解（圖片註解亦在此，維持拖曳）
+  const annHit = hitTestPage(idx, px, py);
+  if (annHit) {
+    selectedId = annHit.id; multiSel.clear(); multiSel.add(annHit.id);
+    status('已選取既有物件（' + (ANN_LABEL[annHit.type] || annHit.type) + '），可按住拖曳移動');
+    return { kind: 'ann', ann: annHit, created: false };
+  }
+  // 2. 偵測原文件文字區塊 → 原地編輯（最小區塊優先，避免大框搶命中）
+  if (!pg.blank && !pg.imageDataUrl && window.Core3) {
+    try {
+      const { items } = await pageText(pg);
+      const blocks = window.Core3.groupTextBlocks(items)
+        .filter(b => px >= b.x - 3 && px <= b.x + b.w + 3 && py >= b.y - 3 && py <= b.y + b.h + 3)
+        .sort((a, b) => (a.w * a.h) - (b.w * b.h));
+      if (blocks.length) {
+        status('偵測到「文字區塊」，進入原地編輯');
+        await inlineEditAt(idx, px, py, ctx);
+        return { kind: 'text' };
+      }
+    } catch (e) { /* 文字解析失敗則續試向量/圖片 */ }
+  }
+  // 3. 偵測原文件向量線條／形狀 → 開啟左側內容窗格底層編輯器
+  if (!pg.blank && !pg.imageDataUrl && window.V8Layer && window.V8Core) {
+    try {
+      const content = await window.V8Layer.pageContentString(pg);
+      const limit = ((store.prefs && store.prefs.contentStreamLimitMB) || 4) * 1024 * 1024;
+      const tree = window.V8Core.buildContentTree(content.slice(0, limit));
+      const tol = Math.max(2, 5 / Math.max(ctx.scaleVal || scale, 0.5));
+      const shapes = tree.shapes || [];
+      let hitShape = null;
+      for (let i = shapes.length - 1; i >= 0; i--) // 後繪在上層，優先命中
+        if (shapeHitTest(shapes[i], px, py, tol)) { hitShape = shapes[i]; break; }
+      if (hitShape) {
+        showSide('content');
+        await window.V8Layer.buildContentTreePane(idx);
+        window.V8Layer.renderShapeEditor(pg, hitShape);
+        status('偵測到「向量線條／形狀 #' + (hitShape.index + 1) + '」，已在左側面板開啟底層編輯');
+        return { kind: 'vector', shape: hitShape };
+      }
+    } catch (e) { /* 解析失敗則退回圖片偵測 */ }
+  }
+  // 4. 最後偵測圖片（維持既有 imageedit 選取與拖曳移動）
+  if (window.UxLayer && window.UxLayer.editObjectAtPage) {
+    const res = await window.UxLayer.editObjectAtPage(idx, px, py,
+      { openEditor: false, pending: ctx.pending, onCommit: ctx.onCommit });
+    return res ? Object.assign({ kind: 'image' }, res) : null;
+  }
+  return null;
+}
 function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
   if (!ov || ov.dataset.bound) return;
   ov.dataset.bound = '1';
@@ -878,10 +991,15 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
       let down = true;
       const onUp = () => { down = false; document.removeEventListener('pointerup', onUp); };
       document.addEventListener('pointerup', onUp);
-      const res = window.UxLayer && window.UxLayer.editObjectAtPage
-        ? await window.UxLayer.editObjectAtPage(idx, px, py,
-            { openEditor: wasTool === 'editimage', onCommit: () => redrawFn() })
-        : null;
+      const res = wasTool === 'editobjects'
+        ? await smartEditObjectAt(idx, px, py, {
+            holder: holderFn(), scaleVal: scale,
+            clientX: e.clientX, clientY: e.clientY, onCommit: () => redrawFn()
+          })
+        : (window.UxLayer && window.UxLayer.editObjectAtPage
+            ? await window.UxLayer.editObjectAtPage(idx, px, py,
+                { openEditor: true, onCommit: () => redrawFn() })
+            : null);
       redrawFn(); updateProps();
       if (res && res.ann && wasTool === 'editobjects' && down) {
         if (!res.created) pushHistory();
@@ -4701,7 +4819,7 @@ function setTool(t) {
   $('#overlay').style.cursor = ({select:'default',editannot:'default',hand:'grab',zoomtool:'zoom-in',loupe:'zoom-in',textsel:'text',highlight:'text',underline:'text',strikethrough:'text',edittext:'text',text:'text',typewriter:'text',editobjects:'default',editimage:'pointer'})[t] || 'crosshair';
   const label = TOOL_LABEL[t] || t;
   const GUIDE = { editimage: '請點頁面上的既有圖片，會開啟圖片編輯器',
-    editobjects: '請點頁面上的物件（圖片等）選取後拖曳/縮放/右鍵操作',
+    editobjects: '請點頁面文字、線條/形狀或圖片，自動辨識並編輯',
     select: '請點選物件/註解選取（Shift 多選）' };
   status('工具：' + label + (GUIDE[t] ? ' — ' + GUIDE[t] : ''));
   const tl = $('#tool-label');
@@ -8053,7 +8171,7 @@ window.AppBridge = {
   opts, addAnnToPage: (ann, i) => addAnn(ann, i),
   addAnnNoHistory: (ann, i) => addAnn(ann, i, { noHistory: true }),
   snapshotState: () => snapshot(), restoreState: (j) => restore(j),
-  altCreateAnn, altClickAnn, drawAnnsToCanvas, viewToPdfAlt, hitTestPage, hitCalloutBox,
+  altCreateAnn, altClickAnn, drawAnnsToCanvas, viewToPdfAlt, hitTestPage, hitCalloutBox, smartEditObjectAt,
   get calloutStyleName() { return calloutStyleName; },
   editTextAt, inlineEditAt, inlineNewText, inlineCoverAt, inlineEditAnn, pdfToViewAlt, createFieldFlow, textModal, stampText, annBBox, translateAnn,
   get pendingPlace() { return pendingPlace; },
