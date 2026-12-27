@@ -36,6 +36,47 @@ app.whenReady().then(async () => {
   ok(await ev(`document.querySelectorAll('#side-tabs button.active').length===1 &&
     document.querySelector('#side-tabs button.active').dataset.side==='layers' &&
     document.getElementById('side-layers').classList.contains('active')`), '點圖層只亮圖層、只開圖層面板');
+  // wang 2026-12-27：左側欄點一下開、再點同一個關、再點重開
+  await click('#side-tabs button[data-side="layers"]');
+  ok(await ev(`document.getElementById('sidebar').classList.contains('pane-collapsed') &&
+    !document.querySelector('#side-tabs button[data-side="layers"]').classList.contains('active') &&
+    document.querySelector('#side-tabs button[data-side="layers"]').getAttribute('aria-expanded')==='false'`),
+    '再點圖層關閉左窗格');
+  await click('#side-tabs button[data-side="layers"]');
+  ok(await ev(`!document.getElementById('sidebar').classList.contains('pane-collapsed') &&
+    document.querySelector('#side-tabs button[data-side="layers"]').classList.contains('active') &&
+    document.getElementById('side-layers').classList.contains('active') &&
+    document.querySelector('#side-tabs button[data-side="layers"]').getAttribute('aria-expanded')==='true'`),
+    '再點圖層重新開啟');
+  // 窗格 X 關閉後，點同一個是重開不是又關
+  await click('#pane-close');
+  ok(await ev(`document.getElementById('sidebar').classList.contains('pane-collapsed')`), '窗格 X 收合');
+  await click('#side-tabs button[data-side="layers"]');
+  ok(await ev(`!document.getElementById('sidebar').classList.contains('pane-collapsed') &&
+    document.getElementById('side-layers').classList.contains('active')`), 'X 關閉後點同一個重開');
+  // AI 在右側停靠：點 AI 開、再點 AI 關、再點重開；左窗格不受影響
+  await click('#side-tabs button[data-side="ai"]');
+  ok(await ev(`!document.getElementById('ai-dock').hidden &&
+    document.querySelector('#side-tabs button[data-side="ai"]').classList.contains('active') &&
+    document.querySelector('#side-tabs button[data-side="ai"]').getAttribute('aria-expanded')==='true'`),
+    '點 AI 開右側面板');
+  await click('#side-tabs button[data-side="ai"]');
+  ok(await ev(`document.getElementById('ai-dock').hidden &&
+    !document.querySelector('#side-tabs button[data-side="ai"]').classList.contains('active') &&
+    document.querySelector('#side-tabs button[data-side="ai"]').getAttribute('aria-expanded')==='false' &&
+    !document.getElementById('sidebar').classList.contains('pane-collapsed')`),
+    '再點 AI 關右側面板、左窗格保持');
+  await click('#side-tabs button[data-side="ai"]');
+  ok(await ev(`!document.getElementById('ai-dock').hidden`), '再點 AI 重新開啟');
+  await click('#ai-dock-close');
+  ok(await ev(`document.getElementById('ai-dock').hidden &&
+    document.querySelector('#side-tabs button[data-side="ai"]').getAttribute('aria-expanded')==='false'`),
+    'AI 面板 X 關閉且狀態同步');
+  // 屬性窗格開著再點左欄屬性就關
+  await ev(`document.getElementById('props').hidden=false; true`);
+  await click('#rail-props');
+  ok(await ev(`document.getElementById('props').hidden &&
+    document.getElementById('rail-props').getAttribute('aria-expanded')==='false'`), '再點屬性關閉屬性窗格');
   // 選單變短：不常用收進更多
   ok(await ev(`document.getElementById('rail-more').style.display!=='none' &&
     document.querySelector('#side-tabs button[data-side="ocr"]').style.display==='none'`), '不常用收進更多');
