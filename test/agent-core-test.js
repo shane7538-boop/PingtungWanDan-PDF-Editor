@@ -283,5 +283,26 @@ check('#193 標題安全擴寬不亂縮', !layoutHeading.overflow &&
   check('炸開修正：優先縮字留在原框附近不炸開',
     !shrink.overflow && shrink.w<=330 && shrink.h<=52);
 })();
+/* 誤判放不下（wang 截圖 Skydio 投影片）：原文印在整頁背景圖上，
+   背景圖不是障礙；大標題/條列自動調字級放得下，不取消勾選 */
+(function(){
+  const bg=[{x:0,y:0,w:960,h:540,kind:'image'}];
+  const title=A.planTranslateLayout({x:300,y:180,w:360,h:55,fontSize:44},
+    'Представление Skydio X2',bg,{w:960,h:540});
+  check('誤判修正：背景圖上大標題自動調字級一行放下',
+    !title.overflow && title.lines.length===1 && title.size>=28 && title.size<44);
+  const mk=(y,t)=>({page:0,x:180,y,w:320,h:40,fontSize:32,pageW:960,pageH:540,
+    translated:t,obstacles:bg});
+  const bullets=A.planTranslateLayouts([
+    mk(420,'Контроллер Skydio X2'),mk(350,'Беспилотник Skydio X2'),
+    mk(280,'Представление экрана управления'),mk(210,'Настройка режима работы')]);
+  check('誤判修正：背景圖上條列全放得下不誤判',
+    bullets.every(p=>p&&!p.overflow&&p.size>=20));
+  const relax=A.planTranslateLayout({x:60,y:700,w:220,h:15,fontSize:12},
+    ('Подробная информация о расписании поездов и безопасности полёта, '+
+     'описание функции препятствия и работы системы. ').repeat(3),[],{w:612,h:792});
+  check('誤判修正：判放不下前自動縮字用安全框再試',
+    !relax.overflow && relax.size<=7);
+})();
 console.log(pass + '/' + (pass + fail));
 process.exit(fail ? 1 : 0);

@@ -910,6 +910,15 @@
           o.x + o.w >= orig.x + orig.w - 1 &&
           o.y + o.h >= orig.y + orig.h - 1 &&
           (o.w > orig.w + 4 || o.h > orig.h + 4)) return false;
+      /* 誤判放不下（wang 截圖 Skydio 投影片）：原文就印在整頁背景圖/
+         底圖上，圖片完全包住本段。舊版把背景圖當障礙，任何譯文框
+         都「壓到圖片」被拒，大標題與條列明明放得下全被判 overflow
+         取消勾選。原文所在底圖不是要避開的圖片，排除；旁邊的圖片
+         （只擦到原框邊緣）仍是障礙，擴框不得壓入。 */
+      if (o.kind === 'image') {
+        var imgOv = rectOverlap(orig, o);
+        if (imgOv && imgOv.area >= orig.w * orig.h * 0.5) return false;
+      }
       return true;
     });
     /* 表格格線：垂直線決定欄左右界、水平線決定格上下界。
@@ -959,21 +968,22 @@
     var baseW = Math.min(orig.w, maxW), baseH = Math.min(orig.h, maxH);
     var origSize = Math.max(6, seg.fontSize || 12);
     var minSize = Math.max(6.5, Math.min(origSize, origSize >= 15 ? 10 : 7));
+    function searchLayout(minS, maxWv, maxHv) {
     var widths = [];
-    [baseW, Math.min(maxW, baseW * 1.25), Math.min(maxW, baseW * 1.6), maxW]
+    [baseW, Math.min(maxWv, baseW * 1.25), Math.min(maxWv, baseW * 1.6), maxWv]
       .forEach(function (w) { w = Math.round(w * 10) / 10;
         if (w >= 24 && widths.indexOf(w) < 0) widths.push(w); });
     var heights = [];
-    [baseH, Math.min(maxH, baseH * 1.35), Math.min(maxH, baseH * 1.8), maxH]
+    [baseH, Math.min(maxHv, baseH * 1.35), Math.min(maxHv, baseH * 1.8), maxHv]
       .forEach(function (h) { h = Math.round(h * 10) / 10;
         if (h >= 8 && heights.indexOf(h) < 0) heights.push(h); });
     var best = null;
-    for (var size = origSize; size >= minSize - 0.01; size -= 0.25) {
+    for (var size = origSize; size >= minS - 0.01; size -= 0.25) {
       size = Math.round(size * 100) / 100;
       var lh = Math.max(1.16, Math.min(1.35, seg.lineHeight || 1.3));
       if (size < origSize * 0.85) lh = Math.min(lh, 1.22);
       var candW = widths.slice();
-      var exactW = Math.min(maxW, Math.max.apply(null, String(translated || '')
+      var exactW = Math.min(maxWv, Math.max.apply(null, String(translated || '')
         .split('\n').map(function (para) {
           return estimateWidth(para, size) * (seg.bold ? 1.06 : 1) * 1.05 + 6;
         })));
@@ -983,7 +993,7 @@
         var lines = wrapTranslateText(translated, w, size, seg.bold);
         var needH = size * 1.28 + Math.max(0, lines.length - 1) * size * lh + 2;
         var candH = heights.slice();
-        if (needH <= maxH && candH.indexOf(Math.round(needH * 10) / 10) < 0)
+        if (needH <= maxHv && candH.indexOf(Math.round(needH * 10) / 10) < 0)
           candH.push(Math.round(needH * 10) / 10);
         candH.forEach(function (h) {
           if (needH > h) return;
@@ -1003,8 +1013,12 @@
           /* 根本修正：舊權重縮 1pt 字＝擴寬約 87pt，規劃器寧可把框
              炸開也不縮字，整頁譯文互相壓。改為優先留在原框內縮字/
              緊行距，擴框是最後手段且越擴越貴（平方成本）。 */
-          var score = (origSize - size) * 42 +
-            Math.pow(Math.max(0, w - orig.w), 1.35) * (origSize >= 15 ? 0.55 : 1.5) +
+          /* 縮字成本以比例計（12pt 基準 42/pt）：大標題 44→32 是縮
+             三成，不該比內文縮 12pt 貴三倍，否則標題寧可斷字換行
+             也不自動調字級（wang 截圖大標題）。 */
+          var score = (origSize - size) * 42 * Math.sqrt(12 / origSize) +
+            Math.pow(Math.max(0, w - orig.w), 1.35) *
+              (origSize >= 15 ? 0.55 : 1.5) * Math.min(1, 18 / origSize) +
             Math.pow(Math.max(0, h - orig.h), 1.35) * 2.2 +
             Math.max(0, lines.length - Math.max(1, (seg.lines || []).length)) *
               Math.max(12, size * 1.7) + lines.length * 0.5;
@@ -1015,6 +1029,19 @@
               expanded: w > orig.w + 1 || h > orig.h + 1 };
         });
       });
+    }
+    return best;
+    }
+    var best = searchLayout(minSize, maxW, maxH);
+    if (!best) {
+      /* 自動調字型再試（wang：明明放得下卻誤判）：第一輪的擴寬/增高
+         上限與可讀下限是保守值，判 overflow 前先放寬到安全框全寬/
+         全高（仍避開鄰字、圖片、線條與已規劃譯文框），字級再往下
+         自動縮一截重找；真的還是放不下才標 overflow 取消勾選。 */
+      best = searchLayout(
+        Math.max(6, Math.min(minSize, origSize * 0.45)),
+        Math.max(maxW, rightLimit - left),
+        Math.max(maxH, Math.min(top, topLimit) - bottomLimit));
     }
     if (best) { delete best.score; return best; }
     var lines = wrapTranslateText(translated, maxW, minSize, seg.bold);
