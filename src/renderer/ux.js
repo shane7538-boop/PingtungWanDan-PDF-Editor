@@ -273,7 +273,7 @@
     };
     const focusProp = id => () => { B.updateProps();
       const el = document.getElementById(id);
-      if (el) { el.focus(); if (el.select) el.select(); } };
+      if (el) { el.focus({ preventScroll: true }); if (el.select) el.select(); } };
     const items = [
       ...(TEXT_ANN.includes(a.type)
         ? [{ label: '編輯文字', fn: () => B.inlineEditAnn &&

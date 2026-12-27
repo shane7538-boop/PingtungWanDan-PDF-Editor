@@ -1651,3 +1651,14 @@ body:not(.ribbon-label-icon-only) .panel .rb-lg.rb-custom-size .rb-label{
   #statusbar [data-act="actualSize"]{display:none}
   #status-msg{flex:1 1 120px;min-width:120px}
 }
+/* wang 2026-12-27：點選文字/圖片等物件時屬性視窗自動出現，
+   原本是 #main 的 flex 子元素，會擠壓 PDF 頁面並觸發 refit 跳頁。
+   改為同位置（右側全高）浮動覆蓋，不佔版面、不擠壓頁面；
+   圖片編輯器右側面板同理浮動，舞台不被擠壓。 */
+#main{position:relative}
+#props{position:absolute;top:0;right:0;bottom:0;z-index:60;flex:none;
+  box-shadow:-10px 0 28px rgba(10,40,80,.28)}
+body.dark #props{background:var(--panel)}
+#ie-main{position:relative}
+#ie-panel{position:absolute;top:0;right:0;bottom:0;z-index:5;
+  box-shadow:-10px 0 28px rgba(10,40,80,.28)}
