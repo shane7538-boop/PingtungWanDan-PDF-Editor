@@ -1491,3 +1491,29 @@ body.ribbon-label-icon-only .zoom-fit{min-width:calc(var(--rb-icon-lg)*.9 + 14px
   box-shadow:0 8px 28px rgba(0,0,0,.28);backdrop-filter:blur(6px);word-break:break-all}
 #model-loaded-toast.model-loaded-toast-show{opacity:1;transform:translate(-50%,0)}
 #model-loaded-toast.model-loaded-toast-hide{opacity:0;transform:translate(-50%,8px)}
+
+/* Ribbon 高 DPI／窄視窗／大圖示跑版修正（wang 2026-12-27 檢核清單）：
+   1) 僅文字模式圖示已隱藏，窄視窗/rb-fit 不得再藏標籤變空白按鈕；
+      逐顆自訂按鈕標籤豁免收納隱藏，但「僅圖示」模式仍照使用者選擇隱藏。
+   2) 小按鈕高度隨圖示變數自適應，大/特大圖示不被固定 24px 壓扁。
+   3) 「更多」按鈕貼齊功能區底部，不向下遮文件分頁列。
+   4) 窄視窗狀態列藏次要元素，狀態訊息保底 120px 不被擠成 0。 */
+body.ribbon-label-text-only .panel .rb-sm .rb-label,
+body:not(.ribbon-label-icon-only) .panel .rb-sm.rb-custom-size .rb-label{
+  display:inline !important}
+body.ribbon-label-text-only .panel .rb-lg .rb-label,
+body:not(.ribbon-label-icon-only) .panel .rb-lg.rb-custom-size .rb-label{
+  display:-webkit-box !important}
+body.ribbon-label-text-only .panel .rb-lg .rb-label,
+body:not(.ribbon-label-icon-only) .panel .rb-lg.rb-custom-size .rb-label{
+  -webkit-line-clamp:4}
+.rb-sm{height:auto;min-height:calc(var(--rb-icon-sm,18px) + 6px)}
+#ribbon-more{top:auto;bottom:14px;margin-top:0}
+@media (max-width:1120px){
+  #zoom-slider,#tool-label,#engine-label{display:none}
+  #statusbar{gap:4px;padding:2px 6px}
+  .sb-btn{padding:3px 2px;font-size:12px}
+  #statusbar [data-act="fitW"],#statusbar [data-act="fitP"],
+  #statusbar [data-act="actualSize"]{display:none}
+  #status-msg{flex:1 1 120px;min-width:120px}
+}
