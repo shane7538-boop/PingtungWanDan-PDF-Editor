@@ -41,7 +41,7 @@ function bicycle() {
   return img;
 }
 
-const v = C.imageToBlockDxf(vase(), { detail: 65, targetWidthMm: 120, name: 'vase-1' });
+const v = C.imageToBlockDxf(vase(), { detail: 65, targetWidthMm: 120, name: 'vase-1', mode: 'trace' });
 check('花瓶描出外形', v.stats.outline === 1, JSON.stringify(v.stats));
 check('花瓶有細節線', v.stats.detail >= 5, 'detail=' + v.stats.detail);
 check('圖塊寬度照指定 mm', Math.abs(v.stats.widthMm - 120) < 0.01);
@@ -55,13 +55,13 @@ check('DXF 讀回圖元數一致', parsed.entities.length === v.stats.entities, 
 check('DXF 讀回寬度約 120mm', b && Math.abs((b.maxX - b.minX) - 120) < 2, b && (b.maxX - b.minX).toFixed(2));
 check('圖塊原點在左下附近', b && Math.abs(b.minX) < 2 && Math.abs(b.minY) < 2);
 
-const bike = C.traceImageToBlock(bicycle(), { detail: 65, targetWidthMm: 1800, name: 'BICYCLE' });
+const bike = C.traceImageToBlock(bicycle(), { detail: 65, targetWidthMm: 1800, name: 'BICYCLE', mode: 'trace' });
 check('腳踏車描出多部件', bike.stats.entities >= 3, JSON.stringify(bike.stats));
 check('腳踏車寬高比例合理', bike.stats.widthMm === 1800 && bike.stats.heightMm > 700 && bike.stats.heightMm < 1200,
   bike.stats.widthMm + 'x' + bike.stats.heightMm);
 
-const low = C.traceImageToBlock(vase(), { detail: 10, targetWidthMm: 100 });
-const high = C.traceImageToBlock(vase(), { detail: 95, targetWidthMm: 100 });
+const low = C.traceImageToBlock(vase(), { detail: 10, targetWidthMm: 100, mode: 'trace' });
+const high = C.traceImageToBlock(vase(), { detail: 95, targetWidthMm: 100, mode: 'trace' });
 check('細節量越高保留越多', high.stats.points > low.stats.points && high.stats.detail >= low.stats.detail,
   `low ${low.stats.detail}/${low.stats.points} high ${high.stats.detail}/${high.stats.points}`);
 
@@ -104,14 +104,49 @@ const spec=C.parseAiAssistSpec('{"detail":80,"outlineLayer":"a-wall","keepText":
 check('AI 規格驗證正規化', spec.detail===80 && spec.outlineLayer==='A-WALL');
 let aiThrew=false; try{C.parseAiAssistSpec({detail:50,points:[[0,0]]});}catch(e){aiThrew=/不得含座標/.test(e.message);}
 check('AI 規格含座標拒絕', aiThrew);
-const aiRun=C.traceImageToBlock(vase(),{targetWidthMm:100,aiSpec:{detail:80,outlineLayer:'A-OUT',detailLayer:'A-DET'}});
+const aiRun=C.traceImageToBlock(vase(),{targetWidthMm:100,mode:'trace',aiSpec:{detail:80,outlineLayer:'A-OUT',detailLayer:'A-DET'}});
 check('AI 規格套用圖層與細節', aiRun.stats.aiAssist && aiRun.block.entities[0].layer==='A-OUT');
 // --- PDF 頁：向量/OCG 照圖層、圖片頁描圖 ---
 const pdfV=C.tracePdfPageToBlock({vectorEntities:[{layer:'A-WALL',points:[[0,0],[100,0],[100,50],[0,50]]},
   {layer:'A-DOOR',points:[[10,0],[40,0],[40,30]]}]},{name:'plan'});
 check('PDF 向量/OCG 圖層精準保留', pdfV.stats.source==='pdf-vector-ocg' && pdfV.block.entities[1].layer==='A-DOOR');
-const pdfR=C.tracePdfPageToBlock({image:vase()},{targetWidthMm:100});
+const pdfR=C.tracePdfPageToBlock({image:vase()},{targetWidthMm:100,mode:'trace'});
 check('PDF 圖片頁走描圖管線', pdfR.stats.source==='pdf-raster-trace' && pdfR.stats.entities>1);
+
+// --- 基本形狀方式（預設）：矩形/直線/真圓/橢圓/多邊形 + script ---
+function equipment() {
+  const img = canvas(300, 400);
+  const rect = (x0,y0,x1,y1,rgb)=>{for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++)img.set(x,y,rgb);};
+  rect(80,60,220,330,[120,120,120]);          // 筒身
+  rect(50,330,260,365,[90,90,90]);            // 底座
+  rect(235,40,252,330,[200,200,200]);         // 白管
+  for(let y=0;y<400;y++)for(let x=0;x<300;x++) // 紅手輪真圓
+    if(Math.hypot(x-245,y-200)<26) img.set(x,y,[200,30,30]);
+  for(let y=0;y<400;y++)for(let x=0;x<300;x++) // 橢圓蓋
+    if(((x-150)/70)**2+((y-45)/18)**2<1) img.set(x,y,[60,60,160]);
+  return img;
+}
+const eq = C.imageToBlockDxf(equipment(), { detail: 35, targetWidthMm: 840, name: 'RK75PE' });
+check('基本形狀為預設方式', eq.stats.mode === 'basic', JSON.stringify(eq.stats.shapes));
+check('基本形狀含矩形部件', eq.stats.shapes.rect >= 2, JSON.stringify(eq.stats.shapes));
+check('基本形狀含真圓或橢圓', eq.stats.shapes.circle + eq.stats.shapes.ellipse >= 1, JSON.stringify(eq.stats.shapes));
+check('基本形狀圖層分部件', eq.dxf.includes('BLOCK-BODY') && /BLOCK-(PIPE|PART|ROUND)/.test(eq.dxf));
+check('DXF 含 CIRCLE/ELLIPSE/LINE 基本圖元', /CIRCLE|ELLIPSE/.test(eq.dxf));
+check('script 可在 AutoCAD 畫基本形狀', eq.script.includes('-LAYER') && eq.script.includes('PLINE') &&
+  /CIRCLE|ELLIPSE/.test(eq.script) && eq.script.includes('ZOOM'));
+const eqParsed = D.parseDxf(eq.dxf);
+check('基本形狀 DXF 讀回有圖元', eqParsed.entities.length >= 3, String(eqParsed.entities.length));
+const spec2 = C.parseAiAssistSpec({detail:35, parts:[{kind:'body',layer:'BODY'},{kind:'round',layer:'VALVE'}]});
+check('AI 規格部件圖層', spec2.parts.body === 'BODY' && spec2.parts.round === 'VALVE');
+let partThrew=false; try{C.parseAiAssistSpec({detail:35,parts:[{kind:'body',layer:'BODY',x:1}]});}catch(e){partThrew=/不得含座標/.test(e.message);}
+check('AI 部件規格含座標拒絕', partThrew);
+const eqAi = C.traceImageToBlock(equipment(), { detail:35, targetWidthMm:840,
+  aiSpec:{detail:35, parts:[{kind:'body',layer:'BODY'}]} });
+check('AI 部件圖層套用主體', eqAi.block.entities.some(e=>e.layer==='BODY'));
+check('UI 基本形狀與 script 輸出選項', app.includes('icb-mode') && app.includes('基本形狀（矩形/直線/圓/橢圓，乾淨）') &&
+  app.includes('icb-output') && app.includes('r.script'));
+for (const k of ['轉換方式','輸出格式','DXF 圖塊＋AutoCAD script'])
+  check('英俄同步 ' + k, !!i18n.DICT.en[k] && !!i18n.DICT.ru[k]);
 
 console.log(`\nimage-cad-block: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

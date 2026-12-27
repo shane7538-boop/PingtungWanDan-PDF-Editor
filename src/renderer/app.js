@@ -7431,16 +7431,25 @@ Object.assign(actions, {
     const f = files[0];
     const baseName = f.name.replace(/\.[^.]+$/, '');
     const ok = await showModal('圖片轉 CAD 圖塊',
+      '<div class="row"><label>轉換方式</label><select id="icb-mode">' +
+      '<option value="basic" selected>基本形狀（矩形/直線/圓/橢圓，乾淨）</option>' +
+      '<option value="trace">描線細節（輪廓＋內部線）</option></select></div>' +
       '<div class="row"><label>細節量</label><select id="icb-detail">' +
-      '<option value="35">少（只描大形狀）</option>' +
-      '<option value="65" selected>中（形狀＋主要細節）</option>' +
-      '<option value="90">多（盡量保留細節線）</option></select></div>' +
+      '<option value="20">少（只留大部件）</option>' +
+      '<option value="35" selected>中（主要部件）</option>' +
+      '<option value="65">多（保留較多部件）</option></select></div>' +
+      '<div class="row"><label>輸出格式</label><select id="icb-output">' +
+      '<option value="dxf" selected>DXF 圖塊</option>' +
+      '<option value="both">DXF 圖塊＋AutoCAD script</option>' +
+      '<option value="scr">AutoCAD script</option></select></div>' +
       '<div class="row"><label>圖塊寬度 mm</label><input id="icb-width" type="number" value="100" min="1" max="100000"></div>' +
       '<div class="row"><label>圖塊名稱</label><input id="icb-name" type="text" value="' + esc(baseName) + '"></div>' +
-      '<p class="hint">描出圖片形狀與內部細節線，做成 CAD 圖塊（BLOCK）存成 DXF，可在 CAD 裡重複插入運用。' +
+      '<p class="hint">程式量測部件位置，用矩形、直線、真圓、橢圓、多邊形乾淨畫成 CAD 圖塊，不描照片陰影。' +
       '背景單純、對比清楚的圖案效果最好；照片陰影會影響輪廓。轉換完成後會跳出存檔視窗。</p>');
     if (!ok) return;
-    const detail = parseInt($('#icb-detail').value, 10) || 65;
+    const detail = parseInt($('#icb-detail').value, 10) || 35;
+    const icbMode = $('#icb-mode').value || 'basic';
+    const icbOutput = $('#icb-output').value || 'dxf';
     const widthMm = parseFloat($('#icb-width').value) || 100;
     const blockName = $('#icb-name').value || baseName;
     status('描圖中：' + f.name);
@@ -7467,10 +7476,16 @@ Object.assign(actions, {
       const pixels = ctx.getImageData(0, 0, cw, ch);
       const r = window.ImageCadCore.imageToBlockDxf(
         { width: cw, height: ch, data: pixels.data },
-        { detail, targetWidthMm: widthMm, name: blockName });
-      const bytes = new TextEncoder().encode(r.dxf);
-      status('描圖完成，請在存檔視窗選擇存放位置與檔名…');
-      const saved = await window.api.saveFile(bytes, baseName + '-圖塊.dxf');
+        { detail, targetWidthMm: widthMm, name: blockName, mode: icbMode });
+      status('轉換完成，請在存檔視窗選擇存放位置與檔名…');
+      let saved = null, savedScript = null;
+      if (icbOutput !== 'scr')
+        saved = await window.api.saveFile(new TextEncoder().encode(r.dxf), baseName + '-圖塊.dxf');
+      if (saved !== null || icbOutput === 'scr') {
+        if (icbOutput !== 'dxf')
+          savedScript = await window.api.saveFile(new TextEncoder().encode(r.script), baseName + '-圖塊.scr');
+      }
+      saved = saved || savedScript;
       if (!saved) {
         status('圖片轉圖塊：已取消存檔，檔案尚未儲存');
         await showModal('圖片轉 CAD 圖塊', '<p>已取消存檔，圖塊檔案尚未儲存。</p>');
