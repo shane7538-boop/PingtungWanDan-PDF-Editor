@@ -2982,6 +2982,52 @@ async function aiConvertVision(kind, pg) {
     return { parsed: null, vision: true, reason: 'error', note: 'AI 辨識失敗' };
   }
 }
+/* 圖片轉 CAD 圖塊：本地 AI＋AutoCAD script、不要簡化。
+   只用本機引擎（llama/Ollama）的視覺模型逐部件填固定規格，
+   程式驗證換算＋量測補齊；本地 AI 不可用時明說並退回程式量測
+   不簡化方式，不靜默假裝 AI 做過。 */
+async function imageCadAiSpec(canvas) {
+  const Llm = window.LlmCore, C = window.ImageCadCore;
+  if (!Llm || !C || !window.api || !window.api.llmChat)
+    return { spec: null, note: '本地 AI 核心未載入，改用程式量測（不簡化）' };
+  const cfg = Llm.normalizeConfig(store.prefs || {});
+  if (cfg.engine === 'api')
+    return { spec: null, note: '目前是雲端引擎，本地 AI 未啟動，改用程式量測（不簡化）' };
+  const invalid = Llm.validateConfig(cfg);
+  if (invalid) return { spec: null, note: '本地 AI 未就緒（' + invalid + '），改用程式量測（不簡化）' };
+  const modelName = cfg.engine === 'llama' ? cfg.llamaModel : cfg.ollamaModel;
+  if (!Llm.isVisionModelName(modelName))
+    return { spec: null, note: '目前本地模型不是視覺模型，改用程式量測（不簡化）' };
+  try {
+    const img = canvas.toDataURL('image/jpeg', 0.9);
+    const ask = async (prompt) => {
+      const messages = Llm.attachImages([{ role: 'user', content: prompt }], [img], cfg.engine);
+      const r = await window.api.llmChat({
+        id: 'image-cad-' + Date.now(),
+        config: { llmEngine: cfg.engine, llmApiBaseUrl: cfg.apiBaseUrl,
+          llmApiKey: cfg.apiKey, llmApiModel: cfg.apiModel,
+          llmOllamaUrl: cfg.ollamaUrl, llmOllamaModel: cfg.ollamaModel,
+          llmLlamaUrl: cfg.llamaUrl, llmLlamaModel: cfg.llamaModel,
+          llmStream: false, llmReasoningEffort: 'none', llmMaxTokens: 8192 },
+        messages });
+      const text = String((r && r.text) || '');
+      const a = text.indexOf('{'), b = text.lastIndexOf('}');
+      if (a < 0 || b <= a) return null;
+      return C.parseAiAssistSpec(text.slice(a, b + 1));
+    };
+    let spec = await ask(C.buildAiAssistPrompt());
+    if (!spec || !(spec.partList || []).some(pt => pt.box)) {
+      status('本地 AI 部件規格不完整，重新辨識一次…');
+      spec = await ask(C.buildAiAssistPrompt() + ' 再次提醒：每個部件都要有 box 相對位置範圍，不要簡化。');
+    }
+    if (!spec || !(spec.partList || []).some(pt => pt.box))
+      return { spec: null, note: '本地 AI 回覆無法驗證，改用程式量測（不簡化）' };
+    const n = spec.partList.filter(pt => pt.box).length;
+    return { spec, note: '本地 AI 已逐部件辨識 ' + n + ' 個部件，程式量測補齊漏掉的小配件' };
+  } catch (e) {
+    return { spec: null, note: '本地 AI 辨識失敗，改用程式量測（不簡化）' };
+  }
+}
 /* #238 無視覺模型警告閘門：圖片型頁面（無文字層）表格重建需視覺
    模型；OCR 退路欄位/樣式不可靠，不靜默產糟糕檔。使用者明選
    OCR 才匯出，且檔案內標警告；取消則不產檔，先啟動視覺模型。 */
@@ -7432,26 +7478,29 @@ Object.assign(actions, {
     const baseName = f.name.replace(/\.[^.]+$/, '');
     const ok = await showModal('圖片轉 CAD 圖塊',
       '<div class="row"><label>轉換方式</label><select id="icb-mode">' +
-      '<option value="basic" selected>基本形狀（矩形/直線/圓/橢圓，乾淨）</option>' +
+      '<option value="basic" selected>本地 AI＋AutoCAD script（不簡化，全部部件）</option>' +
       '<option value="trace">描線細節（輪廓＋內部線）</option></select></div>' +
       '<div class="row"><label>細節量</label><select id="icb-detail">' +
-      '<option value="20">少（只留大部件）</option>' +
-      '<option value="35" selected>中（主要部件）</option>' +
-      '<option value="65">多（保留較多部件）</option></select></div>' +
+      '<option value="95" selected>不簡化（全部部件）</option>' +
+      '<option value="65">多（保留較多部件）</option>' +
+      '<option value="35">中（主要部件）</option></select></div>' +
+      '<div class="row"><label>本地 AI 輔助</label><input id="icb-ai" type="checkbox" checked>' +
+      '<span class="hint">用本機視覺模型逐部件辨識（不簡化），程式量測補齊；本地 AI 未啟動會明說並改程式量測</span></div>' +
       '<div class="row"><label>輸出格式</label><select id="icb-output">' +
-      '<option value="dxf" selected>DXF 圖塊</option>' +
-      '<option value="both">DXF 圖塊＋AutoCAD script</option>' +
+      '<option value="dxf">DXF 圖塊</option>' +
+      '<option value="both" selected>DXF 圖塊＋AutoCAD script</option>' +
       '<option value="scr">AutoCAD script</option></select></div>' +
       '<div class="row"><label>圖塊寬度 mm</label><input id="icb-width" type="number" value="100" min="1" max="100000"></div>' +
       '<div class="row"><label>圖塊名稱</label><input id="icb-name" type="text" value="' + esc(baseName) + '"></div>' +
-      '<p class="hint">依材質顏色拆部件：筒身/收集杯矩形＋橢圓蓋、白管長矩形、閥門真圓加輻條、底座梯形，分圖層乾淨畫成 CAD 圖塊，不描照片陰影。' +
+      '<p class="hint">不要簡化：本地 AI 逐一列出筒身/收集杯/管路/閥門/泵浦/底座/標籤與小配件，程式量測補齊，以矩形/直線/真圓/橢圓分圖層畫成 CAD 圖塊並產生 AutoCAD script，不描照片陰影。' +
       '背景單純、對比清楚的圖案效果最好；照片陰影會影響輪廓。轉換完成後會跳出存檔視窗。</p>');
     if (!ok) return;
-    const detail = parseInt($('#icb-detail').value, 10) || 35;
+    const detail = parseInt($('#icb-detail').value, 10) || 95;
     const icbMode = $('#icb-mode').value || 'basic';
     const icbOutput = $('#icb-output').value || 'dxf';
     const widthMm = parseFloat($('#icb-width').value) || 100;
     const blockName = $('#icb-name').value || baseName;
+    const icbAi = $('#icb-ai') ? $('#icb-ai').checked : true;
     status('描圖中：' + f.name);
     try {
       const blob = new Blob([f.bytes]);
@@ -7474,9 +7523,16 @@ Object.assign(actions, {
       const ctx = canvas.getContext('2d', { willReadFrequently: true });
       ctx.drawImage(img, 0, 0, cw, ch);
       const pixels = ctx.getImageData(0, 0, cw, ch);
+      let aiSpec = null, aiNote = '';
+      if (icbAi && icbMode === 'basic') {
+        status('本地 AI 逐部件辨識中（不簡化）：' + f.name);
+        const ai = await imageCadAiSpec(canvas);
+        aiSpec = ai.spec; aiNote = ai.note;
+        status(aiNote);
+      }
       const r = window.ImageCadCore.imageToBlockDxf(
         { width: cw, height: ch, data: pixels.data },
-        { detail, targetWidthMm: widthMm, name: blockName, mode: icbMode });
+        { detail, targetWidthMm: widthMm, name: blockName, mode: icbMode, aiSpec });
       status('轉換完成，請在存檔視窗選擇存放位置與檔名…');
       let saved = null, savedScript = null;
       if (icbOutput !== 'scr')
@@ -7497,7 +7553,8 @@ Object.assign(actions, {
         '<p>圖塊檔案已儲存到：</p><p style="word-break:break-all"><b>' + esc(saved) + '</b></p>' +
         '<p class="hint">圖塊「' + esc(r.block.name) + '」：外形 ' + r.stats.outline + ' 條、細節 ' +
         r.stats.detail + ' 條，尺寸 ' + r.stats.widthMm + '×' + r.stats.heightMm +
-        ' mm。在 CAD 開啟 DXF 後可用 INSERT 插入此圖塊。</p>' +
+        ' mm。在 CAD 開啟 DXF 後可用 INSERT 插入此圖塊；script 檔在 AutoCAD 輸入 SCRIPT 選檔即可畫出。</p>' +
+        (aiNote ? '<p class="hint">' + esc(aiNote) + '。</p>' : '') +
         '<div class="row"><button id="icb-open-folder" type="button">開啟所在資料夾</button></div>',
         '完成', () => {
           const b = $('#icb-open-folder');

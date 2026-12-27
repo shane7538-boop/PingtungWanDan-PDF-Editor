@@ -99,7 +99,7 @@ check('圓擬合成圓弧 bulge', cf.bulges.some(b=>Math.abs(b)>0.05) && cf.poin
   'pts '+circ.length+'->'+cf.points.length+' bulges='+cf.bulges.filter(Boolean).length);
 check('DXF 寫出圓弧 bulge 42', v.dxf.includes('\n42\n'));
 // --- 本地 AI 輔助固定規格 ---
-check('AI 提示詞要求固定 JSON 不給座標', /固定 JSON/.test(C.buildAiAssistPrompt()) && /不要座標/.test(C.buildAiAssistPrompt()));
+check('AI 提示詞要求固定 JSON 不要簡化逐部件', /固定 JSON/.test(C.buildAiAssistPrompt()) && /不要簡化/.test(C.buildAiAssistPrompt()) && /box/.test(C.buildAiAssistPrompt()));
 const spec=C.parseAiAssistSpec('{"detail":80,"outlineLayer":"a-wall","keepText":true}');
 check('AI 規格驗證正規化', spec.detail===80 && spec.outlineLayer==='A-WALL');
 let aiThrew=false; try{C.parseAiAssistSpec({detail:50,points:[[0,0]]});}catch(e){aiThrew=/不得含座標/.test(e.message);}
@@ -152,10 +152,44 @@ check('AI 部件規格含座標拒絕', partThrew);
 const eqAi = C.traceImageToBlock(equipment(), { detail:35, targetWidthMm:840,
   aiSpec:{detail:35, parts:[{kind:'body',layer:'BODY'}]} });
 check('AI 部件圖層套用主體', eqAi.block.entities.some(e=>e.layer==='BODY'));
-check('UI 基本形狀與 script 輸出選項', app.includes('icb-mode') && app.includes('基本形狀（矩形/直線/圓/橢圓，乾淨）') &&
+check('UI 基本形狀與 script 輸出選項', app.includes('icb-mode') && app.includes('本地 AI＋AutoCAD script（不簡化，全部部件）') &&
   app.includes('icb-output') && app.includes('r.script'));
-for (const k of ['轉換方式','輸出格式','DXF 圖塊＋AutoCAD script'])
+for (const k of ['轉換方式','輸出格式','DXF 圖塊＋AutoCAD script','本地 AI＋AutoCAD script（不簡化，全部部件）','不簡化（全部部件）','本地 AI 輔助'])
   check('英俄同步 ' + k, !!i18n.DICT.en[k] && !!i18n.DICT.ru[k]);
+
+
+// --- 不要簡化：本地 AI 逐部件規格 + 程式量測補齊 + script ---
+const aiParts = { detail: 95, noSimplify: true, parts: [
+  {kind:'cup',shape:'rect',layer:'BLOCK-CUP',box:[250,20,750,180]},
+  {kind:'cup',shape:'ellipse',layer:'BLOCK-CUP',box:[250,0,750,60]},
+  {kind:'body',shape:'rect',layer:'BLOCK-BODY',box:[260,180,740,820]},
+  {kind:'pipe',shape:'rect',layer:'BLOCK-PIPE',box:[780,80,830,820]},
+  {kind:'pipe',shape:'line',layer:'BLOCK-PIPE',box:[740,300,830,320]},
+  {kind:'valve',shape:'circle',layer:'BLOCK-VALVE',spokes:6,box:[760,430,880,550]},
+  {kind:'valve',shape:'circle',layer:'BLOCK-VALVE',spokes:4,box:[700,600,780,680]},
+  {kind:'equip',shape:'rect',layer:'BLOCK-EQUIP',box:[300,820,700,930]},
+  {kind:'equip',shape:'circle',layer:'BLOCK-EQUIP',spokes:8,box:[420,830,580,990]},
+  {kind:'base',shape:'polygon',layer:'BLOCK-BASE',box:[160,900,880,990]},
+  {kind:'label',shape:'text',layer:'BLOCK-LABEL',label:'RK75PE',box:[380,420,620,500]} ]};
+const spec3 = C.parseAiAssistSpec(aiParts);
+check('AI 逐部件規格保留全部部件', spec3.partList.length === 11 && spec3.partList.every(pt=>pt.box) && spec3.noSimplify);
+const badBox = C.parseAiAssistSpec({detail:95,parts:[{kind:'body',shape:'rect',box:[900,900,100,100]}]});
+check('AI 無效 box 丟棄不假造', badBox.partList[0].box === null);
+const fullAi = C.imageToBlockDxf(equipment(), { detail: 95, targetWidthMm: 840, name: 'RK75PE', aiSpec: aiParts });
+check('本地 AI 部件全畫出不簡化', fullAi.stats.aiParts === 11 && fullAi.stats.noSimplify &&
+  fullAi.stats.entities > eq.stats.entities, fullAi.stats.entities + ' vs ' + eq.stats.entities);
+check('AI 部件 script 含真圓橢圓文字圖層', fullAi.script.includes('CIRCLE') && fullAi.script.includes('ELLIPSE') &&
+  fullAi.script.includes('RK75PE') && fullAi.script.includes('BLOCK-PIPE'));
+check('AI 部件 DXF 含全部圖層', ['BLOCK-CUP','BLOCK-BODY','BLOCK-PIPE','BLOCK-VALVE','BLOCK-EQUIP','BLOCK-BASE','BLOCK-LABEL']
+  .every(L => fullAi.dxf.includes(L)));
+const fullMeasured = C.traceImageToBlock(equipment(), { detail: 95, targetWidthMm: 840 });
+const simpMeasured = C.traceImageToBlock(equipment(), { detail: 35, targetWidthMm: 840 });
+check('程式量測不簡化保留更多圖元', fullMeasured.stats.noSimplify &&
+  fullMeasured.stats.entities >= simpMeasured.stats.entities,
+  fullMeasured.stats.entities + ' vs ' + simpMeasured.stats.entities);
+check('UI 本地 AI 輔助接線', app.includes('imageCadAiSpec') && app.includes('icb-ai') &&
+  app.includes("cfg.engine === 'api'") && app.includes('aiSpec'));
+check('UI 預設不簡化與 DXF+script', app.includes('value="95" selected') && app.includes('value="both" selected'));
 
 console.log(`\nimage-cad-block: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

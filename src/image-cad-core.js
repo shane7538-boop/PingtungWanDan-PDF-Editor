@@ -14,10 +14,11 @@
      4. 座標換算成 mm（依使用者指定圖塊寬度），原點在圖塊左下角，
         外形放 BLOCK-OUTLINE 圖層、細節放 BLOCK-DETAIL 圖層。
    基本形狀方式（wang 2026-12-27 指定 AutoCAD script 對照圖樣式，預設）：
-   依材質顏色把產品拆成部件——筒身/收集杯矩形＋橢圓蓋、白管長矩形、
-   閥門/泵浦真圓＋輻條、底座梯形、標籤矩形——分圖層分顏色乾淨畫出，
-   不把色塊併成歪多邊形、不描照片陰影；同時可輸出 AutoCAD script (.scr)。
-   本地 AI 只輔助填固定規格（部件類型→圖層名），座標由程式量測。
+   本地 AI＋AutoCAD script 製作、不要簡化：本地視覺 AI 逐一列出每個
+   可見部件（筒身/收集杯/白管/閥門/手輪/泵浦/底座/標籤/小配件）填
+   固定規格（形狀/相對位置範圍/圖層/標籤），程式驗證換算後以矩形、
+   直線、真圓、橢圓乾淨畫出並輸出 DXF＋script；程式同時量測全部
+   部件補齊 AI 漏掉的小配件，不合併主體、不刪小部件、不描照片陰影。
    誠實限制：2D 圖塊示意，不是工程圖；尺寸依指定寬度等比縮放。 */
 (function (global) {
   'use strict';
@@ -207,16 +208,32 @@
   /* ---------- 本地 AI 輔助：固定 JSON 規格，程式驗證 ---------- */
   var AI_SPEC_SCHEMA = { type: 'object', additionalProperties: false,
     properties: { detail: { type: 'integer', minimum: 0, maximum: 100 },
+      noSimplify: { type: 'boolean' },
       outlineLayer: { type: 'string' }, detailLayer: { type: 'string' },
-      keepText: { type: 'boolean' }, note: { type: 'string' } },
-    required: ['detail'] };
+      keepText: { type: 'boolean' }, labelText: { type: 'string' },
+      note: { type: 'string' },
+      parts: { type: 'array', maxItems: 200, items: { type: 'object',
+        additionalProperties: false,
+        properties: { kind: { type: 'string' }, shape: { type: 'string' },
+          layer: { type: 'string' }, label: { type: 'string' },
+          spokes: { type: 'integer', minimum: 0, maximum: 12 },
+          box: { type: 'array', items: { type: 'number' },
+            minItems: 4, maxItems: 4 } },
+        required: ['kind', 'shape', 'box'] } } },
+    required: ['detail', 'parts'] };
   function buildAiAssistPrompt() {
-    return '你是 CAD 基本形狀輔助。看這張圖，只回固定 JSON 規格，不要座標、不要畫圖：' +
-      '{"detail":0-100整數,"parts":[{"kind":"body|pipe|round|part","layer":"圖層名"}],"keepText":true/false,"labelText":"標籤文字或空","note":"一句話"}。' +
-      'parts 只判斷部件類型屬哪一層（如筒身 body、管路 pipe、圓形閥門 round），座標由程式量測。' +
-      'detail 依細節多寡給：簡單圖案 30-50、一般產品圖 60-80、細節很多 85-95。';
+    return '你是 CAD 圖塊製作輔助。看這張圖，不要簡化：逐一列出每一個可見部件，' +
+      '包含筒身、收集杯、蓋子、每一條管路、接頭、閥門、手輪、泵浦、馬達、底座、標籤和所有小配件，' +
+      '一個都不要漏、不要把多個部件併成一個。只回固定 JSON 規格，不要回 CAD 座標、不要自由畫圖：' +
+      '{"detail":95,"noSimplify":true,"keepText":true,"labelText":"標籤文字或空","note":"一句話",' +
+      '"parts":[{"kind":"body|cup|pipe|valve|equip|base|label|part","shape":"rect|circle|ellipse|line|polygon|text",' +
+      '"layer":"BLOCK-BODY 等圖層名","label":"部件名稱或空","spokes":0,' +
+      '"box":[x0,y0,x1,y1]}]}。' +
+      'box 是部件在整張圖的相對位置範圍（左上原點，0-1000），不是 CAD 座標，程式會驗證並換算成 mm。' +
+      '形狀判斷：筒身/收集杯/管路/底座用 rect，蓋子用 ellipse，手輪/閥門/泵浦圓面用 circle 並給 spokes 輻條數，' +
+      '細長管線用 line，標籤用 text 並把文字放 label。detail 給 90-100，不要簡化。';
   }
-  // 驗證 AI 規格：含座標/幾何欄位一律拒絕，數值夾限，圖層名正規化
+  // 驗證 AI 規格：CAD 座標/幾何欄位拒絕；相對位置 box 夾限驗證，圖層名正規化
   function parseAiAssistSpec(input) {
     var o = typeof input === 'string' ? JSON.parse(input) : input;
     if (!o || typeof o !== 'object') throw new Error('AI 規格不是物件');
@@ -227,22 +244,36 @@
       var t = String(v || dflt).toUpperCase().replace(/[^A-Z0-9_-]/g, '-').slice(0, 40);
       return t || dflt;
     }
-    var parts = {};
-    if (Array.isArray(o.parts)) o.parts.forEach(function (pt) {
+    var KINDS = ['rect','circle','ellipse','line','polygon','body','cup','pipe','valve','equip','base','label','round','part'];
+    var SHAPES = ['rect','circle','ellipse','line','polygon','text'];
+    var parts = {}, partList = [];
+    if (Array.isArray(o.parts)) o.parts.slice(0, 200).forEach(function (pt) {
       if (!pt || typeof pt !== 'object') return;
       ['points','coordinates','x','y','cx','cy','r'].forEach(function(k){
         if (k in pt) throw new Error('AI 規格不得含座標/幾何欄位：parts.' + k); });
       var kind = String(pt.kind || '').toLowerCase();
-      if (['rect','circle','ellipse','line','polygon','body','pipe','round','part'].indexOf(kind) >= 0)
-        parts[kind] = layer(pt.layer, 'BLOCK-PART');
+      if (KINDS.indexOf(kind) < 0) return;
+      var entry = { kind: kind, layer: layer(pt.layer, 'BLOCK-PART'),
+        shape: SHAPES.indexOf(String(pt.shape || '').toLowerCase()) >= 0
+          ? String(pt.shape).toLowerCase() : null,
+        label: String(pt.label || '').replace(/[\r\n]/g, ' ').slice(0, 40),
+        spokes: clamp(Math.round(+pt.spokes || 0), 0, 12), box: null };
+      if (Array.isArray(pt.box) && pt.box.length === 4 &&
+          pt.box.every(function (v) { return isFinite(+v); })) {
+        var bx = pt.box.map(function (v) { return clamp(+v, 0, 1000); });
+        if (bx[2] - bx[0] >= 2 && bx[3] - bx[1] >= 2) entry.box = bx;
+      }
+      partList.push(entry);
+      if (!entry.box) parts[kind] = entry.layer; // 舊式 kind→圖層對照
     });
-    return { detail: clamp(Math.round(+o.detail || 65), 0, 100),
+    return { detail: clamp(Math.round(+o.detail || 95), 0, 100),
+      noSimplify: o.noSimplify === true,
       outlineLayer: layer(o.outlineLayer, 'BLOCK-OUTLINE'),
       detailLayer: layer(o.detailLayer, 'BLOCK-DETAIL'), parts: parts,
+      partList: partList,
       keepText: !!o.keepText, labelText: String(o.labelText || '').slice(0, 40),
       note: String(o.note || '').slice(0, 120) };
   }
-
 
   /* ---------- 基本形狀擬合（預設）：部件分解 → 乾淨基本形狀 ----------
      wang 2026-12-27 指定樣式（AutoCAD script 對照圖）：不是把色塊併成
@@ -269,6 +300,7 @@
     return 'color';
   }
   function basicShapeEntities(data, w, h, mask, fg, detail, toMmPt, scale, aiSpec) {
+    var full = detail >= 85 || !!(aiSpec && aiSpec.noSimplify); // 不要簡化：全部部件保留
     // 前景邊界（相對位置判斷：上部杯身 / 下部底座）
     var fx0 = w, fy0 = h, fx1 = -1, fy1 = -1;
     for (var yy = 0; yy < h; yy++) for (var xx = 0; xx < w; xx++)
@@ -281,7 +313,8 @@
       cls[i] = data[o + 3] < 128 ? null : materialClass(data[o], data[o + 1], data[o + 2]);
     }
     var seen = new Uint8Array(w * h), comps = [];
-    var minArea = Math.max(45, fg * (0.0075 - detail * 0.000055));
+    var minArea = full ? Math.max(40, fg * 0.002)
+      : Math.max(45, fg * (0.0075 - detail * 0.000055));
     for (var s0 = 0; s0 < w * h; s0++) {
       if (!cls[s0] || seen[s0]) continue;
       var stack = [s0]; seen[s0] = 1;
@@ -313,7 +346,16 @@
       var wb = b.area * ((b.cls === 'red' || b.cls === 'blue') ? 6 : 1);
       return wb - wa;
     });
-    comps = comps.slice(0, Math.round(20 + detail * 0.38));
+    comps = comps.slice(0, full ? 120 : Math.round(20 + detail * 0.38));
+    // 本地 AI 已逐部件列出的範圍：程式量測只補漏（範圍外部件＋範圍內小配件），不重描也不簡化
+    var aiBoxes = ((aiSpec && aiSpec.partList) || []).filter(function (pt) { return pt.box; })
+      .map(function (pt) { return [pt.box[0] / 1000 * w, pt.box[1] / 1000 * h,
+        pt.box[2] / 1000 * w, pt.box[3] / 1000 * h]; });
+    if (aiBoxes.length >= 3) comps = comps.filter(function (c) {
+      var inside = aiBoxes.some(function (b) {
+        return c.cx >= b[0] && c.cx <= b[2] && c.cy >= b[1] && c.cy <= b[3]; });
+      return !inside || c.area < fg * 0.004 || c.cls === 'red' || c.cls === 'blue';
+    });
     if (!comps.length) throw new Error('量不到可擬合的部件，請換一張對比清楚的圖片');
 
     var shapes = { rect: 0, circle: 0, ellipse: 0, line: 0, polygon: 0, text: 0 };
@@ -376,7 +418,8 @@
       });
       done = done.concat(open);
       done.forEach(function (r) { r.area = (r.x1 - r.x0 + 1) * (r.y1 - r.y0 + 1); });
-      return done.filter(function (r) { return r.area >= Math.max(180, c.area * 0.07); })
+      return done.filter(function (r) { return r.area >= (full ? Math.max(140, c.area * 0.05)
+        : Math.max(180, c.area * 0.07)); })
         .sort(function (a, b) { return b.area - a.area; }).slice(0, maxRects);
     }
     function wheel(cx, cy, rPx, layer, spokes) {
@@ -389,7 +432,44 @@
           [+(ctr[0] + r * Math.cos(a)).toFixed(3), +(ctr[1] + r * Math.sin(a)).toFixed(3)]] }, 'line', layer);
       }
     }
-    var labelRect = null, capCandidates = [];
+    var labelRect = null, capCandidates = [], aiPartCount = 0;
+    // 本地 AI 逐部件規格 → 基本形狀（程式驗證換算，AI 不直接畫 CAD 座標）
+    var KIND_LAYER = { body: 'BLOCK-BODY', cup: 'BLOCK-CUP', pipe: 'BLOCK-PIPE',
+      valve: 'BLOCK-VALVE', round: 'BLOCK-VALVE', equip: 'BLOCK-EQUIP',
+      base: 'BLOCK-BASE', label: 'BLOCK-LABEL', part: 'BLOCK-PART' };
+    ((aiSpec && aiSpec.partList) || []).forEach(function (pt) {
+      if (!pt.box) return;
+      var x0 = pt.box[0] / 1000 * w, y0 = pt.box[1] / 1000 * h;
+      var x1 = pt.box[2] / 1000 * w, y1 = pt.box[3] / 1000 * h;
+      var bw2 = x1 - x0, bh2 = y1 - y0;
+      var layer2 = pt.layer && pt.layer !== 'BLOCK-PART' ? pt.layer
+        : (KIND_LAYER[pt.kind] || 'BLOCK-PART');
+      var shape2 = pt.shape || (pt.kind === 'valve' || pt.kind === 'round' ? 'circle'
+        : pt.kind === 'label' ? 'text' : 'rect');
+      aiPartCount++;
+      if (shape2 === 'circle') {
+        wheel((x0 + x1) / 2, (y0 + y1) / 2, Math.min(bw2, bh2) / 2, layer2,
+          pt.spokes || (pt.kind === 'valve' ? 6 : 0));
+      } else if (shape2 === 'ellipse') {
+        var ec = toMmPt([(x0 + x1) / 2, (y0 + y1) / 2]);
+        add({ type: 'ellipse', cx: ec[0], cy: ec[1],
+          rx: +(bw2 / 2 * scale).toFixed(3), ry: +(bh2 / 2 * scale).toFixed(3) }, 'ellipse', layer2);
+      } else if (shape2 === 'line') {
+        add({ type: 'line', points: bw2 >= bh2
+          ? [toMmPt([x0, (y0 + y1) / 2]), toMmPt([x1, (y0 + y1) / 2])]
+          : [toMmPt([(x0 + x1) / 2, y0]), toMmPt([(x0 + x1) / 2, y1])] }, 'line', layer2);
+      } else {
+        add(rectEnt(x0, y0, x1, y1), 'rect', layer2);
+        if (layer2 === 'BLOCK-LABEL' && !labelRect)
+          labelRect = { x0: x0, y0: y0, x1: x1, y1: y1 };
+        if (pt.label && (shape2 === 'text' || layer2 === 'BLOCK-LABEL')) {
+          var tp = toMmPt([x0 + 2, y1 - 2]);
+          add({ type: 'text', x: tp[0], y: tp[1],
+            height: +(Math.max(4, bh2 * 0.5) * scale).toFixed(3),
+            text: pt.label.slice(0, 40) }, 'text', layer2);
+        }
+      }
+    });
     comps.forEach(function (c) {
       var bw = c.x1 - c.x0 + 1, bh = c.y1 - c.y0 + 1;
       var fill = c.area / (bw * bh), layer = layerFor(c, bw, bh);
@@ -405,7 +485,7 @@
       }
       if (layer !== 'BLOCK-LABEL' && (c.cls === 'red' || c.cls === 'blue' || (c.cls === 'dark' && bw < fw * 0.24)) && roundish) {
         // 閥門手輪/泵浦：真圓＋內圈＋輻條（小閥門十字）
-        if (Math.min(bw, bh) >= 30) wheel(c.cx, c.cy, Math.min(bw, bh) / 2, layer, 6);
+        if (Math.min(bw, bh) >= 30) wheel(c.cx, c.cy, Math.min(bw, bh) / 2, layer, full ? 8 : 6);
         else {
           var ctr2 = toMmPt([c.cx, c.cy]), r2 = +(Math.min(bw, bh) / 2 * scale).toFixed(3);
           add({ type: 'circle', cx: ctr2[0], cy: ctr2[1], r: r2 }, 'circle', layer);
@@ -424,9 +504,10 @@
         return;
       }
       // 其餘部件：矩形分解（長管/筒身/杯身/底座/設備都成乾淨矩形）
-      var rects = (layer === 'BLOCK-LABEL' || c.cls === 'blue' || c.cls === 'red' || fill >= 0.55)
+      var rects = (!full && (layer === 'BLOCK-LABEL' || c.cls === 'blue' || c.cls === 'red' || fill >= 0.55)) ||
+          layer === 'BLOCK-LABEL' || fill >= 0.95
         ? [{ x0: c.x0, y0: c.y0, x1: c.x1, y1: c.y1, area: c.area }]
-        : decompose(c, layer === 'BLOCK-PIPE' ? 3 : 4);
+        : decompose(c, full ? 6 : (layer === 'BLOCK-PIPE' ? 3 : 4));
       if (!rects.length) rects = [{ x0: c.x0, y0: c.y0, x1: c.x1, y1: c.y1, area: c.area }];
       rects.forEach(function (r) {
         var rw = r.x1 - r.x0 + 1, rh = r.y1 - r.y0 + 1;
@@ -457,7 +538,7 @@
       var xs = e.points.map(function (p) { return p[0]; }), ys = e.points.map(function (p) { return p[1]; });
       return [Math.min.apply(null, xs), Math.min.apply(null, ys), Math.max.apply(null, xs), Math.max.apply(null, ys)];
     }
-    ['BLOCK-BODY', 'BLOCK-CUP', 'BLOCK-BASE'].forEach(function (L) {
+    (full ? [] : ['BLOCK-BODY', 'BLOCK-CUP', 'BLOCK-BASE']).forEach(function (L) { // 不簡化：不併主體
       var rects = entities.filter(function (e) {
         if (e.layer !== L || e.type !== 'polyline' || !e.points || e.points.length !== 4) return false;
         if (L === 'BLOCK-BASE') return true;
@@ -500,9 +581,9 @@
     });
     // 筒身/收集杯橢圓蓋：最大的 BODY 與 CUP 矩形上緣加橢圓（杯身下緣也加）
     ['BLOCK-BODY', 'BLOCK-CUP'].forEach(function (L) {
-      var cand = capCandidates.filter(function (c) { return c.layer === L; })
-        .sort(function (a, b) { return b.area - a.area; })[0];
-      if (!cand) return;
+      var cands = capCandidates.filter(function (c) { return c.layer === L; })
+        .sort(function (a, b) { return b.area - a.area; }).slice(0, full ? 6 : 1);
+      cands.forEach(function (cand) {
       var r = cand.r, rw = r.x1 - r.x0 + 1;
       var top = toMmPt([(r.x0 + r.x1) / 2, r.y0]);
       add({ type: 'ellipse', cx: top[0], cy: top[1],
@@ -512,10 +593,12 @@
         add({ type: 'ellipse', cx: bot[0], cy: bot[1],
           rx: +(rw / 2 * scale).toFixed(3), ry: +(rw * 0.06 * scale).toFixed(3) }, 'ellipse', L);
       }
+      });
     });
 
     // 底座合成：底部輪廓寬台座 → 一個梯形＋台面線（分解碎矩形拿掉）
     (function () {
+      if (full) return; // 不簡化：底座碎矩形全保留，不合成單一梯形
       var rowW = [], y, x;
       for (y = fy0; y <= fy1; y++) {
         var mn = w, mx = -1;
@@ -543,7 +626,7 @@
       var xs = e.points.map(function (p) { return p[0]; }), ys = e.points.map(function (p) { return p[1]; });
       var ew = Math.max.apply(null, xs) - Math.min.apply(null, xs);
       var eh = Math.max.apply(null, ys) - Math.min.apply(null, ys);
-      if (e.layer === 'BLOCK-EQUIP' && ew < fw * scale * 0.045 && eh < fh * scale * 0.03) return false;
+      if (!full && e.layer === 'BLOCK-EQUIP' && ew < fw * scale * 0.045 && eh < fh * scale * 0.03) return false;
       return true;
     });
     // 標籤文字（本地 AI 規格給文字、程式量測位置；沒給就不假造）
@@ -566,12 +649,12 @@
         var bigger = (ob[2] - ob[0]) * (ob[3] - ob[1]) > (box[2] - box[0]) * (box[3] - box[1]) * 1.02;
         var same = Math.abs(ob[0] - box[0]) < 0.01 && Math.abs(ob[1] - box[1]) < 0.01 &&
           Math.abs(ob[2] - box[2]) < 0.01 && Math.abs(ob[3] - box[3]) < 0.01;
-        return contains && (bigger || (same && j < i));
+        return full ? (same && j < i) : contains && (bigger || (same && j < i)); // 不簡化：只去完全重複
       });
     });
     shapes = { rect: 0, circle: 0, ellipse: 0, line: 0, polygon: 0, text: 0 };
     entities.forEach(function (e) { shapes[e.kind] = (shapes[e.kind] || 0) + 1; });
-    return { entities: entities, shapes: shapes };
+    return { entities: entities, shapes: shapes, aiParts: aiPartCount, noSimplify: full };
   }
 
   /* ---------- 主入口 ---------- */
@@ -591,7 +674,7 @@
     }
     if (!w || !h || !data || data.length < w * h * 4) throw new Error('圖片資料不完整');
     var aiSpec = opts.aiSpec ? parseAiAssistSpec(opts.aiSpec) : null;
-    var detail = clamp(opts.detail == null ? (aiSpec ? aiSpec.detail : 65) : opts.detail, 0, 100);
+    var detail = clamp(opts.detail == null ? (aiSpec ? aiSpec.detail : 95) : opts.detail, 0, 100); // 預設不簡化
     var outlineLayer = aiSpec ? aiSpec.outlineLayer : 'BLOCK-OUTLINE';
     var detailLayer = aiSpec ? aiSpec.detailLayer : 'BLOCK-DETAIL';
     var targetW = opts.targetWidthMm > 0 ? opts.targetWidthMm : 100;
@@ -659,14 +742,15 @@
       var basic = basicShapeEntities(data, w, h, mask, fg, detail, toMmPt, scale, aiSpec);
       return { block: { name: name, entities: basic.entities },
         insert: { type: 'insert', layer: '0', color: [0,0,0], block: name, x: 0, y: 0, scale: 1, rotation: 0 },
-        stats: { mode: 'basic', shapes: basic.shapes, outline: 1,
+        stats: { mode: 'basic', shapes: basic.shapes, aiParts: basic.aiParts,
+          noSimplify: basic.noSimplify, outline: 1,
           detail: basic.entities.length - 1, entities: basic.entities.length,
           points: basic.entities.reduce(function (n, e) { return n + (e.points ? e.points.length : 1); }, 0),
           lines: basic.shapes.line, arcs: basic.shapes.circle + basic.shapes.ellipse,
           aiAssist: !!aiSpec, widthMm: +(bw * scale).toFixed(2),
           heightMm: +(bh * scale).toFixed(2), sourceWidth: w, sourceHeight: h } };
     }
-    var eps = 9 - detail * 0.08; // 細節越高，簡化越少（低細節強力簡化鋸齒）
+    var eps = detail >= 85 ? 0.6 : 9 - detail * 0.08; // 不簡化：描線也保留全部細節
     function toMm(pts) {
       return pts.map(function (p) {
         // marching squares 輪廓在像素邊界上，+0.5 對齊前景邊界
@@ -678,7 +762,7 @@
     // 外形＋孔洞輪廓：最大面積為外形，其餘（孔洞/獨立部件）為細節
     var sil = traceContours(mask, w, h)
       .map(function (pts) { return { pts: pts, area: contourArea(pts), len: contourLength(pts) }; })
-      .filter(function (c) { return c.len >= 14 && c.area >= 24; })
+      .filter(function (c) { return detail >= 85 ? (c.len >= 8 && c.area >= 10) : (c.len >= 14 && c.area >= 24); })
       .sort(function (a, b2) { return b2.area - a.area; });
     if (!sil.length) throw new Error('描不出輪廓，請換一張對比清楚的圖片');
 
@@ -718,10 +802,10 @@
                + grayClean[idx + w - 1] + 2 * grayClean[idx + w] + grayClean[idx + w + 1];
       if (Math.hypot(gx, gy) > edgeThresh) edge[idx] = 1;
     }
-    var maxDetail = Math.round(24 + detail * 1.4);
+    var maxDetail = detail >= 85 ? 300 : Math.round(24 + detail * 1.4);
     var detailContours = traceContours(edge, w, h)
       .map(function (pts) { return { pts: pts, len: contourLength(pts) }; })
-      .filter(function (c) { return c.len >= 26; })
+      .filter(function (c) { return c.len >= (detail >= 85 ? 12 : 26); })
       .sort(function (a, b3) { return b3.len - a.len; })
       .slice(0, maxDetail);
     detailContours.forEach(function (c) { addContour(c.pts, detailLayer, [90, 90, 90]); });
