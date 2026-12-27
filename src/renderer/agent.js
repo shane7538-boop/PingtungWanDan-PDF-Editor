@@ -1029,20 +1029,46 @@ async function runTranslateReplace() {
       } catch (e) { bgByPage[pi] = null; }
     }
     const sampleBg = (p) => {
+      const pg0 = B.pages[p.page] || {};
       const canvas = bgByPage[p.page];
       if (!canvas) return '#ffffff'; // 取不到底色也要遮原文，不可透明放任重疊
       const ctx = canvas.getContext('2d');
       const H = canvas.height;
       const counts = new Map();
       const orc = p.origRect || p;
-      const x0 = Math.max(0, Math.floor(orc.x)), x1 = Math.min(canvas.width - 1, Math.ceil(orc.x + orc.w));
-      const y0 = Math.max(0, Math.floor(H - (orc.y + orc.h))), y1 = Math.min(H - 1, Math.ceil(H - orc.y));
+      /* CropBox 原點：renderPageToCanvas 是裁切後畫布，取樣座標先扣原點 */
+      const dimsBg = (B.sources[pg0.src] && B.sources[pg0.src].dims &&
+        B.sources[pg0.src].dims[pg0.srcIndex]) || {};
+      const oxBg = dimsBg.ox || 0, oyBg = dimsBg.oy || 0;
+      /* 斜向標籤：只取 quad 多邊形內的像素當底色。舊版取軸對齊 bbox，
+         斜缸標籤 bbox 多半是白底格線，遮蓋變白條壓在青色缸上。 */
+      const polys = (p.coverPolys && p.coverPolys.length &&
+        Math.abs(p.angle || 0) > 3) ? p.coverPolys : null;
+      let bx0 = orc.x, bx1 = orc.x + orc.w, by0 = orc.y, by1 = orc.y + orc.h;
+      if (polys) {
+        const qx = polys.flatMap(q => q.map(pt => pt[0]));
+        const qy = polys.flatMap(q => q.map(pt => pt[1]));
+        bx0 = Math.min(...qx); bx1 = Math.max(...qx);
+        by0 = Math.min(...qy); by1 = Math.max(...qy);
+      }
+      const inPolys = (px, py) => !polys || polys.some(poly => {
+        let inside = false;
+        for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+          const xi = poly[i][0], yi = poly[i][1], xj = poly[j][0], yj = poly[j][1];
+          if ((yi > py) !== (yj > py) &&
+              px < (xj - xi) * (py - yi) / (yj - yi) + xi) inside = !inside;
+        }
+        return inside;
+      });
+      const x0 = Math.max(0, Math.floor(bx0 - oxBg)), x1 = Math.min(canvas.width - 1, Math.ceil(bx1 - oxBg));
+      const y0 = Math.max(0, Math.floor(H - (by1 - oyBg))), y1 = Math.min(H - 1, Math.ceil(H - (by0 - oyBg)));
       if (x1 <= x0 || y1 <= y0) return '#ffffff';
       let data;
       try { data = ctx.getImageData(x0, y0, x1 - x0 + 1, y1 - y0 + 1).data; }
       catch (e) { return '#ffffff'; }
       const W = x1 - x0 + 1;
       for (let yy = 0; yy <= y1 - y0; yy += 2) for (let xx = 0; xx < W; xx += 2) {
+        if (!inPolys(x0 + xx + oxBg, oyBg + (H - (y0 + yy)))) continue;
         const i = (yy * W + xx) * 4;
         const r = data[i], g = data[i + 1], b = data[i + 2];
         if (r < 40 && g < 40 && b < 40) continue; // 文字筆畫不算底色
