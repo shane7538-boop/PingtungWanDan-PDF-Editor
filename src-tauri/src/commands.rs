@@ -797,6 +797,17 @@ pub fn model_delete(app: tauri::AppHandle, opts: Value) -> Result<Value, String>
     let deleted = models::delete_model_files(&dir, &PathBuf::from(path), aux_only)?;
     Ok(json!({ "deleted": deleted }))
 }
+/// 軟體一開就背景偵測 AI 系統環境（顯卡/CPU/記憶體/llama 引擎），
+/// 不擋啟動與開檔；結果快取供模型管理直接用。
+pub fn start_startup_detection(app: &tauri::AppHandle) {
+    let dir = model_dir_of(app, &json!({}))
+        .map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+    models::start_ai_environment_detection(json!({
+        "dir": dir,
+        "bundledDir": bundled_llama_dir(app),
+    }));
+}
+
 #[tauri::command]
 pub async fn model_status(app: tauri::AppHandle, mut opts: Value) -> Result<Value, String> {
     let dir = model_dir_of(&app, &opts)?;

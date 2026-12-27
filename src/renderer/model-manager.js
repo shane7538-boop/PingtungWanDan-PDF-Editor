@@ -915,9 +915,10 @@ function specsSummary(system, gpus) {
   const sys = system || {};
   const gpu = (gpus || [])[0];
   const parts = [];
+  if (!gpusDetected && !gpu) parts.push('顯示卡偵測中…');
   if (sys.ramTotalBytes) parts.push('記憶體 ' + fmtBytes(sys.ramTotalBytes) +
     (sys.ramFreeBytes ? '（可用 ' + fmtBytes(sys.ramFreeBytes) + '）' : ''));
-  parts.push(gpu ? '顯示卡 ' + gpu.name + (gpu.vramBytes ? '（顯存約 ' + fmtBytes(gpu.vramBytes) + '）' : '（顯存未知）')
+  if (gpu || gpusDetected) parts.push(gpu ? '顯示卡 ' + gpu.name + (gpu.vramBytes ? '（顯存約 ' + fmtBytes(gpu.vramBytes) + '）' : '（顯存未知）')
     : '未偵測到顯示卡（CPU 執行）');
   if (sys.cpuCores) parts.push('CPU ' + (sys.cpuModel ? sys.cpuModel + '，' : '') + sys.cpuCores + ' 執行緒');
   if (sys.diskFreeBytes != null) parts.push('模型磁碟剩 ' + fmtBytes(sys.diskFreeBytes));
@@ -1862,6 +1863,40 @@ window.addEventListener('model-inference-changed', (e) => {
   lastInferenceSig = sig;
   if (panel && !panel.hidden) refreshStatus();
 });
-window.ModelManagerUI = { openPanel, refreshAll,
-  _test: { isVisionModel, pairedMmproj, pairedDflash, pairedMtp, pairedLora, hasBuiltinMtp, mmprojState, classifyModelFile, isAuxModelFile, quantInfo, modelFileNote, pickAuxPair, recommendedAux, recommendedAccel, auxPriorityNote, auxRecommendReason, isTinyAux, auxSelectHtml, auxDownloadHtml, errText, needsVcHelp, modelVerdict, specsSummary,
+/* 軟體一開就背景取得 AI 系統環境（後端啟動時已偵測並快取）：
+   不等打開模型管理才偵測；完成後廣播，AI 面板/模型管理直接用
+   同一份結果，裝置選擇還原記住的顯卡、不用重選。失敗不擋操作，
+   開面板時 refreshStatus 會再查。 */
+let aiEnvStartupStarted = false;
+async function detectAiEnvironmentAtStartup() {
+  if (aiEnvStartupStarted || !apiReady() || !window.api.modelStatus) return null;
+  aiEnvStartupStarted = true;
+  try {
+    const s = await window.api.modelStatus({
+      serverPath: prefs().llamaServerPath || '',
+      ollamaUrl: prefs().llmOllamaUrl || 'http://localhost:11434',
+      dir: prefs().modelDir || ''
+    });
+    lastStatus = s;
+    effectiveDir = s.dir || effectiveDir;
+    renderGpus(s);
+    if (panel && !panel.hidden) {
+      if (recommended.length) renderRecommended();
+      renderStatusCard(s);
+    }
+    window.dispatchEvent(new CustomEvent('ai-environment-detected', {
+      detail: s.aiEnvironment || { gpus: s.gpus || [], system: s.system || {} }
+    }));
+    return s;
+  } catch (e) {
+    aiEnvStartupStarted = false;
+    return null;
+  }
+}
+if (typeof requestIdleCallback === 'function')
+  requestIdleCallback(() => detectAiEnvironmentAtStartup(), { timeout: 3000 });
+else setTimeout(() => detectAiEnvironmentAtStartup(), 800);
+
+window.ModelManagerUI = { openPanel, refreshAll, detectAiEnvironmentAtStartup,
+  _test: { isVisionModel, pairedMmproj, pairedDflash, pairedMtp, pairedLora, hasBuiltinMtp, mmprojState, classifyModelFile, isAuxModelFile, quantInfo, modelFileNote, pickAuxPair, recommendedAux, recommendedAccel, auxPriorityNote, auxRecommendReason, isTinyAux, auxSelectHtml, auxDownloadHtml, errText, needsVcHelp, modelVerdict, specsSummary, deviceLabel,
     VC_REDIST_URL, showVcHelp, showErrorDetail } };

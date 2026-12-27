@@ -43,7 +43,16 @@ if (cliArgs.some(a => cliCommands.includes(a))) {
   if (target && fs.existsSync(target)) {
     pendingOpen = { path: target, page: pageIdx >= 0 ? parseInt(cliArgs[pageIdx + 1], 10) || 1 : 1 };
   }
-  app.whenReady().then(createWindow);
+  app.whenReady().then(() => {
+    createWindow();
+    /* 軟體一開就背景偵測 AI 系統環境（顯卡/CPU/記憶體/llama 引擎），
+       不擋開檔、不彈命令視窗；結果快取供 AI 設定/模型管理直接用。 */
+    try {
+      require('./model-manager.js').startAiEnvironmentDetection({
+        dir: modelDirOf({}), bundledDir: bundledLlamaDir()
+      });
+    } catch (e) { /* 偵測失敗不擋啟動，面板開啟時再查 */ }
+  });
 }
 app.on('window-all-closed', () => {
   /* v11：關閉程式時一併停止本機推論（llama-server 子程序/Ollama 卸載） */
