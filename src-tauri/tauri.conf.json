@@ -11,7 +11,8 @@
         "minHeight": 640,
         "minWidth": 900,
         "title": "PWD-Editor v12.10.29",
-        "width": 1280
+        "width": 1280,
+        "skipTaskbar": false
       }
     ],
     "withGlobalTauri": true
