@@ -6055,6 +6055,7 @@ async function renderDxfToPdf(dxfText) {
     } else if (e.type === 'ellipse') {
       page.drawEllipse({ x: X(e.cx), y: Y(e.cy),
         xScale: Math.max(0.5, S(e.rx)), yScale: Math.max(0.5, S(e.ry)),
+        rotate: e.angle ? PDFLib.degrees(e.angle * 180 / Math.PI) : undefined,
         borderWidth: 0.7, borderColor: black });
     } else if (e.type === 'text' && e.text) {
       try {
