@@ -7938,24 +7938,53 @@ function bindUI() {
     }
   });
 
-  document.addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('dragover'); });
-  document.addEventListener('dragleave', () => document.body.classList.remove('dragover'));
-  document.addEventListener('drop', async e => {
-    e.preventDefault();
-    document.body.classList.remove('dragover');
-    const files = Array.from(e.dataTransfer.files);
+  /* 拖曳檔案到視窗開啟：Electron 走 HTML5 drop；Tauri（Windows 版）
+     原生拖放會攔截、HTML5 收不到檔案，改聽 Tauri drag-drop 事件拿
+     路徑再讀檔（保留原路徑，存檔/最近檔案正確）。 */
+  async function openDroppedFiles(files) {
     const pdfs = files.filter(f => /\.pdf$/i.test(f.name));
     const imgs = files.filter(f => /\.(png|jpe?g)$/i.test(f.name));
     if (pdfs.length) {
-      for (const f of pdfs) {
-        await openDocument(f.name, new Uint8Array(await f.arrayBuffer()), null, docs.length > 0);
-      }
+      for (const f of pdfs) await openDocument(f.name, f.bytes, f.path || null, docs.length > 0);
     } else if (imgs.length) {
-      const loaded = [];
-      for (const f of imgs) loaded.push({ name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) });
-      await createFromImagesFrom(loaded);
+      await createFromImagesFrom(imgs.map(f => ({ name: f.name, bytes: f.bytes })));
+    } else if (files.length) {
+      status('拖放開啟只支援 PDF 與 PNG/JPG 圖片');
+    }
+  }
+  document.addEventListener('dragover', e => {
+    if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) {
+      e.preventDefault(); document.body.classList.add('dragover');
     }
   });
+  document.addEventListener('dragleave', e => {
+    if (!e.relatedTarget) document.body.classList.remove('dragover');
+  });
+  document.addEventListener('drop', async e => {
+    e.preventDefault();
+    document.body.classList.remove('dragover');
+    const files = [];
+    for (const f of Array.from(e.dataTransfer.files || [])) {
+      files.push({ name: f.name, bytes: new Uint8Array(await f.arrayBuffer()), path: f.path || null });
+    }
+    await openDroppedFiles(files);
+  });
+  if (window.__TAURI__ && window.__TAURI__.event && window.__TAURI__.event.listen) {
+    const listen = window.__TAURI__.event.listen;
+    listen('tauri://drag-enter', () => document.body.classList.add('dragover'));
+    listen('tauri://drag-over', () => document.body.classList.add('dragover'));
+    listen('tauri://drag-leave', () => document.body.classList.remove('dragover'));
+    listen('tauri://drag-drop', async ev => {
+      document.body.classList.remove('dragover');
+      const paths = (ev && ev.payload && ev.payload.paths) || [];
+      const files = [];
+      for (const p of paths) {
+        try { const f = await window.api.readFilePath(p); if (f) files.push(f); }
+        catch (err) { status('拖放開啟失敗：' + p); }
+      }
+      await openDroppedFiles(files);
+    });
+  }
   // 連結點擊（選取工具點連結框開啟）
   $('#overlay').addEventListener('click', e => {
     if ((tool !== 'select' && tool !== 'editannot') || !pages.length) return;
