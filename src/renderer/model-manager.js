@@ -341,6 +341,8 @@ function renderGpus(status) {
   if (vb) vb.textContent = hasGpuRuntime
     ? '內建引擎：CPU＋GPU 已就緒'
     : '內建引擎：GPU 後端缺失（見詳細資訊）';
+  window.dispatchEvent(new CustomEvent('ai-device-changed',
+    { detail: { source: 'model-manager', gpus: detectedGpus } }));
 }
 
 function injectPaneStatus() {
@@ -575,6 +577,9 @@ function buildPanel() {
     await saveDevicePrefs();
     deviceMsgShown = true;
     syncDeviceUi();
+    /* 與 AI 面板模型狀態同步同一份 GPU/CPU 選擇 */
+    window.dispatchEvent(new CustomEvent('ai-device-changed',
+      { detail: { source: 'model-manager', gpus: detectedGpus } }));
     msg('執行裝置已設定（隨選即時儲存，下次啟動模型生效）：' + deviceLabel());
   };
   ['#mm-device-mode', '#mm-gpu-select', '#mm-gpu-layers'].forEach(sel =>
@@ -1861,6 +1866,16 @@ window.addEventListener('model-inference-changed', (e) => {
   if (sig === lastInferenceSig) return;
   lastInferenceSig = sig;
   if (panel && !panel.hidden) refreshStatus();
+});
+/* AI 面板改了 GPU/CPU，模型管理這邊即時同步（面板未建時開面板會還原） */
+window.addEventListener('ai-device-changed', (e) => {
+  const d = e.detail || {};
+  if (d.source !== 'ai-panel' || !panel) return;
+  const sel = $('#mm-gpu-select', panel);
+  if (sel && gpusDetected && detectedGpus.length)
+    sel.value = String(Math.min(prefs().aiGpuIndex || 0,
+      detectedGpus.length - 1));
+  syncDeviceUi();
 });
 window.ModelManagerUI = { openPanel, refreshAll,
   _test: { isVisionModel, pairedMmproj, pairedDflash, pairedMtp, pairedLora, hasBuiltinMtp, mmprojState, classifyModelFile, isAuxModelFile, quantInfo, modelFileNote, pickAuxPair, recommendedAux, recommendedAccel, auxPriorityNote, auxRecommendReason, isTinyAux, auxSelectHtml, auxDownloadHtml, errText, needsVcHelp, modelVerdict, specsSummary,

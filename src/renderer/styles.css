@@ -1480,3 +1480,6 @@ body.ribbon-label-icon-only .zoom-fit{min-width:calc(var(--rb-icon-lg)*.9 + 14px
   .aux-dl-card{gap:10px;padding:11px 12px}
   .aux-dl-side{display:none}
 }
+
+/* AI 面板模型狀態 GPU/CPU 三段選擇：窄面板內字級縮小不擠出 */
+#ai-device-seg button{font-size:12px;min-height:40px;padding:4px 2px;min-width:0;white-space:normal;line-height:1.25;overflow:hidden}
