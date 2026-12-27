@@ -260,6 +260,34 @@ let lastDownload = null;  /* 最近一次下載進度欄位（狀態卡/進度�
 let detectedGpus = [];
 let gpusDetected = false; /* 偵測完成前不可誤報「未偵測到 GPU」（#46 截圖矛盾） */
 let deviceMsgShown = false;
+/* wang 2026-12-27：模型載入完成半透明提示，3 秒自動消失、不擋操作。 */
+let modelLoadedToastTimer = null;
+let modelLoadedToastKey = '';
+let modelLoadedToastAt = 0;
+function showModelLoadedToast(modelName) {
+  const name = String(modelName || '').trim();
+  const now = Date.now();
+  if (name && name === modelLoadedToastKey && now - modelLoadedToastAt < 3000) return;
+  modelLoadedToastKey = name; modelLoadedToastAt = now;
+  let el = document.getElementById('model-loaded-toast');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'model-loaded-toast';
+    el.setAttribute('role', 'status');
+    el.setAttribute('aria-live', 'polite');
+    document.body.appendChild(el);
+  }
+  el.textContent = '模型載入完成' + (name ? '：' + name : '');
+  el.classList.remove('model-loaded-toast-hide');
+  el.classList.add('model-loaded-toast-show');
+  if (modelLoadedToastTimer) clearTimeout(modelLoadedToastTimer);
+  modelLoadedToastTimer = setTimeout(() => {
+    el.classList.remove('model-loaded-toast-show');
+    el.classList.add('model-loaded-toast-hide');
+    modelLoadedToastTimer = setTimeout(() => { el.remove(); }, 350);
+  }, 3000);
+}
+window.showModelLoadedToast = showModelLoadedToast;
 function deviceLabel() {
   const mode = prefs().aiDeviceMode || 'auto';
   if (mode === 'cpu') return 'CPU';
@@ -1792,6 +1820,7 @@ async function startLlama(model) {
     });
     showVcHelp(false);
     hideErrorDetail();
+    showModelLoadedToast(model.name);
     await applyLlmPrefs(r, 'llama-server 已啟動（' + model.name + '，' +
       (r.deviceNote || (r.device === 'gpu' ? 'GPU 執行' : 'CPU 執行')) +
       '，http://localhost:' + (r.port || prefs().llamaPort || 8080) + '/v1）');
@@ -1825,6 +1854,7 @@ async function startOllama() {
       kind: 'ollama', ollamaModel: model, id: activeId,
       ollamaUrl: prefs().llmOllamaUrl || 'http://localhost:11434'
     });
+    showModelLoadedToast(model);
     await applyLlmPrefs(r, 'Ollama 模型已啟動（' + model + '）');
   } catch (e) {
     if (!/取消/.test(errText(e)))
@@ -1864,4 +1894,4 @@ window.addEventListener('model-inference-changed', (e) => {
 });
 window.ModelManagerUI = { openPanel, refreshAll,
   _test: { isVisionModel, pairedMmproj, pairedDflash, pairedMtp, pairedLora, hasBuiltinMtp, mmprojState, classifyModelFile, isAuxModelFile, quantInfo, modelFileNote, pickAuxPair, recommendedAux, recommendedAccel, auxPriorityNote, auxRecommendReason, isTinyAux, auxSelectHtml, auxDownloadHtml, errText, needsVcHelp, modelVerdict, specsSummary,
-    VC_REDIST_URL, showVcHelp, showErrorDetail } };
+    VC_REDIST_URL, showVcHelp, showErrorDetail, showModelLoadedToast } };

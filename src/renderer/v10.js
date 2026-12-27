@@ -408,6 +408,7 @@ $('#ai-llama-start').addEventListener('click', async () => {
     window.dispatchEvent(new CustomEvent('model-inference-changed',
       { detail: { running: true, kind: 'llama', model: m.name, port: r.port || 8080 } }));
     showAiVcHelp(false);
+    if (window.showModelLoadedToast) window.showModelLoadedToast(m.name);
     B.status('內建 llama.cpp 已就緒：' + m.name);
   } catch (e) {
     /* 啟動失敗也要廣播實際狀態（成功/停止都有廣播，舊版唯獨失敗
