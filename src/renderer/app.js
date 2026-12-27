@@ -1514,10 +1514,15 @@ function drawAnn(ctx, a) {
           borderColor: a.borderColor, borderWidth: a.lineWidth });
       break;
     case 'textblock': {
-      if (a.bg !== 'transparent' && (a.cover !== false || a.bg)) {
-        ctx.fillStyle = a.bg || '#ffffff';
+      if ((a.bg !== 'transparent' || a.translatedByAgent) && (a.cover !== false || a.bg)) {
+        ctx.fillStyle = (a.bg && a.bg !== 'transparent') ? a.bg : '#ffffff';
         if (a.preserveBackground && a.eraseRect) {
-          (a.coverRects && a.coverRects.length ? a.coverRects : [a.eraseRect])
+          if (a.coverPolys && a.coverPolys.length && Math.abs(a.origAngle || 0) > 3)
+            a.coverPolys.forEach(poly => { ctx.beginPath();
+              poly.forEach((q, qi) => { const [vx, vy] = pdfToView(q[0], q[1]);
+                qi ? ctx.lineTo(vx, vy) : ctx.moveTo(vx, vy); });
+              ctx.closePath(); ctx.fill(); });
+          else (a.coverRects && a.coverRects.length ? a.coverRects : [a.eraseRect])
             .forEach(r => { const [ex, ey] = pdfToView(r.x, r.y + r.h);
               ctx.fillRect(ex, ey, r.w * scale, r.h * scale); });
         } else {
