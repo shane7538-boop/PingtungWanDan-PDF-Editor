@@ -7,7 +7,10 @@
    只有 256 可以是 PNG。舊 ico 每個尺寸都是 PNG，Windows 載入
    視窗/工作列圖示時可能失敗，退回通用視窗圖示（wang 實機截圖）。
    因此本腳本以 .b64 為準：現有檔案與 .b64 不同就覆寫，
-   不能只看「檔案存在」就跳過，否則舊 ico 會一直被打包。 */
+   不能只看「檔案存在」就跳過，否則舊 ico 會一直被打包。
+   2026-12-27 wang 選定新圖示：原本台灣圖示、屏東萬丹鄉區域
+   上亮黃色（屏東市正南方內陸）。png/ico 的 .b64 已同步新圖，
+   png 也不再保留舊圖，否則換圖示只換一半。 */
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -49,11 +52,8 @@ for (const name of ['icon.png', 'icon.ico']) {
     console.log(name + ' 已是正確版本，跳過');
     continue;
   }
-  // icon.png 版控內是 1024 原圖、.b64 是 512 還原版：現有 png 合格就不降級覆寫
-  if (name === 'icon.png' && fs.existsSync(dest) && checkPng(fs.readFileSync(dest))) {
-    console.log(name + ' 已存在且合格，保留原圖');
-    continue;
-  }
+  // png 同樣以 .b64 為準（512 還原版）：舊圖合格也不保留，
+  // 否則 wang 換新圖示後視窗仍顯示舊圖（萬丹亮黃版起）。
   fs.mkdirSync(DIR, { recursive: true });
   fs.writeFileSync(dest, buf);
   console.log(name + ' 已由 .b64 還原（' + buf.length + ' bytes）');

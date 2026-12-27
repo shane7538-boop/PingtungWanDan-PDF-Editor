@@ -50,6 +50,17 @@ ok(pngB64[0] === 0x89 && pngB64.readUInt32BE(16) >= 256,
 const png = fs.readFileSync(path.join(ROOT, 'src-tauri/icons/icon.png'));
 ok(png[0] === 0x89 && png.readUInt32BE(16) >= 256, 'icon.png 存在且 >=256');
 
+// wang 2026-12-27 選定新圖示：台灣圖示上屏東萬丹鄉區域亮黃色。
+// 無影像函式庫，解 PNG IDAT 太重；改守 .b64 內容指紋與 materialize
+// 以 .b64 為準覆寫 png，確保舊圖不會被保留。指紋為新圖 512 版
+// 與 ico（含萬丹亮黃）之 sha256 前綴，換圖須同步更新此守門。
+const crypto = require('crypto');
+const sha = b => crypto.createHash('sha256').update(b).digest('hex');
+ok(sha(pngB64).startsWith('cad39bf762f74893'),
+  'icon.png.b64 是萬丹亮黃新圖（指紋相符）');
+ok(sha(ico).startsWith('a1b7b1a7524655b5'),
+  'icon.ico 是萬丹亮黃新圖（指紋相符）');
+
 // materialize 以 .b64 為準覆寫舊 ico，且驗證格式
 const mat = fs.readFileSync(path.join(ROOT, 'scripts/materialize-icons.js'), 'utf8');
 ok(/isDib/.test(mat) && /小尺寸必須 BMP\/DIB/.test(mat), 'materialize-icons 驗證 ico 小尺寸 BMP/DIB');
