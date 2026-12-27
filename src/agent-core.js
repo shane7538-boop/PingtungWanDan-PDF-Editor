@@ -135,7 +135,7 @@
       var m2 = s.match(/(?:搜尋|尋找|找)(.+?)(?:並|，|。|$)/);
       if (m2) kw = m2[1].trim().replace(/的地方$/, '');
     }
-    if (/螢光|高亮|標記/.test(s) && kw)
+    if (/螢光|高亮|標記|highlight|higlight/i.test(s) && kw)
       actions.push({ action: 'add_highlight', query: kw });
     else if (/搜尋|尋找|找/.test(s) && kw)
       actions.push({ action: 'search', query: kw });
@@ -175,6 +175,8 @@
       '- {"action":"add_bookmark","page":頁碼,"title":"書籤名稱","depth":0}',
       '書籤 depth 是階層：0=第 1 層（章）、1=第 2 層（節）、2=第 3 層；' +
         '子書籤緊接在父書籤後面，階層一次最多深一層，名稱用章節標題原文。',
+      '使用者沒有指定頁碼時，add_highlight 不要填 page（全文件標記），' +
+        '不要自己猜第 1 頁或目前頁；只有使用者明說某頁才填 page。' +
       '搜尋/螢光標記支援模糊關鍵字：使用者用詞不精準也沒關係，query 放使用者原詞，' +
         'keywords 放 2–6 個同義詞、近義詞、中英對照或文件裡可能出現的原文寫法；' +
         '執行時精確找不到會自動依序放寬（同義→部分→近似）並明說用了哪個詞。',
@@ -353,7 +355,7 @@
   function editDistance(a, b, cap) {
     var m = a.length, n = b.length;
     if (Math.abs(m - n) > cap) return cap + 1;
-    var prev = [], cur = [], i, j;
+    var prevPrev = [], prev = [], cur = [], i, j;
     for (j = 0; j <= n; j++) prev[j] = j;
     for (i = 1; i <= m; i++) {
       cur[0] = i;
@@ -361,10 +363,14 @@
       for (j = 1; j <= n; j++) {
         cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1,
           prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+        /* 相鄰字母換位算 1（Skdyio↔Skydio、OCR/打字常見），
+           舊版算 2 超過容錯上限，明明只差換位卻找不到 */
+        if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1])
+          cur[j] = Math.min(cur[j], prevPrev[j - 2] + 1);
         if (cur[j] < rowMin) rowMin = cur[j];
       }
       if (rowMin > cap) return cap + 1;
-      var tmp = prev; prev = cur; cur = tmp;
+      prevPrev = prev; prev = cur; cur = [];
     }
     return prev[n];
   }
@@ -471,6 +477,21 @@
       if (best.length) return done(best, 4, best[0].matched);
     }
     return empty;
+  }
+  /* 把帶座標的詞（文字層 items 或 OCR 詞）組成可搜尋文字＋索引：
+     OCR 詞沒有 start/end，舊版執行器只吃文字層，圖片/掃描頁
+     明明看得到字卻永遠找不到（wang Skydio 教學截圖）。 */
+  function buildSearchItems(items) {
+    var text = '', out = [];
+    (items || []).forEach(function (it) {
+      var str = String((it && (it.str != null ? it.str : it.text)) || '');
+      if (!str.trim()) return;
+      var start = text.length;
+      text += str + ' ';
+      out.push(Object.assign({}, it, { str: str, start: start,
+        end: start + str.length }));
+    });
+    return { text: text, items: out };
   }
   /* 放寬說明（執行訊息用，明說用了哪個詞） */
   function fuzzyRelaxNote(query, result) {
@@ -1175,6 +1196,7 @@
     estimateWidth: estimateWidth,
     expandKeywords: expandKeywords, synonymsOf: synonymsOf,
     fuzzySearchText: fuzzySearchText, fuzzyRelaxNote: fuzzyRelaxNote,
+    buildSearchItems: buildSearchItems,
     normalizeKeyword: normalizeKeyword, FUZZY_LEVELS: FUZZY_LEVELS,
     wrapTranslateText: wrapTranslateText,
     planTranslateLayout: planTranslateLayout };

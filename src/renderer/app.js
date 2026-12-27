@@ -5280,11 +5280,15 @@ async function ocrItemsForExport(pg) {
   const { canvas } = await renderPageToCanvas(pg, scale);
   await window.api.ocrStart((store.prefs && store.prefs.ocrLang) || 'chi_tra+eng');
   const result = await window.api.ocrRecognize(canvas.toDataURL('image/png'));
-  return (result.words || []).filter(w => w.text && w.text.trim()).map(w => {
+  const items = (result.words || []).filter(w => w.text && w.text.trim()).map(w => {
     const h = Math.max(7, (w.bbox.y1 - w.bbox.y0) / scale);
     return { str: w.text, confidence: w.confidence, width: (w.bbox.x1 - w.bbox.x0) / scale, height: h,
       transform: [h, 0, 0, h, w.bbox.x0 / scale, vs.baseH - w.bbox.y1 / scale] };
   });
+  /* 快取回頁面，AI Agent 搜尋/螢光、匯出共用，不重複 OCR */
+  pg.ocrWords = items.map(it => ({ text: it.str, confidence: it.confidence,
+    x: it.transform[4], y: it.transform[5], w: it.width, h: it.height }));
+  return items;
 }
 function blocksHaveContent(blocks) {
   return (blocks || []).some(b => b && (b.text || (b.items && b.items.length) ||
@@ -8019,7 +8023,7 @@ window.AppBridge = {
   get undoStack() { return undoStack; },
   get actions() { return actions; },
   deleteSelected, updateProps, applyArrowStyle: (v) => setArrowStyle(v),
-  pageText, pdfToView, viewToPdf, getTextLines, buildTextLines, clearTextSelection, selectAllText,
+  pageText, ocrItemsForExport, pdfToView, viewToPdf, getTextLines, buildTextLines, clearTextSelection, selectAllText,
   caretFromPoint, selectionFromCarets, selectionAcrossPages, setTextSelection,
   get selection() { return selection; },
   get curDims() { return curDims; },

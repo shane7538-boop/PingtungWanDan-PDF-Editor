@@ -309,20 +309,50 @@ function renderPreview() {
 /* 模糊關鍵字（wang：太精準常常失敗）：精確找不到自動依序放寬
    同義/近義→部分→近似（agent-core fuzzySearchText），全文件只取
    最低放寬等級的命中，訊息明說實際用了哪個詞。 */
-async function findHits(query, pageIdx, keywords) {
-  const from = pageIdx == null ? 0 : pageIdx;
-  const to = pageIdx == null ? B.pages.length - 1 : pageIdx;
+/* 搜尋用文字：文字層優先；圖片/掃描頁或文字太少時自動 OCR 取
+   帶座標的詞（與產生計畫時的上下文 OCR 一致）。舊版只查文字層
+   並跳過圖片頁，頁面明明看得到 Skydio 卻說找不到、無法螢光。 */
+async function pageSearchData(pg, i) {
+  let data = { text: '', items: [] };
+  if (!pg.blank && !pg.imageDataUrl) {
+    try { data = await B.pageText(pg); } catch (e) { /* 走 OCR */ }
+  }
+  const plain = (data.text || '').replace(/\s+/g, '');
+  if (plain.length >= 20) return { ...data, ocr: false };
+  if (pg.ocrWords && pg.ocrWords.length) {
+    const built = Core.buildSearchItems(pg.ocrWords.map(w => ({
+      str: w.text, width: w.w, height: w.h,
+      transform: [w.h || 11, 0, 0, w.h || 11, w.x, w.y] })));
+    if (built.text.trim()) return { ...built, ocr: true };
+  }
+  if (B.ocrItemsForExport && !pg.blank) {
+    try {
+      setStatus('第 ' + (i + 1) + ' 頁沒有文字層（掃描件），自動 OCR 辨識中…');
+      const built = Core.buildSearchItems(await B.ocrItemsForExport(pg));
+      if (built.text.trim()) {
+        B.extras.ocrText = B.extras.ocrText || {};
+        B.extras.ocrText[i] = built.text.trim();
+        return { ...built, ocr: true };
+      }
+    } catch (e) { /* OCR 失敗保留文字層結果，錯誤訊息會明說 */ }
+  }
+  return { ...data, ocr: false };
+}
+async function findHitsInRange(query, from, to, keywords) {
   const perPage = [];
+  let ocrUsed = false;
   for (let i = from; i <= to; i++) {
     const pg = B.pages[i];
-    if (!pg || pg.blank || pg.imageDataUrl) continue;
-    const { text, items } = await B.pageText(pg);
+    if (!pg || pg.blank) continue;
+    const { text, items, ocr } = await pageSearchData(pg, i);
+    if (ocr) ocrUsed = true;
+    if (!text.trim()) continue;
     const r = Core.fuzzySearchText(text, query,
       { keywords: keywords || [], maxHits: 300 });
     if (r.matches.length) perPage.push({ page: i, items, result: r });
   }
   if (!perPage.length)
-    return { hits: [], level: -1, via: '', relaxed: false, note: '' };
+    return { hits: [], level: -1, via: '', relaxed: false, note: '', ocrUsed };
   const level = Math.min(...perPage.map(x => x.result.level));
   const hits = [], vias = [];
   for (const x of perPage) {
@@ -339,7 +369,20 @@ async function findHits(query, pageIdx, keywords) {
   const note = level > 0
     ? '（精確找不到「' + query + '」，已自動放寬用' +
       Core.FUZZY_LEVELS[level] + '關鍵字「' + via + '」）' : '';
-  return { hits, level, via, relaxed: level > 0, note };
+  return { hits, level, via, relaxed: level > 0, note, ocrUsed };
+}
+async function findHits(query, pageIdx, keywords) {
+  if (pageIdx == null)
+    return findHitsInRange(query, 0, B.pages.length - 1, keywords);
+  const one = await findHitsInRange(query, pageIdx, pageIdx, keywords);
+  if (one.hits.length || B.pages.length <= 1) return one;
+  /* 計畫只指定一頁但那頁找不到（模型常自己猜第 1 頁）：自動
+     擴大搜全文件，不讓使用者卡在單頁失敗，訊息明說。 */
+  const all = await findHitsInRange(query, 0, B.pages.length - 1, keywords);
+  if (all.hits.length)
+    all.note = '（第 ' + (pageIdx + 1) + ' 頁找不到，已自動搜尋全文件）' + all.note;
+  all.ocrUsed = all.ocrUsed || one.ocrUsed;
+  return all;
 }
 function itemRect(it) {
   const h = it.height || Math.abs(it.transform[3]) || 10;
@@ -349,15 +392,15 @@ async function execAction(a) {
   switch (a.action) {
     case 'query': {
       const i = a.page ? a.page - 1 : B.current;
-      const { text } = await B.pageText(B.pages[i]);
+      const { text } = await pageSearchData(B.pages[i], i);
       return '第 ' + (i + 1) + ' 頁內容節錄：' +
-        (text.trim().slice(0, 300) || '（無文字層）');
+        (text.trim().slice(0, 300) || '（無文字層，自動 OCR 也未辨識出文字）');
     }
     case 'search': {
       const found = await findHits(a.query, null, a.keywords);
       const hits = found.hits;
       if (!hits.length) return '搜尋「' + a.query + '」：找不到' +
-        '（已試同義/近義、部分、近似關鍵字都沒有，換個說法再試）';
+        '（已試同義/近義、部分、近似關鍵字，圖片頁也已自動 OCR，都沒有，換個說法再試）';
       await B.goPage(hits[0].page);
       const si = $('#search-input'); if (si) si.value = found.via || a.query;
       return '搜尋「' + a.query + '」' + found.note + '：共 ' + hits.length +
@@ -381,7 +424,7 @@ async function execAction(a) {
       const found = await findHits(a.query, a.page ? a.page - 1 : null, a.keywords);
       const hits = found.hits;
       if (!hits.length)
-        throw new Error('找不到「' + a.query + '」（已試同義/近義、部分、近似關鍵字都沒有），無法螢光標記');
+        throw new Error('找不到「' + a.query + '」（已搜全文件、試同義/近義、部分、近似關鍵字，圖片頁也已自動 OCR，都沒有），無法螢光標記');
       const byPage = {};
       hits.forEach(h => { (byPage[h.page] = byPage[h.page] || [])
         .push(...h.items.map(itemRect)); });
