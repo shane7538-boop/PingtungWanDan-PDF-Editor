@@ -722,8 +722,8 @@
   function activePanel() { return document.querySelector('.panel.active'); }
   function fitRibbon() {
     var p = activePanel(); if (!p) return;
-    // 依實際溢出逐級收納（不只看視窗寬）：縮圖示/標籤/控制格直到放得下
-    for (var lvl = 0; lvl <= 3; lvl++) {
+    // 最多只收到 rb-fit-1（緊湊間距），不進入會隱藏標籤的 rb-fit-2/3；放不下改由橫捲與「更多」按鈕處理
+    for (var lvl = 0; lvl <= 1; lvl++) {
       document.body.classList.remove('rb-fit-1','rb-fit-2','rb-fit-3');
       if (lvl) document.body.classList.add('rb-fit-' + lvl);
       if (p.scrollWidth <= p.clientWidth + 4) break;

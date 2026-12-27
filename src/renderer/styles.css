@@ -1651,3 +1651,17 @@ body:not(.ribbon-label-icon-only) .panel .rb-lg.rb-custom-size .rb-label{
   #statusbar [data-act="actualSize"]{display:none}
   #status-msg{flex:1 1 120px;min-width:120px}
 }
+
+/* ===== 註解頁籤排版修復與深色模式頁籤修正 ===== */
+@media (max-width: 1200px) {
+  body:not(.ribbon-label-icon-only) .panel .rb-sm .rb-label { display: inline; }
+  .panel .glabel { display: block; }
+}
+.panel[data-panel="comment"] .group { padding: 0 7px; }
+.panel[data-panel="comment"] .rb-ctl-grid { gap: 2px 6px; }
+.panel[data-panel="comment"] .rb-ctl-grid input[type="range"] { width: 52px; }
+body.dark #tabs .tab.active,
+body.dark #tabs .tab[data-tab="ai"].active {
+  background: var(--ribbon-panel) !important;
+  color: var(--accent);
+}
