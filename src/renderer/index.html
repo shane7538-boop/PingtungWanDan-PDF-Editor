@@ -12,6 +12,7 @@
 <header id="ribbon">
   <div id="titlebar">
     <span id="appicon" title="PWD-Editor v12.10.30"><span id="appname" class="sr">PWD-Editor v12.10.30</span><svg class="ic ic-app" aria-hidden="true"><use href="#i-app"/></svg></span>
+    <span id="brand" data-no-i18n><b>PWD-Editor</b><small>屏東萬丹 PDF 編輯器</small></span>
     <div id="quick-access" aria-label="快速存取工具列">
       <button class="qa-btn" data-act="open" title="開啟（Ctrl+O）"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-open"/></svg><span class="sr">開啟</span></button>
       <button class="qa-btn" data-act="save" title="原地儲存（Ctrl+S），另存新檔 Ctrl+Shift+S"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-save"/></svg><span class="sr">儲存</span></button>
@@ -161,6 +162,11 @@
     </div>
   </section>
 
+  <aside id="ai-dock" hidden>
+    <div id="ai-dock-head"><span>AI 結果面板</span>
+      <button id="ai-dock-close" title="關閉"><svg class="ic ic-xs" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+    <div id="ai-dock-body"></div>
+  </aside>
   <aside id="props" hidden>
     <div id="props-resize" title="拖曳調整寬度"></div>
     <div id="props-head"><span>屬性</span><span class="props-badge"></span>

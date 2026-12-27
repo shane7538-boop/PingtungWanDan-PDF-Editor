@@ -7932,7 +7932,13 @@ Object.assign(actions, {
 function showSide(name) {
   if (['ai', 'search', 'outline'].includes(name)) disarmDrawingTool();
   $$('#side-tabs button, #side-tabs2 button').forEach(b => b.classList.toggle('active', b.dataset.side === name));
-  $$('.side-pane').forEach(p => p.classList.toggle('active', p.id === 'side-' + name));
+  /* AI 結果面板在右側獨立停靠（預覽圖）：開啟時左側縮圖等窗格保持顯示 */
+  if (name === 'ai') {
+    const dock = $('#ai-dock'); if (dock) dock.hidden = false;
+    $$('.side-pane').forEach(p => { if (p.id === 'side-ai') p.classList.add('active'); });
+  } else {
+    $$('.side-pane').forEach(p => { if (p.id !== 'side-ai') p.classList.toggle('active', p.id === 'side-' + name); });
+  }
   if (name === 'annots') buildAnnotList();
   if (name === 'attach' || name === 'layers') buildAttachPanel();
 }
