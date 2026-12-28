@@ -6046,23 +6046,38 @@ async function drawImageCadPreview(f) {
 }
 
 /* 轉換遺失清單：轉換完成視窗逐項列出跳過/近似/正規化項目，
-   不默默丟東西。diagnostics 由 CadCore 診斷收集器產生。 */
-let lastConversionLossText = '';
-function conversionLossHtml(diagnostics) {
+   不默默丟東西。diagnostics 由 CadCore 診斷收集器產生；meta 帶
+   轉換資訊（類型/來源/輸出/引擎等），供「儲存 log」寫入文字檔。
+   複製與 log 內容都依按下當下的介面語言（繁中/English/Русский）
+   輸出；存 log 永不刪除或覆寫任何檔案，同名自動改新檔名。 */
+let lastConversionLoss = null;
+function conversionLossLocale() {
+  return (window.I18n && window.I18n.get && window.I18n.get()) ||
+    document.documentElement.lang || 'zh-Hant';
+}
+function conversionLossOpts() {
+  const locale = conversionLossLocale();
+  return { locale,
+    translate: zh => window.I18nCore ? window.I18nCore.t(locale, zh) : zh };
+}
+function conversionLossHtml(diagnostics, meta) {
   const items = diagnostics || [];
   const sum = window.CadCore.summarizeDiagnostics(items);
-  lastConversionLossText = window.CadCore.formatDiagnostics(items);
+  lastConversionLoss = { diagnostics: items, meta: meta || {} };
   const kindLabel = window.CadCore.DIAG_KIND_LABEL;
   let html = '<div class="conversion-loss"><div class="conversion-loss-head">' +
     '<strong>轉換遺失清單</strong><span>已跳過 ' + sum.skipped + ' 項・已近似 ' +
     sum.approx + ' 項・已正規化 ' + sum.normalized + ' 項</span>' +
-    '<button type="button" class="conversion-loss-copy">複製清單</button></div>';
+    '<span class="conversion-loss-actions">' +
+    '<button type="button" class="conversion-loss-copy">複製清單</button>' +
+    '<button type="button" class="conversion-loss-save-log">儲存 log</button>' +
+    '</span></div>';
   if (!items.length)
     html += '<p class="conversion-loss-empty">沒有偵測到跳過或近似項目。</p>';
   else {
     html += '<div class="conversion-loss-list">';
     for (const it of items) {
-      const where = [it.entityType, it.layer ? '圖層 ' + it.layer : '']
+      const where = [it.entityType, it.layer ? '所在圖層 ' + it.layer : '']
         .filter(Boolean).join('／');
       html += '<div class="conversion-loss-row kind-' + it.kind + '">' +
         '<span class="conversion-loss-badge">' + esc(kindLabel[it.kind] || it.kind) + '</span>' +
@@ -6077,14 +6092,40 @@ function conversionLossHtml(diagnostics) {
   html += '<p class="hint">這份清單只列程式能偵測到的項目；外部引擎內部處理無法逐項檢查。</p></div>';
   return html;
 }
-function bindConversionLossCopy() {
-  const b = document.querySelector('.conversion-loss-copy');
-  if (!b) return;
-  b.onclick = async () => {
+function bindConversionLossActions() {
+  const copyBtn = document.querySelector('.conversion-loss-copy');
+  if (copyBtn) copyBtn.onclick = async () => {
     try {
-      await navigator.clipboard.writeText(lastConversionLossText);
+      const text = window.CadCore.formatDiagnostics(
+        lastConversionLoss ? lastConversionLoss.diagnostics : [],
+        null, conversionLossOpts());
+      await navigator.clipboard.writeText(text);
       status('轉換遺失清單已複製');
     } catch (e) { status('複製清單失敗：' + e.message); }
+  };
+  const saveBtn = document.querySelector('.conversion-loss-save-log');
+  if (saveBtn) saveBtn.onclick = async () => {
+    if (saveBtn.disabled) return;
+    saveBtn.disabled = true;
+    try {
+      const opts = conversionLossOpts();
+      const meta = Object.assign({}, lastConversionLoss && lastConversionLoss.meta,
+        { time: new Date().toLocaleString(opts.locale) });
+      const text = window.CadCore.formatConversionLog(
+        lastConversionLoss ? lastConversionLoss.diagnostics : [], meta, opts);
+      const suffix = opts.locale === 'en' ? '-conversion-log.txt'
+        : opts.locale === 'ru' ? '-журнал-преобразования.txt'
+        : '-轉換log.txt';
+      const base = String(meta.fileBase || 'conversion')
+        .replace(/[\\/:*?"<>|]/g, '_');
+      /* noOverwrite：同名自動改「名稱 (1).txt」，受保護的原檔/輸出檔
+         也絕不覆寫，更不刪除任何檔案。 */
+      const saved = await window.api.saveFile(
+        new TextEncoder().encode(text), base + suffix,
+        { noOverwrite: true, protectPaths: meta.protectPaths || [] });
+      status(saved ? '轉換 log 已儲存：' + saved : '已取消儲存 log');
+    } catch (e) { status('儲存 log 失敗：' + e.message); }
+    finally { saveBtn.disabled = false; }
   };
 }
 /* 內建 DXF 渲染出 PDF：線條/圓/弧/橢圓/文字（嵌入 NotoSansTC），
@@ -7666,8 +7707,18 @@ Object.assign(actions, {
       await showModal('DWG/DXF 轉 PDF 完成',
         '<p>PDF 已儲存到：</p><p style="word-break:break-all"><b>' + esc(saved) + '</b></p>' +
         '<p class="hint">' + esc(r.note || '') + '原檔未被刪除或覆寫。</p>' +
-        conversionLossHtml(diagnostics), '完成',
-        { onShow: bindConversionLossCopy });
+        conversionLossHtml(diagnostics, {
+          type: 'DWG/DXF 轉 PDF', fileBase: baseName,
+          protectPaths: [f.path, saved].filter(Boolean),
+          lines: [
+            { label: '來源檔案', value: f.path || f.name },
+            { label: '輸出檔案', value: saved },
+            { label: '使用引擎', translateValue: true,
+              value: r.engine === 'autocad' ? 'AutoCAD'
+                : r.engine === 'oda' ? 'ODA File Converter' : '內建 DXF 渲染' },
+            { label: '備註', value: r.note || '', translateValue: true }
+          ] }), '完成',
+        { onShow: bindConversionLossActions });
     } catch (err) {
       status('CAD 轉 PDF 失敗：' + err.message);
       await showModal('DWG/DXF 轉 PDF 失敗', '<p>' + esc(err.message) + '</p>');
@@ -7750,8 +7801,20 @@ Object.assign(actions, {
           '沒有可用的 ODA File Converter 封裝 DWG，已誠實改存 DXF，內容相同。');
       await showModal('PDF 轉 DWG/DXF 完成',
         '<p>檔案已儲存到：</p><p style="word-break:break-all"><b>' + esc(saved) + '</b></p>' +
-        '<p class="hint">' + esc(note) + '</p>' + conversionLossHtml(diag.list()),
-        '完成', { onShow: bindConversionLossCopy });
+        '<p class="hint">' + esc(note) + '</p>' + conversionLossHtml(diag.list(), {
+          type: 'PDF 轉 DWG/DXF', fileBase: baseName,
+          protectPaths: protect.concat(saved),
+          lines: [
+            { label: '來源檔案', value: (sources[0] && (sources[0].path || sources[0].name)) || '' },
+            { label: '輸出檔案', value: saved },
+            { label: '轉換頁面', value: current + 1 },
+            { label: '輸出格式', value: saved.endsWith('.dwg') ? 'DWG' : 'DXF' },
+            { label: '座標單位', value: unit },
+            { label: '向量形狀數', value: shapes.length },
+            { label: '文字段數', value: texts.length },
+            { label: '備註', value: note, translateValue: true }
+          ] }),
+        '完成', { onShow: bindConversionLossActions });
     } catch (err) {
       status('PDF 轉 CAD 失敗：' + err.message);
       await showModal('PDF 轉 DWG/DXF 失敗', '<p>' + esc(err.message) + '</p>');
@@ -7890,10 +7953,26 @@ Object.assign(actions, {
         '<p class="hint">圖塊「' + esc(r.block.name) + '」：外形 ' + r.stats.outline + ' 條、細節 ' +
         r.stats.detail + ' 條，尺寸 ' + r.stats.widthMm + '×' + r.stats.heightMm +
         ' mm。在 CAD 開啟 DXF 後可用 INSERT 插入此圖塊；script 檔在 AutoCAD 輸入 SCRIPT 選檔即可畫出。</p>' +
-        conversionLossHtml(diag.list()) +
+        conversionLossHtml(diag.list(), {
+          type: '圖片轉 CAD 圖塊', fileBase: baseName,
+          protectPaths: protect.concat([saved, savedScript].filter(Boolean)),
+          lines: [
+            { label: '來源檔案', value: f.path || f.name },
+            { label: '輸出檔案', value: saved },
+            { label: 'script 檔案', value: savedScript && savedScript !== saved ? savedScript : '' },
+            { label: '圖塊名稱', value: r.block.name },
+            { label: '轉換方式', translateValue: true,
+              value: icbMode === 'trace' ? '描線細節（輪廓＋內部線）'
+                : '本地 AI＋AutoCAD script（不簡化，全部部件）' },
+            { label: '細節量', value: detail },
+            { label: '外形線條數', value: r.stats.outline },
+            { label: '細節線條數', value: r.stats.detail },
+            { label: '圖塊尺寸', value: r.stats.widthMm + '×' + r.stats.heightMm + ' mm' },
+            { label: '備註', value: aiNote || '', translateValue: true }
+          ] }) +
         '<div class="row"><button id="icb-open-folder" type="button">開啟所在資料夾</button></div>',
         '完成', { onShow: () => {
-          bindConversionLossCopy();
+          bindConversionLossActions();
           const b = $('#icb-open-folder');
           if (b) b.onclick = async () => {
             try { await window.api.openFolder(saved); }

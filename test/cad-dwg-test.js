@@ -238,5 +238,54 @@ check('三條 CAD 路徑都接遺失清單',
   (diagApp.match(/conversionLossHtml\(/g) || []).length >= 4);
 check('遺失清單樣式存在', read('src/renderer/styles.css').includes('.conversion-loss-row'));
 
+/* 儲存 log：完成視窗按鈕、文字檔內容含轉換資訊＋遺失清單逐項，
+   依目前介面語言（繁中/English/Русский）輸出，不刪不覆寫。 */
+const I18n = require('../src/i18n-core.js');
+const logMeta = { type: 'DWG/DXF 轉 PDF', time: '2026-12-28 08:00',
+  lines: [
+    { label: '來源檔案', value: 'C:/drawings/floorplan.dxf' },
+    { label: '輸出檔案', value: 'C:/drawings/floorplan.pdf' },
+    { label: '使用引擎', value: '內建 DXF 渲染', translateValue: true },
+    { label: '備註', value: '內建 DXF 渲染。', translateValue: true }
+  ] };
+const logOpts = loc => ({ locale: loc, translate: z => I18n.t(loc, z) });
+const logZh = Cad.formatConversionLog(lp.diagnostics, logMeta, logOpts('zh-Hant'));
+check('log 繁中含轉換資訊與逐項清單',
+  logZh.includes('轉換紀錄') && logZh.includes('轉換類型：DWG/DXF 轉 PDF') &&
+  logZh.includes('來源檔案：C:/drawings/floorplan.dxf') &&
+  logZh.includes('輸出檔案：C:/drawings/floorplan.pdf') &&
+  logZh.includes('遺失摘要：已跳過') &&
+  logZh.includes('【已跳過】不支援的圖元未轉換 ×2') &&
+  logZh.includes('所在圖層 A-FURN'), logZh.slice(0, 200));
+const logEn = Cad.formatConversionLog(lp.diagnostics, logMeta, logOpts('en'));
+check('log English 依介面語言且無殘留中文',
+  logEn.includes('Conversion log') && logEn.includes('Conversion type: DWG/DXF to PDF') &&
+  logEn.includes('Source file: C:/drawings/floorplan.dxf') &&
+  logEn.includes('Loss summary: Skipped') &&
+  logEn.includes('[Skipped] Unsupported entity not converted ×2') &&
+  !/[\u4e00-\u9fff]/.test(logEn), logEn.slice(0, 200));
+const logRu = Cad.formatConversionLog(lp.diagnostics, logMeta, logOpts('ru'));
+check('log Русский 依介面語言且無殘留中文',
+  logRu.includes('Журнал преобразования') &&
+  logRu.includes('Тип преобразования: DWG/DXF в PDF') &&
+  logRu.includes('Исходный файл: C:/drawings/floorplan.dxf') &&
+  logRu.includes('Сводка потерь: Пропущено') &&
+  logRu.includes('[Пропущено]') &&
+  !/[\u4e00-\u9fff]/.test(logRu), logRu.slice(0, 200));
+check('log 空清單誠實標示', Cad.formatConversionLog([], logMeta, logOpts('en'))
+  .includes('No skipped or approximated items detected.'));
+check('完成視窗有儲存 log 按鈕', diagApp.includes('conversion-loss-save-log') &&
+  diagApp.includes('儲存 log') && diagApp.includes('bindConversionLossActions'));
+check('儲存 log 不刪不覆寫同名自動改名',
+  /conversion-loss-save-log[\s\S]{0,1200}noOverwrite: true/.test(diagApp) &&
+  diagApp.includes('protectPaths: meta.protectPaths'));
+check('三條路徑 log 都帶轉換資訊',
+  (diagApp.match(/fileBase: baseName/g) || []).length >= 3 &&
+  diagApp.includes("label: '來源檔案'") && diagApp.includes("label: '輸出檔案'"));
+check('儲存 log 英俄字典同步',
+  ['儲存 log', '轉換紀錄', '轉換類型', '來源檔案', '輸出檔案', '遺失摘要',
+   '轉換 log 已儲存：', '已取消儲存 log', '儲存 log 失敗：']
+    .every(k => k in I18n.DICT.en && k in I18n.DICT.ru));
+
 console.log(`\ncad-dwg: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -51,16 +51,57 @@
     return sum;
   }
   var DIAG_KIND_LABEL = { skipped: '已跳過', approx: '已近似', normalized: '已正規化', info: '提醒' };
-  function formatDiagnostics(items, heading) {
-    var lines = [heading || '轉換遺失清單'];
-    if (!items || !items.length) lines.push('沒有偵測到跳過或近似項目。');
+  /* opts.translate：把繁中原文翻成目前介面語言（renderer 傳 I18nCore.t）；
+     opts.locale 決定標點與量詞。未傳時維持繁中原文（複製/log 共用）。 */
+  function formatDiagnostics(items, heading, opts) {
+    opts = opts || {};
+    var tr = typeof opts.translate === 'function' ? opts.translate
+      : function (z) { return z; };
+    var zh = !opts.locale || opts.locale === 'zh-Hant';
+    var lines = [heading || tr('轉換遺失清單')];
+    if (!items || !items.length) lines.push(tr('沒有偵測到跳過或近似項目。'));
     (items || []).forEach(function (it) {
-      var where = [it.entityType, it.layer ? '圖層 ' + it.layer : ''].filter(Boolean).join('／');
-      lines.push('【' + (DIAG_KIND_LABEL[it.kind] || it.kind) + '】' + it.title +
-        (it.count > 1 ? ' ×' + it.count : '') + (where ? '（' + where + '）' : '') +
-        (it.detail ? '：' + it.detail : ''));
+      var where = [it.entityType, it.layer ? tr('所在圖層') + ' ' + it.layer : '']
+        .filter(Boolean).join(zh ? '／' : ' / ');
+      lines.push((zh ? '【' : '[') + tr(DIAG_KIND_LABEL[it.kind] || it.kind) +
+        (zh ? '】' : '] ') + tr(it.title) +
+        (it.count > 1 ? ' ×' + it.count : '') +
+        (where ? (zh ? '（' + where + '）' : ' (' + where + ')') : '') +
+        (it.detail ? (zh ? '：' : ': ') + tr(it.detail) : ''));
     });
     return lines.join('\n');
+  }
+  /* 儲存 log 的完整文字：轉換資訊（類型/時間/來源/輸出/引擎等）＋
+     遺失摘要＋遺失清單逐項，全部依目前介面語言輸出。
+     meta.lines: [{label, value, translateValue}]；檔名/路徑等使用者
+     資料不翻譯，只有程式產生的說明文字（備註等）才 translateValue。 */
+  function formatConversionLog(items, meta, opts) {
+    opts = opts || {};
+    meta = meta || {};
+    var tr = typeof opts.translate === 'function' ? opts.translate
+      : function (z) { return z; };
+    var zh = !opts.locale || opts.locale === 'zh-Hant';
+    var colon = zh ? '：' : ': ';
+    var sum = summarizeDiagnostics(items);
+    var unit = zh ? ' 項' : '';
+    var lines = ['PWD-Editor ' + tr('轉換紀錄')];
+    if (meta.type) lines.push(tr('轉換類型') + colon + tr(meta.type));
+    if (meta.time) lines.push(tr('轉換時間') + colon + meta.time);
+    (meta.lines || []).forEach(function (ln) {
+      if (!ln || ln.value == null || ln.value === '') return;
+      lines.push(tr(ln.label) + colon +
+        (ln.translateValue ? tr(String(ln.value)) : String(ln.value)));
+    });
+    lines.push(tr('遺失摘要') + colon +
+      tr('已跳過') + ' ' + sum.skipped + unit + (zh ? '・' : ' · ') +
+      tr('已近似') + ' ' + sum.approx + unit + (zh ? '・' : ' · ') +
+      tr('已正規化') + ' ' + sum.normalized + unit + (zh ? '・' : ' · ') +
+      tr('提醒') + ' ' + sum.info + unit);
+    lines.push('');
+    lines.push(formatDiagnostics(items, null, opts));
+    lines.push('');
+    lines.push(tr('這份清單只列程式能偵測到的項目；外部引擎內部處理無法逐項檢查。'));
+    return lines.join('\n') + '\n';
   }
 
   /* ---------- DXF 解析 ---------- */
@@ -605,7 +646,8 @@
 
   var api = { parseDxf: parseDxf, dxfDocument: dxfDocument, pdfVectorToDxf: pdfVectorToDxf,
     createDiagnostics: createDiagnostics, summarizeDiagnostics: summarizeDiagnostics,
-    formatDiagnostics: formatDiagnostics, DIAG_KIND_LABEL: DIAG_KIND_LABEL,
+    formatDiagnostics: formatDiagnostics, formatConversionLog: formatConversionLog,
+    DIAG_KIND_LABEL: DIAG_KIND_LABEL,
     insUnitsToMm: insUnitsToMm, fitCircle: fitCircle, sanitizeLayer: sanitizeLayer,
     STANDARD_LAYERS: STANDARD_LAYERS, remapToStandardLayers: remapToStandardLayers,
     SEMANTIC_SCHEMA: SEMANTIC_SCHEMA, buildSemanticPrompt: buildSemanticPrompt,

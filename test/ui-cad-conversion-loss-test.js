@@ -1,5 +1,6 @@
 /* 轉換遺失清單 UI 實測：真實滑鼠切轉換頁籤、點 DWG/DXF 轉 PDF，
-   完成視窗逐項列出跳過/近似/正規化，可複製清單。
+   完成視窗逐項列出跳過/近似/正規化，可複製清單、可儲存 log
+   （繁中/English/Русский 依介面語言，不刪不覆寫）。
    執行：xvfb-run -a npx electron --no-sandbox test/ui-cad-conversion-loss-test.js
    截圖：CAD_LOSS_SCREENSHOT=/path/out.png 時擷取完成視窗。 */
 const { app, BrowserWindow, ipcMain } = require('electron');
@@ -9,6 +10,7 @@ const ROOT = path.join(__dirname, '..');
 app.commandLine.appendSwitch('no-sandbox');
 app.disableHardwareAcceleration();
 let store = { prefs: { uiLanguage: 'zh-Hant' } }, saved = null;
+const saves = [];
 const DXF = ['0','SECTION','2','HEADER','9','$INSUNITS','70','0','0','ENDSEC',
   '0','SECTION','2','BLOCKS',
   '0','BLOCK','8','0','2','CHAIR','70','0','10','0','20','0',
@@ -35,8 +37,10 @@ ipcMain.handle('cad-status', async () => ({ hasAutoCad: false, hasOda: false, en
 ipcMain.handle('cad-dwg-to-pdf', async () => ({ engine: 'builtin', dxfText: DXF,
   title: 'floorplan', note: '內建 DXF 渲染。' }));
 ipcMain.handle('cad-dxf-to-dwg', async () => ({ engine: 'builtin', ext: 'dxf', note: '' }));
-ipcMain.handle('save-file', async (_e, bytes, name) => {
+ipcMain.handle('save-file', async (_e, bytes, name, opts) => {
   saved = { name, size: bytes.length };
+  saves.push({ name, opts: opts || {},
+    text: Buffer.from(bytes).toString('utf8') });
   return '/tmp/' + name;
 });
 for (const ch of ['open-pdf','open-external','save-pdf','choose-folder','open-folder',
@@ -76,9 +80,14 @@ app.whenReady().then(async () => {
   await js(`window.I18n && window.I18n.apply({ uiLanguage: 'zh-Hant' })`);
   await sleep(600);
   ok(await clickAt('.tab[data-tab="convert"]'), '真實滑鼠切轉換頁籤');
-  const panelActive = await js(`!!document.querySelector('[data-panel="convert"].active')`);
-  if (!panelActive) await clickAt('.tab[data-tab="convert"]');
-  ok(await clickAt('[data-panel="convert"] [data-act="cadToPdf"]'), '真實滑鼠點 DWG/DXF 轉 PDF');
+  let cadClicked = false;
+  for (let i = 0; i < 5 && !cadClicked; i++) {
+    const panelActive = await js(`!!document.querySelector('[data-panel="convert"].active')`);
+    if (!panelActive) await clickAt('.tab[data-tab="convert"]');
+    await sleep(700);
+    cadClicked = await clickAt('[data-panel="convert"] [data-act="cadToPdf"]');
+  }
+  ok(cadClicked, '真實滑鼠點 DWG/DXF 轉 PDF');
   await sleep(3000);
   ok(saved && saved.name === 'floorplan.pdf' && saved.size > 1000,
     'PDF 已存出：' + JSON.stringify(saved));
@@ -93,6 +102,40 @@ app.whenReady().then(async () => {
   ok(modal.includes('已正規化') && modal.includes('圖面已等比縮放置中'),
     '正規化項目列出');
   ok(modal.includes('複製清單'), '有複製清單按鈕');
+  ok(modal.includes('儲存 log'), '有儲存 log 按鈕');
+  ok(await clickAt('.conversion-loss-save-log'), '真實滑鼠點儲存 log');
+  await sleep(800);
+  const logZh = saves[saves.length - 1] || {};
+  ok(/-轉換log\.txt$/.test(logZh.name || ''), 'log 存成文字檔：' + logZh.name);
+  ok((logZh.opts || {}).noOverwrite === true &&
+    ((logZh.opts || {}).protectPaths || []).includes('/tmp/floorplan.dxf') &&
+    ((logZh.opts || {}).protectPaths || []).includes('/tmp/floorplan.pdf'),
+    'log 不刪不覆寫（noOverwrite＋保護原檔/輸出檔）');
+  ok((logZh.text || '').includes('轉換類型：DWG/DXF 轉 PDF') &&
+    (logZh.text || '').includes('來源檔案：/tmp/floorplan.dxf') &&
+    (logZh.text || '').includes('輸出檔案：/tmp/floorplan.pdf') &&
+    (logZh.text || '').includes('【已跳過】不支援的圖元未轉換 ×2'),
+    'log 內容含轉換資訊與遺失清單逐項');
+  await js(`window.I18n && window.I18n.apply({ uiLanguage: 'en' })`);
+  await sleep(800);
+  ok(await clickAt('.conversion-loss-save-log'), 'English 介面再點儲存 log');
+  await sleep(800);
+  const logEn = saves[saves.length - 1] || {};
+  ok(/-conversion-log\.txt$/.test(logEn.name || '') &&
+    (logEn.text || '').includes('Conversion type: DWG/DXF to PDF') &&
+    (logEn.text || '').includes('[Skipped] Unsupported entity not converted ×2') &&
+    !/[\u4e00-\u9fff]/.test(logEn.text || ''),
+    'log 依目前介面語言輸出 English');
+  await js(`window.I18n && window.I18n.apply({ uiLanguage: 'ru' })`);
+  await sleep(800);
+  ok(await clickAt('.conversion-loss-save-log'), 'Русский 介面再點儲存 log');
+  await sleep(800);
+  const logRu = saves[saves.length - 1] || {};
+  ok(/-журнал-преобразования\.txt$/.test(logRu.name || '') &&
+    (logRu.text || '').includes('Тип преобразования: DWG/DXF в PDF') &&
+    (logRu.text || '').includes('[Пропущено]') &&
+    !/[\u4e00-\u9fff]/.test(logRu.text || ''),
+    'log 依目前介面語言輸出 Русский');
   const rows = await js(`document.querySelectorAll('.conversion-loss-row').length`);
   ok(rows >= 6, '清單列數 ' + rows);
   if (process.env.CAD_LOSS_SCREENSHOT) {

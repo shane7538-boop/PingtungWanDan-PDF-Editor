@@ -1850,7 +1850,7 @@ body.dark #rb-cust-menu{background:var(--panel)}
 .conversion-loss-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px}
 .conversion-loss-head strong{font-size:15px}
 .conversion-loss-head span{color:var(--muted);font-size:13px}
-.conversion-loss-copy{margin-left:auto}
+.conversion-loss-actions{margin-left:auto;display:inline-flex;gap:8px;flex-wrap:wrap}
 .conversion-loss-list{display:flex;flex-direction:column;gap:6px;max-height:320px;overflow-y:auto}
 .conversion-loss-row{display:flex;gap:10px;align-items:flex-start;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--card)}
 .conversion-loss-badge{flex:none;font-size:12px;font-weight:700;padding:2px 8px;border-radius:999px;color:#fff;background:#64748b}
