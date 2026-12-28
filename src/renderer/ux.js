@@ -545,6 +545,17 @@
       if (copyItem) copyItem.fn();
       return;
     }
+    if (B.selectedVector && e.key.startsWith('Arrow')) {
+      e.preventDefault();
+      const step = e.shiftKey ? 10 : 1;
+      const sv = B.selectedVector, pg = B.pages[sv.pageIdx];
+      const cur = B.vectorEditOf(pg, sv.shape.index);
+      B.pushHistory();
+      B.applyVectorEdit(sv.pageIdx, sv.shape, {
+        dx: (cur.dx || 0) + (e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0),
+        dy: (cur.dy || 0) + (e.key === 'ArrowUp' ? step : e.key === 'ArrowDown' ? -step : 0) });
+      B.drawOverlay(); return;
+    }
     if (a && e.key.startsWith('Arrow')) {
       e.preventDefault();
       const step = e.shiftKey ? 10 : 1;
@@ -577,9 +588,78 @@
       return p.x >= bb.x - 4 && p.x <= bb.x + bb.w + 4 && p.y >= bb.y - 4 && p.y <= bb.y + bb.h + 4;
     }) || null;
   }
+  const SHAPE_TOOLS = ['rect','ellipse','cloud','line','arrow','freehand','polygon','polyline'];
   document.addEventListener('pointerdown', e => {
     if (e.button !== 0) return;
     if (e.target.id !== 'overlay') return;
+    // 既有向量選取：控制點縮放 / 框內拖曳移動（編輯內容與形狀工具皆可）
+    if (B.selectedVector && B.selectedVector.pageIdx === B.current &&
+        (B.tool === 'editobjects' || SHAPE_TOOLS.includes(B.tool))) {
+      const sv = B.selectedVector, pg = B.pages[sv.pageIdx], sh = sv.shape;
+      const edit0 = B.vectorEditOf(pg, sh.index);
+      const b = B.vectorBBox(sh, edit0);
+      const p0 = pdfPoint(e);
+      const tol = 8 / Math.max(B.scale, 0.5);
+      const dirs = [['nw',b.x,b.y+b.h],['n',b.x+b.w/2,b.y+b.h],['ne',b.x+b.w,b.y+b.h],
+        ['w',b.x,b.y+b.h/2],['e',b.x+b.w,b.y+b.h/2],
+        ['sw',b.x,b.y],['s',b.x+b.w/2,b.y],['se',b.x+b.w,b.y]];
+      const hitDir = dirs.find(d => Math.abs(p0.x-d[1])<=tol && Math.abs(p0.y-d[2])<=tol);
+      const inside = p0.x>=b.x-tol && p0.x<=b.x+b.w+tol && p0.y>=b.y-tol && p0.y<=b.y+b.h+tol;
+      if (hitDir || inside) {
+        e.preventDefault(); e.stopPropagation();
+        let pushed = false;
+        const move = ev => {
+          const p = pdfPoint(ev);
+          if (!pushed) { if (Math.hypot(p.x-p0.x,p.y-p0.y)<0.5) return; B.pushHistory(); pushed=true; }
+          const [ox,oy,ow,oh] = sh.bbox;
+          let patch;
+          if (!hitDir) patch = { dx:(edit0.dx||0)+(p.x-p0.x), dy:(edit0.dy||0)+(p.y-p0.y) };
+          else {
+            const dir = hitDir[0];
+            let dx = edit0.dx||0, dy = edit0.dy||0;
+            let sx = edit0.scaleX!=null?edit0.scaleX:1, sy = edit0.scaleY!=null?edit0.scaleY:1;
+            const right = ox+ow*sx+dx, top = oy+oh*sy+dy;
+            if (dir.includes('e') && ow>0) sx = Math.max(0.02,(p.x-(ox+dx))/ow);
+            if (dir.includes('w') && ow>0) { sx = Math.max(0.02,(right-p.x)/ow); dx = p.x-ox; }
+            if (dir.includes('n') && oh>0) sy = Math.max(0.02,(p.y-(oy+dy))/oh);
+            if (dir.includes('s') && oh>0) { sy = Math.max(0.02,(top-p.y)/oh); dy = p.y-oy; }
+            if (ev.shiftKey && dir.length===2 && ow>0 && oh>0) {
+              const k = Math.max(sx,sy); sx=k; sy=k;
+              if (dir.includes('w')) dx = right-ow*sx-ox;
+              if (dir.includes('s')) dy = top-oh*sy-oy;
+            }
+            patch = { dx, dy, scaleX:sx, scaleY:sy };
+          }
+          B.applyVectorEdit(sv.pageIdx, sh, patch);
+          B.drawOverlay();
+        };
+        const up = () => { document.removeEventListener('pointermove',move);
+          document.removeEventListener('pointerup',up); B.drawOverlay();
+          if (pushed) B.status('向量形狀已調整，存檔時真改寫內容串流'); };
+        document.addEventListener('pointermove',move);
+        document.addEventListener('pointerup',up);
+        return;
+      }
+    }
+    // 形狀工具點一下既有線條=選取（拖曳仍畫新形狀）
+    if (SHAPE_TOOLS.includes(B.tool) && B.pickVectorAt) {
+      const start = { x:e.clientX, y:e.clientY }, p0 = pdfPoint(e);
+      const up = async ev => {
+        document.removeEventListener('pointerup',up);
+        if (Math.hypot(ev.clientX-start.x,ev.clientY-start.y)>4) return;
+        try {
+          const sh = await B.pickVectorAt(B.current,p0.x,p0.y,B.scale);
+          if (sh && !sh.hasClip) {
+            B.selectVector(B.current,sh);
+            if (window.V8Layer) { B.showSide('content');
+              await window.V8Layer.buildContentTreePane(B.current);
+              window.V8Layer.renderShapeEditor(B.pages[B.current],sh); B.drawOverlay(); }
+            B.status('已選取既有向量形狀：拖曳移動、控制點縮放、Delete 刪除');
+          }
+        } catch(err) {}
+      };
+      document.addEventListener('pointerup',up);
+    }
     if (B.tool === 'hand') {
       panDrag = { x: e.clientX, y: e.clientY, sl: $('#viewer-wrap').scrollLeft, st: $('#viewer-wrap').scrollTop };
       $('#overlay').style.cursor = 'grabbing';

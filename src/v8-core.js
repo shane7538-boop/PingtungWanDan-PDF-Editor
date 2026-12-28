@@ -488,7 +488,7 @@
     var toks = tokenizeContent(s);
     var shapes = [], operands = [];
     var ctm = IDENT.slice(), stack = [];
-    var stroke = [0, 0, 0], fill = [0, 0, 0], lineWidth = 1;
+    var stroke = [0, 0, 0], fill = [0, 0, 0], lineWidth = 1, dash = null, cap = 0, join = 0;
     var path = null; // {segments:[], start:Number, hasClip}
     var xf = function (x, y) {
       return [ctm[0] * x + ctm[2] * y + ctm[4], ctm[1] * x + ctm[3] * y + ctm[5]];
@@ -503,10 +503,13 @@
       var nums = numsOf();
       var last = function (k) { return nums.slice(nums.length - k); };
       switch (t.value) {
-        case 'q': stack.push([ctm.slice(), stroke.slice(), fill.slice(), lineWidth]); break;
-        case 'Q': { var st = stack.pop(); if (st) { ctm = st[0]; stroke = st[1]; fill = st[2]; lineWidth = st[3]; } break; }
+        case 'q': stack.push([ctm.slice(), stroke.slice(), fill.slice(), lineWidth, dash, cap, join]); break;
+        case 'Q': { var st = stack.pop(); if (st) { ctm = st[0]; stroke = st[1]; fill = st[2]; lineWidth = st[3]; dash = st[4]; cap = st[5]; join = st[6]; } break; }
         case 'cm': if (nums.length >= 6) ctm = mulMat(ctm, last(6)); break;
         case 'w': if (nums.length) lineWidth = nums[nums.length - 1]; break;
+        case 'd': dash = nums.length ? { array: nums.slice(0, -1), phase: nums[nums.length - 1] } : null; break;
+        case 'J': if (nums.length) cap = nums[nums.length - 1]; break;
+        case 'j': if (nums.length) join = nums[nums.length - 1]; break;
         case 'RG': if (nums.length >= 3) stroke = last(3); break;
         case 'rg': if (nums.length >= 3) fill = last(3); break;
         case 'G': if (nums.length) { var g = nums[nums.length - 1]; stroke = [g, g, g]; } break;
@@ -549,7 +552,7 @@
               index: shapes.length, kind: kind, segments: path.segments,
               points: pts, closed: closed, hasClip: !!path.hasClip,
               bbox: [minx, miny, Math.max.apply(null, xs) - minx, Math.max.apply(null, ys) - miny],
-              stroke: stroke.slice(), fill: fill.slice(), lineWidth: lineWidth,
+              stroke: stroke.slice(), fill: fill.slice(), lineWidth: lineWidth, dash: dash, cap: cap, join: join,
               paint: ['S', 's'].indexOf(t.value) >= 0 ? 'stroke'
                 : ['f', 'F', 'f*'].indexOf(t.value) >= 0 ? 'fill' : 'fillStroke',
               paintOp: t.value, start: path.start, end: t.end
@@ -596,16 +599,25 @@
     var fill = edit.fill ? hexToRgbArr(edit.fill) : shape.fill;
     var lw = edit.lineWidth != null ? edit.lineWidth : shape.lineWidth;
     var pointIdx = 0;
+    var sx = edit.scaleX != null ? edit.scaleX : 1;
+    var sy = edit.scaleY != null ? edit.scaleY : 1;
+    var ox = shape.bbox ? shape.bbox[0] : 0;
+    var oy = shape.bbox ? shape.bbox[1] : 0;
     var pt = function (p) {
-      var q = p;
+      var q = p, useScale = !edit.points;
       if (edit.points && pointIdx < edit.points.length) q = edit.points[pointIdx];
       pointIdx++;
-      return fmtNum(q[0] + dx) + ' ' + fmtNum(q[1] + dy);
+      var x = useScale ? ox + (q[0] - ox) * sx : q[0];
+      var y = useScale ? oy + (q[1] - oy) * sy : q[1];
+      return fmtNum(x + dx) + ' ' + fmtNum(y + dy);
     };
     var out = ['q'];
     if (shape.paint !== 'fill') out.push(stroke.map(fmtNum).join(' ') + ' RG');
     if (shape.paint !== 'stroke') out.push(fill.map(fmtNum).join(' ') + ' rg');
     out.push(fmtNum(lw) + ' w');
+    if (shape.dash) out.push('[' + shape.dash.array.map(fmtNum).join(' ') + '] ' + fmtNum(shape.dash.phase) + ' d');
+    if (shape.cap) out.push(shape.cap + ' J');
+    if (shape.join) out.push(shape.join + ' j');
     shape.segments.forEach(function (seg) {
       if (seg.op === 'h') { out.push('h'); return; }
       if (seg.op === 're') {
