@@ -60,7 +60,7 @@ app.whenReady().then(async () => {
       stripH:Math.round(document.getElementById('ai-status-strip').getBoundingClientRect().height),
       fixedInModel:!!document.querySelector('#ai-tab-model #ai-fixed-head'),
       startInModel:!!document.querySelector('#ai-tab-model #ai-llama-start')};})()`);
-  ok(JSON.stringify(lay.labels) === JSON.stringify(['模型狀態','總結／翻譯','AI 對話','AI Agent','翻譯取代']),
+  ok(JSON.stringify(lay.labels) === JSON.stringify(['模型狀態','文字翻譯','AI 對話','AI Agent','翻譯取代']),
     '5 頁籤含模型狀態：' + lay.labels.join('/'));
   ok(lay.tops[0] === lay.tops[1] && lay.tops[1] === lay.tops[2] &&
      lay.tops[3] === lay.tops[4] && lay.tops[3] > lay.tops[0],

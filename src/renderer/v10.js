@@ -107,7 +107,7 @@ aiPane.innerHTML =
   '<button type="button" id="ai-strip-open" title="開啟模型狀態頁籤（選引擎/模型、啟動/停止）">模型狀態 ›</button></div>' +
   '<div class="ai-tabs" role="tablist" aria-label="AI 結果功能">' +
   '<button type="button" role="tab" id="ai-tabbtn-model" data-ai-tab="model" aria-selected="false" aria-controls="ai-tab-model" class="ai-tab" tabindex="-1">模型狀態</button>' +
-  '<button type="button" role="tab" id="ai-tabbtn-summary" data-ai-tab="summary" aria-selected="true" aria-controls="ai-tab-summary" class="ai-tab active">總結／翻譯</button>' +
+  '<button type="button" role="tab" id="ai-tabbtn-summary" data-ai-tab="summary" aria-selected="true" aria-controls="ai-tab-summary" class="ai-tab active">文字翻譯</button>' +
   '<button type="button" role="tab" id="ai-tabbtn-chat" data-ai-tab="chat" aria-selected="false" aria-controls="ai-tab-chat" class="ai-tab" tabindex="-1">AI 對話</button>' +
   '<button type="button" role="tab" id="ai-tabbtn-agent" data-ai-tab="agent" aria-selected="false" aria-controls="ai-tab-agent" class="ai-tab" tabindex="-1">AI Agent</button>' +
   '<button type="button" role="tab" id="ai-tabbtn-translate" data-ai-tab="translate" aria-selected="false" aria-controls="ai-tab-translate" class="ai-tab" tabindex="-1">翻譯取代</button>' +
