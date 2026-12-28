@@ -21,6 +21,8 @@ async function savePrefs() {
 function applyPrefs(startup) {
   const p = prefs();
   document.body.classList.toggle('dark', !!p.dark);
+  /* #358 介面字型（Windows 內建）：CSS 變數套全介面，fallback 鏈防亂碼/裁切 */
+  document.documentElement.style.setProperty('--ui-font', V8.fontCss(p.uiFont));
   if (B.syncThemeButtons) B.syncThemeButtons(); /* #147 按鈕啟用狀態跟著偏好 */
   const setVal = (id, v) => { const el = $(id); if (el && v != null) el.value = v; };
   const setChk = (id, v) => { const el = $(id); if (el) el.checked = !!v; };
@@ -185,6 +187,8 @@ async function openPrefs(initialCat) {
     '</div></div>';
   const okPromise = B.showModal('偏好設定', body, '儲存');
   syncAiEngineRows();
+  /* #358 介面字型選單：標示本機未偵測到的字型、選項以該字型預覽 */
+  if (window.FontDetect) window.FontDetect.markOptions($('#pref-uiFont'));
   const engSel = $('#pref-llmEngine');
   if (engSel) engSel.addEventListener('change', syncAiEngineRows);
   const prefSearch = $('#v8-prefs-search');

@@ -1425,6 +1425,11 @@ function drawWatermarkPreview(ctx) {
   }
 }
 
+/* #358 標註字型 id/舊值 -> CSS fallback 鏈（畫面真的套用所選 Windows 字型） */
+function annFontCss(v) {
+  return window.V8Core ? window.V8Core.fontCss(v)
+    : '"Microsoft JhengHei","Noto Sans TC",sans-serif';
+}
 function drawAnn(ctx, a) {
   const rotRad = (curDims.rot || 0) * Math.PI / 180;
   ctx.save();
@@ -1448,7 +1453,7 @@ function drawAnn(ctx, a) {
     rich = rich || {};
     ctx.save();
     ctx.fillStyle = color; ctx.textBaseline = 'top';
-    ctx.font = (rich.italic ? 'italic ' : '') + (rich.bold ? 'bold ' : '') + (size * scale) + 'px ' + (rich.fontFamily || '"Microsoft JhengHei","Noto Sans TC",sans-serif');
+    ctx.font = (rich.italic ? 'italic ' : '') + (rich.bold ? 'bold ' : '') + (size * scale) + 'px ' + annFontCss(rich.fontFamily);
     const lines = maxW ? wrapCanvas(ctx, text, maxW * scale) : String(text || '').split('\n');
     // 打字機無固定寬度也要畫背景/邊框：以最長行寬為準
     const bgW = maxW ? maxW * scale
@@ -1803,7 +1808,7 @@ function drawAnn(ctx, a) {
       const v = pdfToView(a.x + a.w / 2, a.y + a.h / 2);
       ctx.save(); ctx.translate(v[0], v[1]); ctx.rotate(rotRad);
       ctx.fillStyle = a.color || '#d32f2f'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.font = (a.italic ? 'italic ' : '') + (a.bold === false ? '' : 'bold ') + (size * scale) + 'px ' + (a.fontFamily || '"Microsoft JhengHei","Noto Sans TC",sans-serif');
+      ctx.font = (a.italic ? 'italic ' : '') + (a.bold === false ? '' : 'bold ') + (size * scale) + 'px ' + annFontCss(a.fontFamily);
       lines.forEach((ln, i) => ctx.fillText(ln, 0, (i - (lines.length - 1) / 2) * size * 1.25 * scale));
       ctx.restore();
       break;
@@ -2759,13 +2764,13 @@ function updateProps() {
           '</select>')
       : '');
   const textRows = !isText && !hasSize ? '' :
-    (isText ? prow('字型', '<select id="prop-font">' +
-        [['"Microsoft JhengHei","Noto Sans TC",sans-serif', '微軟正黑體'],
-         ['"DFKai-SB","BiauKai",serif', '標楷體'],
-         ['"PMingLiU","MingLiU",serif', '新細明體'],
-         ['sans-serif', '無襯線'], ['serif', '襯線'], ['monospace', '等寬']]
+    (isText ? prow('字型', '<select id="prop-font" title="Windows 內建字型，畫面即時套用；存檔時以內建繁中字型嵌入，選非預設字型存檔前會提醒替代">' +
+        (window.V8Core ? window.V8Core.fontOptions(
+            window.FontDetect ? window.FontDetect.available() : null)
+          : [['jhenghei', '微軟正黑體']])
           .map(([v, t]) => '<option value="' + escapeAttr(v) + '"' +
-            ((a.fontFamily || '') === v ? ' selected' : '') + '>' + t + '</option>').join('') +
+            ((window.V8Core ? window.V8Core.normalizeFontId(a.fontFamily) : 'jhenghei') === v
+              ? ' selected' : '') + '>' + t + '</option>').join('') +
         '</select>') +
       (['callout','note','placeholder'].includes(a.type)
         ? prow('文字色', '<input id="prop-textcolor" type="color" value="' +
@@ -2824,6 +2829,7 @@ function updateProps() {
   body.innerHTML = sections + S('位置與尺寸', geoRows) +
     '<div class="props-foot"><span class="hint">隨選即時生效，不用按套用</span>' +
     '<button id="prop-delete">刪除</button></div>';
+  if (window.FontDetect) window.FontDetect.markOptions($('#prop-font'));
   if ($('#prop-callout-style')) {
     $('#prop-callout-style').addEventListener('change', e => {
       const st = window.CalloutCore.styleByName(e.target.value);
@@ -4926,6 +4932,7 @@ function defaultSaveName(suffix) {
   return base + (suffix || '-編輯後') + '.pdf';
 }
 let coverWarned = false;
+let fontSubstWarnedKey = '';
 async function saveAs(onlyIndices, defaultName, extraOpts, transform) {
   if (!pages.length) { status('請先開啟 PDF'); return null; }
   const redactCount = pages.reduce((n, pg) => n + (pg.anns || []).filter(a => a.type === 'redact').length, 0);
@@ -4946,6 +4953,19 @@ async function saveAs(onlyIndices, defaultName, extraOpts, transform) {
       '機密內容仍建議用「標記遮蔽 → 套用遮蔽」。</p>',
       '了解，繼續存檔');
     if (!okWarn) { status('已取消存檔'); return null; }
+  }
+  /* #358 字型存檔誠實提醒：標註選了非預設 Windows 字型，畫面用該字型，
+     但存檔嵌入的是內建繁中字型（不嵌入 Windows 字型檔），先明說再存。 */
+  const substFonts = window.V8Core ? window.V8Core.substitutedFontLabels(pages) : [];
+  const substKey = substFonts.join('、');
+  if (substFonts.length && fontSubstWarnedKey !== substKey) {
+    const okFont = await showModal('字型存檔提醒',
+      '<p>這份文件有標註/編輯文字使用下列字型：</p>' +
+      '<p><b>' + substFonts.map(esc).join('、') + '</b></p>' +
+      '<p>畫面會用所選的 Windows 內建字型顯示；存檔/匯出 PDF 時，文字以程式內建繁中字型嵌入，不會嵌入 Windows 字型檔本身，開啟端看到的會是替代字型，字形可能與畫面略有不同。</p>',
+      '了解，繼續存檔');
+    if (!okFont) { status('已取消存檔'); return null; }
+    fontSubstWarnedKey = substKey;
   }
   status('產生 PDF 中…');
   try {

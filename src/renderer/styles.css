@@ -7,7 +7,7 @@ body.dark {
   --bg:#1e2126; --panel:#262a31; --card:#2d323b; --text:#e8eaed; --muted:#a7adb8;
   --border:#3d434e; --accent:#6ea8ff; --hover:#343b47; --side-tab:#1a1d22;
 }
-html, body { margin:0; height:100%; font-family:"Microsoft JhengHei","Noto Sans TC",sans-serif; font-size:15px; color:var(--text); }
+html, body { margin:0; height:100%; font-family:var(--ui-font,"Microsoft JhengHei","Noto Sans TC",sans-serif); font-size:15px; color:var(--text); }
 body { display:flex; flex-direction:column; background:var(--bg); }
 button { font-family:inherit; font-size:13.5px; padding:5px 10px; border:1px solid var(--border); background:var(--card); color:var(--text); border-radius:6px; cursor:pointer; white-space:nowrap; }
 button:hover { background:var(--hover); }
@@ -2331,3 +2331,8 @@ body.win-maximized .win-btn .win-ic-restore{display:block}
 /* 整合 #345+#342：AI 面板 4 頁籤一列排滿，英/俄長標籤在頁籤內換行不裁切、不掉到第二列 */
 #ai-dock .ai-tabs{flex-wrap:nowrap}
 #ai-dock .ai-tab{flex:1 1 0;min-width:0;white-space:normal;word-break:normal;overflow-wrap:break-word;line-height:1.15}
+
+/* #358 Windows 內建字型：選單窄視窗不擠不裁切（select 可縮、文字省略） */
+#prop-font,.te-font,#ie-text-font{max-width:100%;min-width:0;text-overflow:ellipsis}
+.te-toolbar .te-font{flex:0 1 150px}
+#modal .v8-prefs .row select{min-width:0}
