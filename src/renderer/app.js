@@ -363,6 +363,7 @@ async function loadSource(name, bytes, path) {
    （新 id），插入目標文件；原文件保留不刪。存檔走既有 buildOutput，
    目標文件 sources 加入來源參照，頁面內容存檔後還在。書籤不跟著複製。 */
 let pageClipboard = null; // {name, items:[{page, source, formVals}]}
+let pageClipboardMarkerOk = false; /* 系統剪貼簿標記是否寫入成功（間歇性貼上真因之一） */
 function pageItemsFromDoc(d, indices) {
   return indices.filter(i => d.pages[i]).map(i => {
     const pg = JSON.parse(JSON.stringify(d.pages[i]));
@@ -456,13 +457,16 @@ function copyPagesToClipboard(indices) {
   pageClipboard = { name: d.name, items };
   /* 系統剪貼簿寫標記：Ctrl+V 時辨認是頁面剪貼簿；使用者之後複製
      外部圖片/文字標記就被蓋掉，不會誤貼頁面。 */
+  pageClipboardMarkerOk = false;
   if (window.api.clipboardText)
-    window.api.clipboardText('PWD-Editor頁面剪貼簿:' + items.length + '頁').catch(() => {});
+    window.api.clipboardText('PWD-Editor頁面剪貼簿:' + items.length + '頁')
+      .then(() => { pageClipboardMarkerOk = true; })
+      .catch(() => { pageClipboardMarkerOk = false; });
   status('已複製 ' + items.length + ' 頁（完整頁面含註解），切到其他 PDF 按 Ctrl+V 貼上');
   return items.length;
 }
 async function pastePagesFromClipboard(at) {
-  if (!pageClipboard) { status('尚未複製頁面：先在縮圖右鍵「複製所選頁面」'); return 0; }
+  if (!pageClipboard) { status('尚未複製頁面'); return 0; }
   return insertPageItems(pageClipboard.items, activeDoc,
     at == null ? current + 1 : at);
 }
@@ -2210,6 +2214,10 @@ function buildThumbs() {
       const sel = window.__thumbSel && window.__thumbSel.has(i)
         ? [...window.__thumbSel].sort((a, b) => a - b) : [i];
       const startX = e.clientX, startY = e.clientY;
+      /* 指標擷取：實機 WebView2 拖出縮圖範圍/原生拖曳介入時
+         pointermove/up 會遺失或 pointercancel，同文件重排就沒反應
+         （模擬事件測得過）。擷取後整個拖曳序列都收得到。 */
+      try { div.setPointerCapture(e.pointerId); } catch (err) {}
       let started = false, ghost = null, tabEl = null, thumbEl = null, after = false;
       const fromDoc = activeDoc; let hoverTab = -1, hoverTimer = null;
       const clearHi = () => {
@@ -2224,7 +2232,7 @@ function buildThumbs() {
           started = true;
           ghost = document.createElement('div');
           ghost.className = 'thumb-drag-ghost';
-          ghost.textContent = '複製 ' + sel.length + ' 頁到其他文件';
+          ghost.textContent = '拖曳 ' + sel.length + ' 頁';
           document.body.style.cursor = 'grabbing';
           document.body.appendChild(ghost);
           status('拖曳 ' + sel.length + ' 頁：放到其他文件分頁＝複製過去，放到縮圖之間＝改頁序');
@@ -2248,12 +2256,32 @@ function buildThumbs() {
           return;
         }
         hoverTab = -1; clearTimeout(hoverTimer);
+        /* 縮圖窗格邊緣自動捲動：拖到窗格上下緣可捲到遠處頁面 */
+        const pane = document.querySelector('#side-thumbs');
+        if (pane && under && under.closest && under.closest('#side-thumbs')) {
+          const pr = pane.getBoundingClientRect();
+          if (ev.clientY < pr.top + 40) pane.scrollTop -= 24;
+          else if (ev.clientY > pr.bottom - 40) pane.scrollTop += 24;
+        }
         thumbEl = under && under.closest ? under.closest('.thumb') : null;
-        if (thumbEl) {
+        if (!thumbEl && under && under.closest && under.closest('#side-thumbs')) {
+          /* 放在縮圖之間的空隙/最後一張下方也要能重排：以前只認
+             正好壓在縮圖上，空隙放開＝沒反應（實機回報真因之一）。
+             以最近縮圖中心判定插入位置。 */
+          const thumbs = [...document.querySelectorAll('.thumb')];
+          thumbEl = thumbs.find(t => {
+            const r = t.getBoundingClientRect();
+            return ev.clientY < r.top + r.height / 2;
+          }) || thumbs[thumbs.length - 1] || null;
+          if (thumbEl) {
+            const r = thumbEl.getBoundingClientRect();
+            after = ev.clientY > r.top + r.height / 2;
+          }
+        } else if (thumbEl) {
           const r = thumbEl.getBoundingClientRect();
           after = ev.clientY > r.top + r.height / 2;
-          thumbEl.classList.add(after ? 'drop-after' : 'drop-before');
         }
+        if (thumbEl) thumbEl.classList.add(after ? 'drop-after' : 'drop-before');
       };
       const onUp = async ev => {
         document.removeEventListener('pointermove', onMove, true);
@@ -2289,6 +2317,10 @@ function buildThumbs() {
           const at = Math.max(0, Math.min(pages.length, insertAt - before));
           pages.splice(at, 0, ...moved);
           current = at;
+          /* 多頁整批重排後，多選狀態跟著移到新位置，
+             否則選取框留在舊索引、指到別的頁（#374） */
+          if (window.__thumbSel) { window.__thumbSel.clear();
+            moved.forEach((_, k) => window.__thumbSel.add(at + k)); }
           refreshAll();
           status(moved.length > 1
             ? moved.length + ' 頁已移到第 ' + (at + 1) + ' 頁起'
@@ -2341,6 +2373,8 @@ function buildThumbs() {
       const at = Math.max(0, Math.min(pages.length, insertAt - before));
       pages.splice(at, 0, ...moved);
       current = at;
+      if (window.__thumbSel) { window.__thumbSel.clear();
+        moved.forEach((_, k) => window.__thumbSel.add(at + k)); }
       refreshAll();
       status(moved.length > 1
         ? moved.length + ' 頁已移到第 ' + (at + 1) + ' 頁起'
@@ -5832,15 +5866,102 @@ async function ocrItemsForExport(pg) {
   return items;
 }
 function blocksHaveContent(blocks) {
-  return (blocks || []).some(b => b && (b.text || (b.items && b.items.length) ||
+  return (blocks || []).some(b => b && (b.type === 'image' || b.text || (b.items && b.items.length) ||
     (b.rows && b.rows.some(r => r.some(c => String(c && c.text != null ? c.text : c || '').trim())))));
+}
+
+
+/* #387 第一期（不靠 AI）：匯出 Word/Excel 前量測格線/底色與內嵌圖片 */
+async function pageShapesForExport(pg) {
+  if (!pg || pg.blank || pg.imageDataUrl || !window.V8Layer || !window.V8Core) return [];
+  try {
+    const content = await window.V8Layer.pageContentString(pg);
+    return window.V8Core.buildContentTree(content).shapes || [];
+  } catch (e) { return []; }
+}
+async function pageImagesForExport(pg) {
+  if (!pg || pg.blank || pg.imageDataUrl || !sources[pg.src]) return [];
+  try {
+    const page = await sources[pg.src].doc.getPage(pg.srcIndex + 1);
+    const ops = await page.getOperatorList();
+    const OPS = pdfjsLib.OPS;
+    const paintFns = [OPS.paintImageXObject, OPS.paintInlineImageXObject,
+      OPS.paintImageXObjectRepeat].filter(fn => fn != null);
+    const mul = (m, n) => [m[0]*n[0]+m[2]*n[1], m[1]*n[0]+m[3]*n[1],
+      m[0]*n[2]+m[2]*n[3], m[1]*n[2]+m[3]*n[3],
+      m[0]*n[4]+m[2]*n[5]+m[4], m[1]*n[4]+m[3]*n[5]+m[5]];
+    let ctm = [1,0,0,1,0,0]; const stack = []; const placed = [];
+    ops.fnArray.forEach((fn, i) => {
+      const args = ops.argsArray[i] || [];
+      if (fn === OPS.save) stack.push(ctm.slice());
+      else if (fn === OPS.restore) ctm = stack.pop() || [1,0,0,1,0,0];
+      else if (fn === OPS.transform && args.length >= 6) ctm = mul(ctm, args.slice(0,6));
+      else if (paintFns.includes(fn) && args[0] != null) {
+        const corners = [[0,0],[1,0],[0,1],[1,1]].map(([x,y]) =>
+          [ctm[0]*x+ctm[2]*y+ctm[4], ctm[1]*x+ctm[3]*y+ctm[5]]);
+        const xs = corners.map(c=>c[0]), ys = corners.map(c=>c[1]);
+        placed.push({ ref: args[0], x: Math.min(...xs), y: Math.min(...ys),
+          w: Math.max(...xs)-Math.min(...xs), h: Math.max(...ys)-Math.min(...ys) });
+      }
+    });
+    const vs = pageViewSize(pg);
+    const out = [];
+    for (const pl of placed.slice(0, 20)) {
+      /* 略過小圖示與整頁掃描背景（避免與 OCR 文字重複整頁圖） */
+      if (pl.w < 24 || pl.h < 18) continue;
+      if (pl.w > vs.baseW * 0.92 && pl.h > vs.baseH * 0.92) continue;
+      const img = await new Promise(res => {
+        if (pl.ref && typeof pl.ref === 'object') return res(pl.ref);
+        let done = false;
+        const finish = v => { if (!done) { done = true; res(v || null); } };
+        setTimeout(() => finish(null), 4000);
+        try {
+          const store = (page.commonObjs && page.commonObjs.has(pl.ref))
+            ? page.commonObjs : page.objs;
+          store.get(pl.ref, finish);
+        } catch (e) { finish(null); }
+      });
+      if (!img || !img.width || !img.height) continue;
+      const canvas = document.createElement('canvas');
+      canvas.width = img.width; canvas.height = img.height;
+      const ctx = canvas.getContext('2d');
+      if (img.bitmap) ctx.drawImage(img.bitmap, 0, 0);
+      else if (img.data && img.data.length) {
+        const total = img.width * img.height;
+        const imageData = ctx.createImageData(img.width, img.height);
+        const ch = Math.max(1, Math.round(img.data.length / total));
+        for (let px = 0; px < total; px++) {
+          const si = px * ch, o = px * 4;
+          imageData.data[o] = img.data[si];
+          imageData.data[o+1] = ch > 1 ? img.data[si+1] : img.data[si];
+          imageData.data[o+2] = ch > 2 ? img.data[si+2] : img.data[si];
+          imageData.data[o+3] = ch > 3 ? img.data[si+3] : 255;
+        }
+        ctx.putImageData(imageData, 0, 0);
+      } else continue;
+      out.push({ type: 'image', dataUrl: canvas.toDataURL('image/png'),
+        w: pl.w, h: pl.h, y: pl.y + pl.h });
+    }
+    return out;
+  } catch (e) { return []; }
 }
 
 async function extractAllBlocks(indices) {
   const out = [];
   for (const i of indices) {
-    const { items } = await pageText(pages[i]);
-    out.push(window.V7Core ? window.V7Core.itemsToBlocks(items) : []);
+    const pg = pages[i];
+    const { items } = await pageText(pg);
+    const vs = pageViewSize(pg);
+    const shapes = await pageShapesForExport(pg);
+    let blocks = window.V7Core
+      ? window.V7Core.itemsToBlocks(items, { shapes, pageW: vs.baseW }) : [];
+    /* 內嵌圖片照頁面位置插入區塊順序（#387 Word 嵌圖） */
+    const imgs = await pageImagesForExport(pg);
+    if (imgs.length) {
+      blocks = blocks.concat(imgs)
+        .sort((a, b) => (b.y || 0) - (a.y || 0));
+    }
+    out.push(blocks);
   }
   return out;
 }
@@ -6326,8 +6447,11 @@ async function copySelectedImage() {
 async function pasteClipboardAt(pageIdx, px, py) {
   if (!pages.length) { status('請先開啟 PDF'); return null; }
   const clip = await window.api.clipboardRead().catch(() => null);
-  /* #353 Ctrl+V 跨分頁貼頁面：標記在或系統剪貼簿空且有頁面剪貼簿 */
-  if (pageClipboard && (!clip || (!clip.imageDataUrl &&
+  /* #353 Ctrl+V 跨分頁貼頁面全域穩定：標記在、系統剪貼簿空、
+     或標記當初寫入失敗（系統剪貼簿留著舊文字會誤判成外部複製，
+     間歇性貼不到頁面）都貼頁面。標記寫入成功後系統剪貼簿變成
+     其他圖片/文字＝使用者後來複製了外部內容，貼那個。 */
+  if (pageClipboard && (!pageClipboardMarkerOk || !clip || (!clip.imageDataUrl &&
       (!(clip.text || '').trim() || (clip.text || '').startsWith('PWD-Editor頁面剪貼簿:'))))) {
     return pastePagesFromClipboard(current + 1);
   }
@@ -6720,6 +6844,423 @@ const actions = {
     metadata.subject = $('#prop-subject').value;
     metadata.keywords = $('#prop-kw').value;
     status('文件屬性已更新，另存新檔時生效');
+  },
+  /* 頁面屬性（右鍵縮圖）：尺寸/方向/旋轉/頁面框/註解與表單數/真實預覽。
+     顯示在既有內建屬性面板（#props），不另開對話框；旋轉隨選即時套用。 */
+  pageProperties: async (idx) => {
+    if (!needDoc()) return;
+    const i = (idx == null || !pages[idx]) ? current : idx;
+    const pg = pages[i], vs = pageViewSize(pg);
+    const mm = v => (v * 25.4 / 72).toFixed(1);
+    const paper = [[210,297,'A4'],[297,420,'A3'],[148,210,'A5'],[216,279,'Letter'],[216,356,'Legal']]
+      .find(z => Math.abs(mm(vs.w)-z[0])<2 && Math.abs(mm(vs.h)-z[1])<2);
+    let boxes = null;
+    try {
+      if (!pg.blank && sources[pg.src]) {
+        const doc = await PDFLib.PDFDocument.load(sources[pg.src].bytes.slice(), { ignoreEncryption: true });
+        const page = doc.getPage(pg.srcIndex);
+        boxes = { MediaBox: page.getMediaBox(), CropBox: page.getCropBox(),
+          TrimBox: page.getTrimBox(), BleedBox: page.getBleedBox(), ArtBox: page.getArtBox() };
+      }
+    } catch (e) { boxes = null; }
+    if (!boxes) {
+      const b = { x: vs.ox || 0, y: vs.oy || 0, width: vs.baseW, height: vs.baseH };
+      boxes = { MediaBox: b, CropBox: b, TrimBox: b, BleedBox: b, ArtBox: b };
+    }
+    if (pg.crop) boxes.CropBox = { x: pg.crop.x, y: pg.crop.y, width: pg.crop.w, height: pg.crop.h };
+    const boxRow = name => {
+      const b = boxes[name], same = name !== 'CropBox' &&
+        ['x','y','width','height'].every(k => Math.abs(b[k]-boxes.CropBox[k]) < 0.5);
+      return '<div class="row"><label>' + name + '</label><span>' +
+        (same ? '同 CropBox' : mm(b.x) + ', ' + mm(b.y) + ' — ' + mm(b.width) + ' × ' + mm(b.height) + ' mm') +
+        '</span></div>';
+    };
+    const fieldCount = (!pg.blank && sources[pg.src] ? (sources[pg.src].fields || []) : [])
+      .filter(fl => (fl.widgets || []).some(w => w.pageIndex === pg.srcIndex)).length;
+    let preview = '';
+    try {
+      const { canvas } = await renderPageToCanvas(pg, Math.min(0.5, 260 / vs.w));
+      preview = canvas.toDataURL('image/png');
+    } catch (e) { preview = ''; }
+    const rotOpts = [0,90,180,270].map(r =>
+      '<option value="' + r + '"' + (vs.rot === r ? ' selected' : '') + '>' + r + '°</option>').join('');
+    /* wang 指定：用之前內建的屬性面板顯示，不另開對話框。 */
+    const panel = $('#props'), body = $('#props-body');
+    const badge = document.querySelector('.props-badge');
+    if (badge) badge.textContent = '頁面屬性 — 第 ' + (i + 1) + ' 頁';
+    body.innerHTML =
+      '<div class="props-sec">頁面</div>' +
+      '<div class="row"><label>頁面大小</label><span>' + mm(vs.w) + ' × ' + mm(vs.h) + ' mm' +
+        (paper ? '（' + paper[2] + '）' : '') + '</span></div>' +
+      '<div class="row"><label>點數尺寸</label><span>' + Math.round(vs.w) + ' × ' + Math.round(vs.h) + ' pt</span></div>' +
+      '<div class="row"><label>方向</label><span>' + (vs.w > vs.h ? '橫式' : '直式') + '</span></div>' +
+      '<div class="row"><label>旋轉角度</label><select id="pp-rot">' + rotOpts + '</select></div>' +
+      '<div class="row"><label>註解數量</label><span>' + (pg.anns || []).length + '</span></div>' +
+      '<div class="row"><label>表單欄位</label><span>' + fieldCount + '</span></div>' +
+      '<div class="props-sec">頁面框（mm）</div>' +
+      ['MediaBox','CropBox','TrimBox','BleedBox','ArtBox'].map(boxRow).join('') +
+      (pg.crop || pg.margins ? '<p class="hint">含尚未另存的裁切設定，另存時生效。</p>' : '') +
+      (preview ? '<div class="props-sec">真實頁面預覽</div><img alt="真實頁面預覽" src="' + preview + '" style="max-width:100%;border:1px solid #c9d3e0">' : '') +
+      '<div class="row"><button id="pp-crop" type="button">裁切頁面…</button>' +
+      '<button id="pp-resize" type="button">調整頁面尺寸…</button></div>';
+    panel.hidden = false;
+    $('#pp-rot').addEventListener('change', e => {
+      const sel = parseInt(e.target.value, 10);
+      if (!isNaN(sel) && sel !== vs.rot) {
+        const baseRot = ((vs.rot - (pg.rot || 0)) % 360 + 360) % 360;
+        pageOp(() => { pg.rot = ((sel - baseRot) % 360 + 360) % 360; },
+          '第 ' + (i + 1) + ' 頁旋轉角度已改為 ' + sel + '°');
+        actions.pageProperties(i);
+      }
+    });
+    $('#pp-crop').onclick = () => { goPage(i); actions.cropSplit('crop'); };
+    $('#pp-resize').onclick = () => { goPage(i); if (actions.v6Normalize) actions.v6Normalize(); };
+  },
+  /* 裁切／分割頁面（#381，設計 v5）：同一對話框兩分頁。
+     邊距裁切：手動邊距／去白邊、套用到頁面框、真實預覽拖框。
+     X/Y 線分割：快速切塊、切一半可疊加、按鈕新增線（各最多 10 條）、
+     線條可拖拉、右鍵線條刪除；每塊變一頁、保持原尺寸不縮放。 */
+  cropSplit: async (startTab) => {
+    if (!needDoc()) return;
+    const C = window.CropSplitCore;
+    if (!C) { status('裁切／分割核心未載入'); return; }
+    const pg = curPage(), vs = pageViewSize(pg);
+    const mmOf = pt => pt * 25.4 / 72, ptOf = mm => mm * 72 / 25.4;
+    let preview = '', scanCanvas = null;
+    try {
+      const r = await renderPageToCanvas(pg, Math.min(1.2, 560 / vs.w));
+      scanCanvas = r.canvas;
+      preview = scanCanvas.toDataURL('image/png');
+    } catch (e) { preview = ''; }
+    const st = { tab: startTab === 'split' ? 'split' : 'crop',
+      mg: { left: 10, right: 10, top: 10, bottom: 10 },
+      x: [0.5], y: [0.5] };
+    const num = (id, label, v) =>
+      '<div class="row"><label>' + label + '</label>' +
+      '<input id="' + id + '" type="number" min="0" step="0.5" value="' + v + '" style="width:80px"> mm</div>';
+    const body =
+      '<div style="display:flex;justify-content:flex-end;gap:6px;margin-bottom:6px">' +
+      '<button id="cs-max" type="button" title="還原／最大化">☐</button>' +
+      '<button id="cs-close" type="button" title="關閉">✕</button></div>' +
+      '<div style="display:flex;gap:18px;align-items:flex-start">' +
+      '<div style="flex:1;min-width:300px">' +
+      '<div class="row seg" id="cs-tabs">' +
+      '<button type="button" data-tab="crop">邊距裁切</button>' +
+      '<button type="button" data-tab="split">X／Y 線分割</button></div>' +
+      '<div id="cs-pane-crop">' +
+      '<div class="row"><label>裁切方式</label><select id="cs-mode">' +
+      '<option value="manual">手動邊距</option><option value="white">去白邊</option></select></div>' +
+      num('cs-mg-l', '左邊距', 10) + num('cs-mg-r', '右邊距', 10) +
+      num('cs-mg-t', '上邊距', 10) + num('cs-mg-b', '下邊距', 10) +
+      '<div class="row"><label>套用到框</label><select id="cs-box">' +
+      ['CropBox', 'MediaBox', 'TrimBox', 'BleedBox', 'ArtBox']
+        .map(b => '<option value="' + b + '">' + b + '</option>').join('') + '</select></div>' +
+      '<label class="chk"><input id="cs-showboxes" type="checkbox"> 顯示所有頁面框</label> ' +
+      '<label class="chk"><input id="cs-ratio" type="checkbox"> 保持比例</label><br>' +
+      '<label class="chk"><input id="cs-remove" type="checkbox"> 移除框外內容</label> ' +
+      '<label class="chk"><input id="cs-fitsize" type="checkbox"> 頁面大小配合裁切</label><br>' +
+      '<label class="chk"><input id="cs-zero" type="checkbox"> MediaBox 原點歸零</label>' +
+      '<div class="row" style="margin-top:8px">' +
+      '<button id="cs-mg-zero" type="button">邊距歸零</button>' +
+      '<button id="cs-mg-restore" type="button">還原</button>' +
+      '<button id="cs-mg-white" type="button">設為白邊</button></div>' +
+      '<p class="hint">預覽框可拖拉四邊調整；移除框外內容為視覺蓋除，機密內容請用遮蔽。</p>' +
+      '</div>' +
+      '<div id="cs-pane-split" hidden>' +
+      '<p><b>快速切塊</b></p><div class="row" id="cs-quick">' +
+      [2, 4, 6, 9].map(n => '<button type="button" data-n="' + n + '">' + n + ' 塊</button>').join('') +
+      '<button type="button" data-n="0">自訂</button></div>' +
+      '<p><b>切中間一半（可疊加）</b></p><div class="row">' +
+      '<button id="cs-half-x" type="button">X 軸切一半</button>' +
+      '<button id="cs-half-y" type="button">Y 軸切一半</button></div>' +
+      '<p class="hint">X：左右分一半　Y：上下分一半；兩個一起按 → 十字切成 4 塊</p>' +
+      '<p><b>新增線條（按鈕）</b></p><div class="row">' +
+      '<button id="cs-add-x" type="button">＋ 新增垂直線 (X)</button>' +
+      '<button id="cs-add-y" type="button">＋ 新增水平線 (Y)</button></div>' +
+      '<p class="hint">X、Y 各最多 10 條；新增後拖拉移動位置<br>' +
+      '刪除線條：在該線條上按右鍵 → 刪除線條</p>' +
+      '<div class="row"><button id="cs-dist" type="button">平均分配</button>' +
+      '<button id="cs-clear" type="button">清除全部線條</button></div>' +
+      '<p id="cs-result" style="font-weight:bold"></p>' +
+      '<p class="hint">切完後：每塊變成一頁 PDF，保持原尺寸、不放大也不縮小；' +
+      '要改尺寸，請再用「調整頁面尺寸」功能自己調整。</p>' +
+      '</div>' +
+      '<fieldset style="margin-top:10px"><legend>頁面範圍</legend>' +
+      '<div class="row"><label>範圍</label><select id="cs-range-kind">' +
+      '<option value="current">目前頁面</option><option value="all">全部頁面</option>' +
+      '<option value="custom">自訂</option></select>' +
+      '<input id="cs-range" type="text" placeholder="如 1-3,5" style="width:110px"></div>' +
+      '<div class="row"><label>子集</label><select id="cs-subset">' +
+      '<option value="all">全部</option><option value="odd">奇數頁</option>' +
+      '<option value="even">偶數頁</option></select></div></fieldset>' +
+      '</div>' +
+      '<div style="flex:1;min-width:300px;text-align:center">' +
+      '<p><b>真實 PDF 即時預覽</b>（第 ' + (current + 1) + ' 頁）</p>' +
+      '<div id="cs-preview" style="position:relative;display:inline-block;max-width:100%;' +
+      'border:1px solid #8aa;touch-action:none;user-select:none">' +
+      (preview ? '<img id="cs-img" alt="真實頁面預覽" src="' + preview +
+        '" style="display:block;max-width:100%;max-height:62vh" draggable="false">' : '') +
+      '<div id="cs-overlay" style="position:absolute;inset:0"></div></div>' +
+      '<p class="hint" id="cs-preview-hint"></p></div></div>';
+    let maximized = false;
+    const ok = await showModal('裁切／分割頁面', body, '確定',
+      { wide: true,
+        resizable: { storageKey: 'cropSplitModalSize', minW: 820, minH: 560,
+          defaultW: 1040, defaultH: 720 },
+        onShow: () => {
+          const $id = id => document.getElementById(id);
+          const overlay = $id('cs-overlay'), wrap = $id('cs-preview');
+          const readMg = () => {
+            st.mg = { left: +$id('cs-mg-l').value || 0, right: +$id('cs-mg-r').value || 0,
+              top: +$id('cs-mg-t').value || 0, bottom: +$id('cs-mg-b').value || 0 };
+          };
+          const writeMg = () => {
+            $id('cs-mg-l').value = st.mg.left.toFixed(1);
+            $id('cs-mg-r').value = st.mg.right.toFixed(1);
+            $id('cs-mg-t').value = st.mg.top.toFixed(1);
+            $id('cs-mg-b').value = st.mg.bottom.toFixed(1);
+          };
+          const draw = () => {
+            overlay.innerHTML = '';
+            document.querySelectorAll('#cs-tabs button').forEach(b =>
+              b.classList.toggle('on', b.dataset.tab === st.tab));
+            $id('cs-pane-crop').hidden = st.tab !== 'crop';
+            $id('cs-pane-split').hidden = st.tab !== 'split';
+            if (st.tab === 'crop') {
+              readMg();
+              const l = ptOf(st.mg.left) / vs.w * 100, r = ptOf(st.mg.right) / vs.w * 100;
+              const t = ptOf(st.mg.top) / vs.h * 100, b = ptOf(st.mg.bottom) / vs.h * 100;
+              const frame = document.createElement('div');
+              frame.style.cssText = 'position:absolute;border:2px solid #e65100;' +
+                'background:rgba(230,81,0,.08);left:' + l + '%;right:' + r +
+                '%;top:' + t + '%;bottom:' + b + '%';
+              overlay.appendChild(frame);
+              if ($id('cs-showboxes').checked) {
+                ['MediaBox', 'CropBox', 'TrimBox', 'BleedBox', 'ArtBox'].forEach((bn, i) => {
+                  const bx = document.createElement('div');
+                  const inset = i * 1.2;
+                  bx.style.cssText = 'position:absolute;pointer-events:none;' +
+                    'border:1px dashed ' + ['#888', '#e65100', '#2f6fed', '#0a0', '#a0a'][i] +
+                    ';left:' + inset + '%;right:' + inset + '%;top:' + inset +
+                    '%;bottom:' + inset + '%';
+                  bx.innerHTML = '<span style="font-size:10px;background:#fff">' + bn + '</span>';
+                  overlay.appendChild(bx);
+                });
+              }
+              [['left', l], ['right', 100 - r], ['top', t], ['bottom', 100 - b]]
+                .forEach(([side, pos]) => {
+                  const hnd = document.createElement('div');
+                  const vert = side === 'left' || side === 'right';
+                  hnd.title = '拖拉調整邊距';
+                  hnd.style.cssText = 'position:absolute;background:#e65100;z-index:3;' +
+                    (vert ? 'top:0;bottom:0;width:8px;margin-left:-4px;left:' + pos + '%;cursor:ew-resize'
+                          : 'left:0;right:0;height:8px;margin-top:-4px;top:' + pos + '%;cursor:ns-resize');
+                  hnd.addEventListener('pointerdown', e => {
+                    e.preventDefault(); hnd.setPointerCapture(e.pointerId);
+                    const rect = wrap.getBoundingClientRect();
+                    const move = ev => {
+                      const fx = (ev.clientX - rect.left) / rect.width;
+                      const fy = (ev.clientY - rect.top) / rect.height;
+                      const old = Object.assign({}, st.mg);
+                      if (side === 'left') st.mg.left = Math.max(0, mmOf(fx * vs.w));
+                      if (side === 'right') st.mg.right = Math.max(0, mmOf((1 - fx) * vs.w));
+                      if (side === 'top') st.mg.top = Math.max(0, mmOf(fy * vs.h));
+                      if (side === 'bottom') st.mg.bottom = Math.max(0, mmOf((1 - fy) * vs.h));
+                      if ($id('cs-ratio').checked && old[side] > 0) {
+                        const k = st.mg[side] / old[side];
+                        ['left', 'right', 'top', 'bottom'].forEach(s2 => {
+                          if (s2 !== side) st.mg[s2] = old[s2] * k;
+                        });
+                      }
+                      writeMg(); draw();
+                    };
+                    const up = () => {
+                      hnd.removeEventListener('pointermove', move);
+                      hnd.removeEventListener('pointerup', up);
+                    };
+                    hnd.addEventListener('pointermove', move);
+                    hnd.addEventListener('pointerup', up);
+                  });
+                  overlay.appendChild(hnd);
+                });
+              $id('cs-preview-hint').textContent = '拖拉橘框四邊調整裁切範圍';
+            } else {
+              const cs = C.cells(st.x, st.y);
+              cs.forEach(cell => {
+                const badge = document.createElement('div');
+                badge.textContent = cell.n;
+                badge.style.cssText = 'position:absolute;width:22px;height:22px;' +
+                  'border-radius:50%;background:#14549e;color:#fff;font-weight:bold;' +
+                  'display:flex;align-items:center;justify-content:center;pointer-events:none;' +
+                  'left:calc(' + (cell.x0 * 100) + '% + 6px);top:calc(' + (cell.y0 * 100) + '% + 6px)';
+                overlay.appendChild(badge);
+              });
+              const lineEl = (axis, frac, idx) => {
+                const el = document.createElement('div');
+                el.title = (axis === 'x' ? 'X ' : 'Y ') + Math.round(frac * 100) +
+                  '%（拖拉移動，右鍵刪除線條）';
+                el.style.cssText = 'position:absolute;background:#f60;z-index:3;' +
+                  (axis === 'x'
+                    ? 'top:0;bottom:0;width:6px;margin-left:-3px;left:' + (frac * 100) + '%;cursor:ew-resize'
+                    : 'left:0;right:0;height:6px;margin-top:-3px;top:' + (frac * 100) + '%;cursor:ns-resize');
+                const tag = document.createElement('span');
+                tag.textContent = (axis === 'x' ? 'X ' : 'Y ') + Math.round(frac * 100) + '%';
+                tag.style.cssText = 'position:absolute;background:#fff;border:1px solid #f60;' +
+                  'color:#c40;font-size:11px;padding:0 4px;border-radius:8px;white-space:nowrap;' +
+                  (axis === 'x' ? 'top:6px;left:6px' : 'right:6px;top:-22px');
+                el.appendChild(tag);
+                el.addEventListener('contextmenu', e => {
+                  e.preventDefault(); e.stopPropagation();
+                  st[axis] = C.removeLine(st[axis], idx);
+                  status('已刪除線條');
+                  draw();
+                });
+                el.addEventListener('pointerdown', e => {
+                  if (e.button !== 0) return;
+                  e.preventDefault(); el.setPointerCapture(e.pointerId);
+                  const rect = wrap.getBoundingClientRect();
+                  const move = ev => {
+                    const f = axis === 'x'
+                      ? (ev.clientX - rect.left) / rect.width
+                      : (ev.clientY - rect.top) / rect.height;
+                    st[axis][idx] = Math.max(0.01, Math.min(0.99, f));
+                    st[axis] = C.sortLines(st[axis]);
+                    draw();
+                  };
+                  const up = () => {
+                    el.removeEventListener('pointermove', move);
+                    el.removeEventListener('pointerup', up);
+                  };
+                  el.addEventListener('pointermove', move);
+                  el.addEventListener('pointerup', up);
+                });
+                overlay.appendChild(el);
+              };
+              st.x.forEach((f, i) => lineEl('x', f, i));
+              st.y.forEach((f, i) => lineEl('y', f, i));
+              $id('cs-half-x').textContent = (C.hasHalf(st.x) ? '✓ ' : '') + 'X 軸切一半';
+              $id('cs-half-y').textContent = (C.hasHalf(st.y) ? '✓ ' : '') + 'Y 軸切一半';
+              $id('cs-result').textContent = '結果：' + (st.x.length + 1) + ' × ' +
+                (st.y.length + 1) + '，共 ' + cs.length + ' 塊（每塊變一頁）';
+              $id('cs-preview-hint').textContent = '線條可拖拉微調；右鍵線條可刪除';
+            }
+          };
+          document.querySelectorAll('#cs-tabs button').forEach(b =>
+            b.onclick = () => { st.tab = b.dataset.tab; draw(); });
+          ['cs-mg-l', 'cs-mg-r', 'cs-mg-t', 'cs-mg-b', 'cs-showboxes']
+            .forEach(id => $id(id).addEventListener('input', draw));
+          const setWhite = () => {
+            if (!scanCanvas) { status('預覽未就緒，無法去白邊'); return; }
+            const ctx = scanCanvas.getContext('2d');
+            const data = ctx.getImageData(0, 0, scanCanvas.width, scanCanvas.height).data;
+            const wm = C.whiteMargins(data, scanCanvas.width, scanCanvas.height);
+            if (!wm) { status('本頁找不到內容，白邊未套用'); return; }
+            st.mg = { left: mmOf(wm.left * vs.w), right: mmOf(wm.right * vs.w),
+              top: mmOf(wm.top * vs.h), bottom: mmOf(wm.bottom * vs.h) };
+            writeMg(); draw();
+          };
+          $id('cs-mode').onchange = e => { if (e.target.value === 'white') setWhite(); };
+          $id('cs-mg-white').onclick = setWhite;
+          $id('cs-mg-zero').onclick = () => {
+            st.mg = { left: 0, right: 0, top: 0, bottom: 0 }; writeMg(); draw();
+          };
+          $id('cs-mg-restore').onclick = () => {
+            st.mg = { left: 10, right: 10, top: 10, bottom: 10 }; writeMg(); draw();
+          };
+          document.querySelectorAll('#cs-quick button').forEach(b =>
+            b.onclick = () => {
+              const q = C.quickBlocks(+b.dataset.n);
+              if (q) { st.x = q.x; st.y = q.y; }
+              draw();
+            });
+          $id('cs-half-x').onclick = () => { st.x = C.toggleHalf(st.x).lines; draw(); };
+          $id('cs-half-y').onclick = () => { st.y = C.toggleHalf(st.y).lines; draw(); };
+          $id('cs-add-x').onclick = () => {
+            const r = C.addLine(st.x);
+            if (!r) { status('X 線條已達最多 10 條'); return; }
+            st.x = r; draw();
+          };
+          $id('cs-add-y').onclick = () => {
+            const r = C.addLine(st.y);
+            if (!r) { status('Y 線條已達最多 10 條'); return; }
+            st.y = r; draw();
+          };
+          $id('cs-dist').onclick = () => {
+            st.x = C.distribute(st.x); st.y = C.distribute(st.y); draw();
+          };
+          $id('cs-clear').onclick = () => { st.x = []; st.y = []; draw(); };
+          $id('cs-close').onclick = () => $('#modal-cancel').click();
+          $id('cs-max').onclick = () => {
+            const modal = $('#modal');
+            maximized = !maximized;
+            modal.style.width = maximized ? '98vw' : '';
+            modal.style.height = maximized ? '96vh' : '';
+            draw();
+          };
+          draw();
+        } });
+    if (!ok) return;
+    const $id = id => document.getElementById(id);
+    const kind = $id('cs-range-kind').value;
+    const idx = C.rangeIndices(kind === 'custom' ? $id('cs-range').value : kind,
+      pages.length, $id('cs-subset').value, current);
+    if (!idx.length) { status('頁面範圍沒有頁面，未套用'); return; }
+    if (st.tab === 'crop') {
+      const mgPt = { left: ptOf(st.mg.left), right: ptOf(st.mg.right),
+        top: ptOf(st.mg.top), bottom: ptOf(st.mg.bottom) };
+      const box = $id('cs-box').value;
+      pushHistory();
+      idx.forEach(i => {
+        const p = pages[i];
+        p.crop = C.marginsToCrop(mgPt, pageViewSize(p));
+        p.cropBoxes = [box];
+        p.cropRemoveOutside = $id('cs-remove').checked;
+        p.cropFitSize = $id('cs-fitsize').checked;
+        p.cropZeroOrigin = $id('cs-zero').checked;
+        delete p.margins;
+      });
+      refreshAll();
+      status('裁切已套用到 ' + idx.length + ' 頁（' + box + '），另存時生效');
+      return;
+    }
+    const cs = C.cells(st.x, st.y);
+    if (cs.length < 2) { status('至少要一條線才能分割'); return; }
+    const skipped = idx.filter(i => pages[i].imageDataUrl).length;
+    const targetIdx = idx.filter(i => !pages[i].imageDataUrl);
+    if (!targetIdx.length) { status('所選頁面為圖片頁，無法分割'); return; }
+    pushHistory();
+    const r = C.splitPageList(pages, targetIdx, st.x, st.y,
+      p => pageViewSize(p),
+      (p, cell, v) => {
+        const np = JSON.parse(JSON.stringify(p));
+        np.id = uid++;
+        const crop = C.viewRectToPdfCrop(cell, v);
+        np.crop = crop;
+        np.cropBoxes = ['CropBox', 'MediaBox', 'TrimBox', 'BleedBox', 'ArtBox'];
+        delete np.margins; delete np.targetSize; delete np.pageScale;
+        delete np.cropRemoveOutside; delete np.cropFitSize; delete np.cropZeroOrigin;
+        if (np.blank) {
+          np.w = (cell.x1 - cell.x0) * v.w;
+          np.h = (cell.y1 - cell.y0) * v.h;
+          np.crop = { x: 0, y: 0, w: np.w, h: np.h };
+          np.anns = (np.anns || []).map(a => Object.assign({}, a,
+            { id: uid++, x: (a.x || 0) - crop.x, y: (a.y || 0) - crop.y }));
+        } else {
+          np.anns = (np.anns || [])
+            .filter(a => a.x == null ||
+              (a.x + (a.w || 0) > crop.x && a.x < crop.x + crop.w &&
+               a.y + (a.h || 0) > crop.y && a.y < crop.y + crop.h))
+            .map(a => Object.assign({}, a, { id: uid++ }));
+        }
+        return np;
+      });
+    pages = r.pages;
+    if (extras.bookmarks && extras.bookmarks.length)
+      extras.bookmarks = C.bookmarkShift(extras.bookmarks, targetIdx, cs.length);
+    refreshAll(); buildAnnotList(); renderOutline(); updateProps();
+    status('已分割 ' + targetIdx.length + ' 頁，每頁 ' + cs.length +
+      ' 塊，共 ' + pages.length + ' 頁（每塊保持原尺寸）' +
+      (skipped ? '；圖片頁略過 ' + skipped + ' 頁' : ''));
   },
   createBlank: createBlankDocument,
   createImages: createFromImages,
@@ -7420,6 +7961,20 @@ Object.assign(actions, {
   copyPagesToDoc: (indices, toIdx, insertAt) =>
     copyPagesToDoc(activeDoc, indices && indices.length ? indices : [current], toIdx, insertAt),
   hasPageClipboard: () => !!pageClipboard,
+  /* 刪除多頁（縮圖多選＋右鍵/Delete鍵）：至少保留一頁，可 Ctrl+Z 復原 */
+  deletePages: (indices) => {
+    const sel = [...new Set(indices && indices.length ? indices : [current])]
+      .filter(i => pages[i]).sort((a, b) => a - b);
+    if (!sel.length) return 0;
+    if (sel.length >= pages.length) { status('不能刪除全部頁面，至少保留一頁'); return 0; }
+    pushHistory();
+    sel.slice().reverse().forEach(i => pages.splice(i, 1));
+    current = Math.max(0, Math.min(pages.length - 1, sel[0]));
+    selectedId = null; multiSel.clear(); selection = null;
+    markDirty(); refreshAll(); buildFormPanel(); buildAnnotList(); updateProps();
+    status('已刪除 ' + sel.length + ' 頁，目前共 ' + pages.length + ' 頁（可 Ctrl+Z 復原）');
+    return sel.length;
+  },
   delpage: () => {
     if (pages.length <= 1) { status('只剩一頁，不能再刪'); return; }
     pageOp(() => pages.splice(current, 1), '已刪除本頁');
@@ -8507,7 +9062,10 @@ Object.assign(actions, {
       status('Word 匯出失敗：這份 PDF 沒有文字層，AI/OCR 也辨識不到內容，未產生空檔。請啟動視覺模型後再試。');
       return;
     }
-    const bytes = await window.V7Core.buildDocxLayout(window.JSZip, blocks, metadata.title || '文件');
+    const pageSizes = sel.idx.map(i => { const vs = pageViewSize(pages[i]);
+      return { w: vs.baseW, h: vs.baseH }; });
+    const bytes = await window.V7Core.buildDocxLayout(window.JSZip, blocks,
+      metadata.title || '文件', { pageSizes });
     const saved = await window.api.saveFile(bytes, defaultSaveName('').replace(/\.pdf$/, '.docx'));
     status(saved ? 'Word 已匯出' + aiNote + '：' + saved : '已取消');
   },
@@ -8524,7 +9082,8 @@ Object.assign(actions, {
       const vs = pageViewSize(pg);
       const { items } = await pageText(pg);
       const C = window.AiConvertCore;
-      let sheet = C ? C.itemsToSheet(items, { pageW: vs.baseW }) : null;
+      const shapes = await pageShapesForExport(pg);
+      let sheet = C ? C.itemsToSheet(items, { pageW: vs.baseW, shapes }) : null;
       if (!sheet || !sheet.plainRows.some(r => r.some(c => c))) sheet = null;
       if (sel.useAi) {
         status('AI 辨識版面中（第 ' + (i + 1) + ' 頁）…');
@@ -8941,6 +9500,7 @@ function bindUI() {
       if (k === 'o') { e.preventDefault(); openFlow(false); }
       else if (k === 's') { e.preventDefault(); if (e.shiftKey) actions.saveAs(); else actions.save(); }
       else if (k === 'f') { e.preventDefault(); showSide('search'); $('#search-input').focus(); }
+      else if (k === 't' && e.shiftKey) { e.preventDefault(); actions.cropSplit('crop'); }
       else if (k === 'z') { e.preventDefault(); undo(); }
       else if (k === 'y') { e.preventDefault(); redo(); }
       else if (k === 'c' && selection) { e.preventDefault(); actions.copySel(); }
