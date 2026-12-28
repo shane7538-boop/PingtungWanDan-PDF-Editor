@@ -1749,14 +1749,20 @@
       if (pg.targetSize && pg.targetSize.w > 0 && pg.targetSize.h > 0) {
         // 正規化：內容等比縮放至目標尺寸並置中，頁面框改為目標尺寸
         try {
-          var cur = page.getSize();
-          var fit = Math.min(pg.targetSize.w / cur.width, pg.targetSize.h / cur.height);
-          if (Math.abs(fit - 1) > 0.001 && page.scaleContent) page.scaleContent(fit, fit);
-          if (page.translateContent) {
-            page.translateContent((pg.targetSize.w - cur.width * fit) / 2,
-            (pg.targetSize.h - cur.height * fit) / 2);
+          var cur = page.getSize(), ts = pg.targetSize;
+          var sx = 1, sy = 1;
+          if (ts.scaleContent !== false) {
+            sx = ts.w / cur.width; sy = ts.h / cur.height;
+            if (ts.keepRatio !== false) { var fit = Math.min(sx, sy); sx = fit; sy = fit; }
           }
-          page.setSize(pg.targetSize.w, pg.targetSize.h);
+          if ((Math.abs(sx - 1) > 0.001 || Math.abs(sy - 1) > 0.001) && page.scaleContent)
+            page.scaleContent(sx, sy);
+          if (page.translateContent) {
+            page.translateContent((ts.w - cur.width * sx) / 2 + (ts.offsetX || 0),
+              (ts.h - cur.height * sy) / 2 - (ts.offsetY || 0));
+          }
+          page.setSize(ts.w, ts.h);
+          if (ts.zeroOrigin && page.setMediaBox) page.setMediaBox(0, 0, ts.w, ts.h);
         } catch (e) { if (opts.onWarning) opts.onWarning('頁面正規化失敗：' + e.message); }
       }
       if (pg.crop) {
