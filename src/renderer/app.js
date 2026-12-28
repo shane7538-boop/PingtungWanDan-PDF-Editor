@@ -7006,7 +7006,7 @@ const actions = {
     const mmOf = pt => pt * 25.4 / 72, ptOf = mm => mm * 72 / 25.4;
     let preview = '', scanCanvas = null;
     try {
-      const r = await renderPageToCanvas(pg, Math.min(1.2, 560 / vs.w));
+      const r = await renderPageToCanvas(pg, Math.min(3, 1600 / Math.max(vs.w, vs.h)));
       scanCanvas = r.canvas;
       preview = scanCanvas.toDataURL('image/png');
     } catch (e) { preview = ''; }
@@ -7020,8 +7020,8 @@ const actions = {
       '<div style="display:flex;justify-content:flex-end;gap:6px;margin-bottom:6px">' +
       '<button id="cs-max" type="button" title="還原／最大化">☐</button>' +
       '<button id="cs-close" type="button" title="關閉">✕</button></div>' +
-      '<div style="display:flex;gap:18px;align-items:flex-start">' +
-      '<div style="flex:1;min-width:300px">' +
+      '<div class="cs-layout">' +
+      '<div class="cs-settings">' +
       '<div class="row seg" id="cs-tabs">' +
       '<button type="button" data-tab="crop">邊距裁切</button>' +
       '<button type="button" data-tab="split">X／Y 線分割</button></div>' +
@@ -7072,12 +7072,11 @@ const actions = {
       '<option value="all">全部</option><option value="odd">奇數頁</option>' +
       '<option value="even">偶數頁</option></select></div></fieldset>' +
       '</div>' +
-      '<div style="flex:1;min-width:300px;text-align:center">' +
+      '<div class="cs-preview-pane">' +
       '<p><b>真實 PDF 即時預覽</b>（第 ' + (current + 1) + ' 頁）</p>' +
-      '<div id="cs-preview" style="position:relative;display:inline-block;max-width:100%;' +
-      'border:1px solid #8aa;touch-action:none;user-select:none">' +
+      '<div id="cs-preview">' +
       (preview ? '<img id="cs-img" alt="真實頁面預覽" src="' + preview +
-        '" style="display:block;max-width:100%;max-height:62vh" draggable="false">' : '') +
+        '" draggable="false">' : '') +
       '<div id="cs-overlay" style="position:absolute;inset:0"></div></div>' +
       '<p class="hint" id="cs-preview-hint"></p></div></div>';
     let maximized = false;

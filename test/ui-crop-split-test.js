@@ -48,6 +48,10 @@ app.whenReady().then(async () => {
      !!document.getElementById('cs-img') &&
      document.getElementById('cs-result').textContent.includes('共 4 塊')`));
 
+  const csRatio = await js(`(()=>{const a=document.querySelector('.cs-layout').getBoundingClientRect();
+    const b=document.querySelector('.cs-preview-pane').getBoundingClientRect();return b.width/a.width;})()`);
+  check('裁切分割預覽占60-70%', csRatio>=0.6 && csRatio<=0.72, 'ratio='+csRatio.toFixed(2));
+
   /* 拖拉 X 線：pointerdown/move/up 真實事件序列 */
   const dragOk = await js(`(()=>{const wrap=document.getElementById('cs-preview');
     const lines=[...document.querySelectorAll('#cs-overlay > div')].filter(e=>e.title.startsWith('X '));
