@@ -237,6 +237,32 @@ app.whenReady().then(async () => {
   await js(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'z',ctrlKey:true,bubbles:true,cancelable:true}))`);
   await sleep(700);
 
+  /* 多頁拖曳變更排序：Ctrl 多選第1、2頁，拖到第3頁下半，
+     整批移到後面且多選狀態跟著新位置（#374） */
+  const multiBefore = await js(`window.AppBridge.pages.map(p=>p.srcIndex).join(',')`);
+  await js(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))`);
+  await sleep(200);
+  await js(`(()=>{const t=document.querySelectorAll('.thumb');
+    t[0].dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,ctrlKey:true}));
+    t[1].dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,ctrlKey:true}));})()`);
+  await sleep(300);
+  await js(`(()=>{const t=document.querySelectorAll('.thumb');
+    const r0=t[0].getBoundingClientRect(), r3=t[2].getBoundingClientRect();
+    const x0=r0.left+r0.width/2, y0=r0.top+20, x1=r3.left+r3.width/2, y1=r3.top+r3.height*0.75;
+    t[0].dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,cancelable:true,button:0,clientX:x0,clientY:y0}));
+    for(let k=1;k<=5;k++) document.dispatchEvent(new PointerEvent('pointermove',
+      {bubbles:true,cancelable:true,button:0,clientX:x0+(x1-x0)*k/5,clientY:y0+(y1-y0)*k/5}));
+    document.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,cancelable:true,button:0,clientX:x1,clientY:y1}));})()`);
+  await sleep(700);
+  const multiAfter = await js(`window.AppBridge.pages.map(p=>p.srcIndex).join(',')`);
+  const multiSel = await js(`[...window.__thumbSel].sort((a,b)=>a-b).join(',')`);
+  check('多頁拖曳整批變更排序', multiAfter.startsWith('2,0,1,3'),
+    multiBefore + ' -> ' + multiAfter + ' status=' +
+    await js(`document.querySelector('#status-msg').textContent`));
+  check('多頁重排後多選跟著新位置', multiSel === '1,2', multiSel);
+  await js(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'z',ctrlKey:true,bubbles:true,cancelable:true}))`);
+  await sleep(700);
+
   /* Esc 取消多選、點縮圖區空白取消多選 */
   await js(`(()=>{const t=document.querySelectorAll('.thumb');
     t[0].dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,ctrlKey:true}));

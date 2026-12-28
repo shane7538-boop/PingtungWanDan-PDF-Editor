@@ -2317,6 +2317,10 @@ function buildThumbs() {
           const at = Math.max(0, Math.min(pages.length, insertAt - before));
           pages.splice(at, 0, ...moved);
           current = at;
+          /* 多頁整批重排後，多選狀態跟著移到新位置，
+             否則選取框留在舊索引、指到別的頁（#374） */
+          if (window.__thumbSel) { window.__thumbSel.clear();
+            moved.forEach((_, k) => window.__thumbSel.add(at + k)); }
           refreshAll();
           status(moved.length > 1
             ? moved.length + ' 頁已移到第 ' + (at + 1) + ' 頁起'
@@ -2369,6 +2373,8 @@ function buildThumbs() {
       const at = Math.max(0, Math.min(pages.length, insertAt - before));
       pages.splice(at, 0, ...moved);
       current = at;
+      if (window.__thumbSel) { window.__thumbSel.clear();
+        moved.forEach((_, k) => window.__thumbSel.add(at + k)); }
       refreshAll();
       status(moved.length > 1
         ? moved.length + ' 頁已移到第 ' + (at + 1) + ' 頁起'
