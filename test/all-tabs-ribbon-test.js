@@ -7,7 +7,7 @@ const fs = require('fs');
 const path = require('path');
 const ROOT = path.join(__dirname, '..');
 const html = fs.readFileSync(path.join(ROOT, 'src/renderer/index.html'), 'utf8');
-const css = fs.readFileSync(path.join(ROOT, 'src/renderer/styles.css'), 'utf8');
+const css = fs.readFileSync(path.join(ROOT, 'src/renderer/styles.css'), 'utf8').replace(/\r\n/g, '\n'); // Windows CI checkout CRLF 正規化
 const v12 = fs.readFileSync(path.join(ROOT, 'src/renderer/v12-ui.js'), 'utf8');
 let pass = 0, fail = 0;
 const check = (n, ok, d) => { ok ? pass++ : fail++; console.log((ok ? 'PASS ' : 'FAIL ') + n + (d ? ' — ' + d : '')); };
