@@ -2211,6 +2211,7 @@ function buildThumbs() {
         ? [...window.__thumbSel].sort((a, b) => a - b) : [i];
       const startX = e.clientX, startY = e.clientY;
       let started = false, ghost = null, tabEl = null, thumbEl = null, after = false;
+      const fromDoc = activeDoc; let hoverTab = -1, hoverTimer = null;
       const clearHi = () => {
         document.querySelectorAll('.doctab.drop-target').forEach(t => t.classList.remove('drop-target'));
         document.querySelectorAll('.thumb.drop-before,.thumb.drop-after')
@@ -2223,7 +2224,8 @@ function buildThumbs() {
           started = true;
           ghost = document.createElement('div');
           ghost.className = 'thumb-drag-ghost';
-          ghost.textContent = '複製 ' + sel.length + ' 頁';
+          ghost.textContent = '複製 ' + sel.length + ' 頁到其他文件';
+          document.body.style.cursor = 'grabbing';
           document.body.appendChild(ghost);
           status('拖曳 ' + sel.length + ' 頁：放到其他文件分頁＝複製過去，放到縮圖之間＝改頁序');
         }
@@ -2233,7 +2235,19 @@ function buildThumbs() {
         clearHi();
         const under = document.elementFromPoint(ev.clientX, ev.clientY);
         tabEl = under && under.closest ? under.closest('.doctab') : null;
-        if (tabEl) { tabEl.classList.add('drop-target'); return; }
+        if (tabEl) {
+          tabEl.classList.add('drop-target');
+          /* 懸停另一文件分頁 700ms 自動切過去，可再放到縮圖之間指定插入位置；
+             直接放開＝插到該文件最後（參考操作對照） */
+          const ti2 = [...document.querySelectorAll('#doctabs .doctab')].indexOf(tabEl);
+          if (ti2 >= 0 && ti2 !== activeDoc && ti2 !== hoverTab) {
+            hoverTab = ti2;
+            clearTimeout(hoverTimer);
+            hoverTimer = setTimeout(() => { if (started) switchDoc(ti2); }, 700);
+          }
+          return;
+        }
+        hoverTab = -1; clearTimeout(hoverTimer);
         thumbEl = under && under.closest ? under.closest('.thumb') : null;
         if (thumbEl) {
           const r = thumbEl.getBoundingClientRect();
@@ -2245,6 +2259,8 @@ function buildThumbs() {
         document.removeEventListener('pointermove', onMove, true);
         document.removeEventListener('pointerup', onUp, true);
         document.removeEventListener('pointercancel', onUp, true);
+        clearTimeout(hoverTimer);
+        document.body.style.cursor = '';
         if (!started) return;
         window.__thumbDraggedAt = Date.now();
         const dropTab = tabEl, dropThumb = thumbEl, dropAfter = after;
@@ -2254,13 +2270,18 @@ function buildThumbs() {
         if (dropTab) {
           const toIdx = [...document.querySelectorAll('#doctabs .doctab')].indexOf(dropTab);
           if (toIdx === activeDoc) { status('這是目前文件，拖到縮圖之間可改頁序'); return; }
-          if (toIdx >= 0) await copyPagesToDoc(activeDoc, sel, toIdx, null);
+          if (toIdx >= 0) await copyPagesToDoc(fromDoc, sel, toIdx, null);
           return;
         }
         if (dropThumb) {
           const ti = parseInt(dropThumb.dataset.index, 10);
-          if (isNaN(ti) || (sel.length === 1 && sel[0] === ti)) return;
+          if (isNaN(ti)) return;
           const insertAt = ti + (dropAfter ? 1 : 0);
+          if (fromDoc !== activeDoc) {
+            await copyPagesToDoc(fromDoc, sel, activeDoc, insertAt);
+            return;
+          }
+          if (sel.length === 1 && sel[0] === ti) return;
           pushHistory();
           const moved = sel.map(x => pages[x]);
           const before = sel.filter(x => x < insertAt).length;
