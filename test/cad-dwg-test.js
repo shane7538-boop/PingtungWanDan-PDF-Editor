@@ -300,7 +300,30 @@ const q = Cad.pdfVectorToDxf([{ points: [[0,0],[72,0],[72,72]], closed: true,
   [{ text: 'A1', x: 0, y: 0, height: 12, fontName: 'Arial', rotation: 30, color: [0,1,0] }], { unit: 'mm' });
 check('DXF 真曲線 SPLINE', q.dxf.includes('\nSPLINE\n'));
 check('DXF 填色 HATCH SOLID', q.dxf.includes('\nHATCH\n') && q.dxf.includes('SOLID'));
-check('DXF 真色與線寬寫入', q.dxf.includes('\n420\n16711680') && /\n370\n71/.test(q.dxf));
+check('DXF 真色與線寬寫入', q.dxf.includes('\n420\n16711680') && /\n370\n70/.test(q.dxf));
+/* LibreOffice 拒載回歸（wang 實檔）：缺 $EXTMIN/$EXTMAX 會被拒載，
+   370 線寬任意整數（如 212/423）不合法、表頭缺 handle 無效。 */
+{
+  const big = Cad.pdfVectorToDxf([{ points: [[0,0],[1190,0],[1190,842]], closed: true,
+    paint: 'stroke', stroke: [1,0,1], lineWidth: 6, layer: 'PIPE',
+    segments: [{op:'m',pts:[[0,0]]},{op:'l',pts:[[1190,0]]},{op:'l',pts:[[1190,842]]},{op:'h',pts:[]}] }],
+    [{ text: 'TANK', x: 100, y: 100, height: 24 }], { unit: 'mm', pageHeightPt: 842 });
+  const pairs = big.dxf.trim().split('\n');
+  const get = (code, after) => { const i = pairs.indexOf(after); return i >= 0 ? pairs[i + 2] : null; };
+  check('DXF HEADER 有 EXTMIN/EXTMAX', big.dxf.includes('$EXTMIN') && big.dxf.includes('$EXTMAX'));
+  check('DXF EXTMAX 涵蓋圖面範圍', parseFloat(get('10', '$EXTMAX')) >= 419 &&
+    parseFloat(pairs[pairs.indexOf('$EXTMAX') + 4]) >= 296, big.dxf.slice(0, 300));
+  const VALID_LW = new Set([0,5,9,13,15,18,20,25,30,35,40,50,53,60,70,80,90,100,106,120,140,158,200,211]);
+  const lws = []; pairs.forEach((c, i) => { if (c === '370') lws.push(parseInt(pairs[i + 1], 10)); });
+  check('DXF 線寬皆合法列舉值', lws.length > 0 && lws.every(w => VALID_LW.has(w)), lws.join(','));
+  check('DXF 表頭有 handle 與 AcDbSymbolTable',
+    /TABLE\n2\nLTYPE\n5\n[0-9A-F]+\n330\n0\n100\nAcDbSymbolTable/.test(big.dxf) &&
+    /TABLE\n2\nLAYER\n5\n[0-9A-F]+\n330\n0\n100\nAcDbSymbolTable/.test(big.dxf));
+  const seed = parseInt(pairs[pairs.indexOf('$HANDSEED') + 2], 16);
+  const seedIdx = pairs.indexOf('$HANDSEED') + 1;
+  const handles = []; pairs.forEach((c, i) => { if (c === '5' && i !== seedIdx) handles.push(parseInt(pairs[i + 1], 16)); });
+  check('DXF HANDSEED 大於所有 handle', seed > Math.max(...handles), `seed=${seed}`);
+}
 check('DXF 圖層與線型表', q.dxf.includes('WALL') && q.dxf.includes('LTYPE') && q.dxf.includes('PDF-DASH'));
 check('DXF 文字樣式旋轉顏色', q.dxf.includes('STYLE') && q.dxf.includes('Arial') && q.dxf.includes('\n50\n30'));
 check('DXF 不再報顏色曲線填色遺失', !q.diagnostics.some(d => ['shape-style','curve-polyline','fill-lost','text-style'].includes(d.code)),
