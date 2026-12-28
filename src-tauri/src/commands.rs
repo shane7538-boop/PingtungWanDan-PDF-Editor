@@ -969,3 +969,130 @@ pub fn clipboard_write_image_rgba(width: u32, height: u32, rgba_base64: String) 
         Err("原生剪貼簿僅支援 Windows".into())
     }
 }
+
+/// 原生讀系統剪貼簿（Windows CF_UNICODETEXT＋CF_DIB/CF_DIBV5）。
+/// 貼上路徑原本只靠 WebView2 navigator.clipboard.read()/readText()，
+/// 該 API 需要 clipboard-read 權限，Tauri 殼層未授權時被拒，
+/// 前端 catch 後誤報「剪貼簿是空的」（wang 2026-12-28 實機：
+/// 截圖貼不上、複製文字也貼不上）。比照快照寫入改走 Rust 原生，
+/// 前端失敗時再退回 Web API。回傳形狀：
+/// { text, imageWidth, imageHeight, imageRgbaBase64 }（無圖時後三者 null）。
+#[tauri::command]
+pub fn clipboard_read_native() -> Result<Value, String> {
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        #[link(name = "user32")]
+        extern "system" {
+            fn OpenClipboard(hwnd: *mut c_void) -> i32;
+            fn GetClipboardData(format: u32) -> *mut c_void;
+            fn CloseClipboard() -> i32;
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GlobalLock(mem: *mut c_void) -> *mut c_void;
+            fn GlobalUnlock(mem: *mut c_void) -> i32;
+            fn GlobalSize(mem: *mut c_void) -> usize;
+        }
+        // 剪貼簿可能被其他程式短暫占用，重試幾次再放棄
+        let mut opened = false;
+        for _ in 0..10 {
+            if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 { opened = true; break; }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if !opened {
+            return Err("無法開啟系統剪貼簿（可能被其他程式占用）".into());
+        }
+        let copy_format = |format: u32| -> Option<Vec<u8>> {
+            unsafe {
+                let mem = GetClipboardData(format);
+                if mem.is_null() { return None; }
+                let size = GlobalSize(mem);
+                if size == 0 || size > 512 * 1024 * 1024 { return None; }
+                let ptr = GlobalLock(mem);
+                if ptr.is_null() { return None; }
+                let bytes = std::slice::from_raw_parts(ptr as *const u8, size).to_vec();
+                GlobalUnlock(mem);
+                Some(bytes)
+            }
+        };
+        let text_bytes = copy_format(13); // CF_UNICODETEXT
+        let dib_bytes = copy_format(8).or_else(|| copy_format(17)); // CF_DIB / CF_DIBV5
+        unsafe { CloseClipboard() };
+        let text = text_bytes
+            .map(|b| util::utf16le_bytes_to_string(&b))
+            .unwrap_or_default();
+        let (mut iw, mut ih, mut irgba) = (Value::Null, Value::Null, Value::Null);
+        if let Some(dib) = dib_bytes {
+            // DIB 解析失敗不擋文字貼上：圖片欄位留空，前端退回 Web API
+            if let Ok((w, h, rgba)) = util::dib_to_rgba(&dib) {
+                iw = json!(w);
+                ih = json!(h);
+                irgba = json!(STANDARD.encode(&rgba));
+            }
+        }
+        Ok(json!({
+            "text": text,
+            "imageWidth": iw,
+            "imageHeight": ih,
+            "imageRgbaBase64": irgba,
+        }))
+    }
+    #[cfg(not(windows))]
+    {
+        Err("原生剪貼簿僅支援 Windows".into())
+    }
+}
+
+/// 原生寫文字到系統剪貼簿（Windows CF_UNICODETEXT）。
+/// 與讀取同一理由：navigator.clipboard.writeText 在 WebView2
+/// 可能因權限/啟用逾時被拒，複製文字出去會靜默失敗。
+#[tauri::command]
+pub fn clipboard_write_text_native(text: String) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        #[link(name = "user32")]
+        extern "system" {
+            fn OpenClipboard(hwnd: *mut c_void) -> i32;
+            fn EmptyClipboard() -> i32;
+            fn SetClipboardData(format: u32, mem: *mut c_void) -> *mut c_void;
+            fn CloseClipboard() -> i32;
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GlobalAlloc(flags: u32, bytes: usize) -> *mut c_void;
+            fn GlobalLock(mem: *mut c_void) -> *mut c_void;
+            fn GlobalUnlock(mem: *mut c_void) -> i32;
+            fn GlobalFree(mem: *mut c_void) -> *mut c_void;
+        }
+        let bytes = util::string_to_utf16le_bytes(&text);
+        unsafe {
+            let mem = GlobalAlloc(0x0002, bytes.len()); // GMEM_MOVEABLE
+            if mem.is_null() { return Err("剪貼簿記憶體配置失敗".into()); }
+            let dst = GlobalLock(mem);
+            if dst.is_null() { GlobalFree(mem); return Err("剪貼簿記憶體鎖定失敗".into()); }
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst as *mut u8, bytes.len());
+            GlobalUnlock(mem);
+            let mut opened = false;
+            for _ in 0..10 {
+                if OpenClipboard(std::ptr::null_mut()) != 0 { opened = true; break; }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            if !opened {
+                GlobalFree(mem);
+                return Err("無法開啟系統剪貼簿（可能被其他程式占用）".into());
+            }
+            EmptyClipboard();
+            let ok = !SetClipboardData(13, mem).is_null(); // CF_UNICODETEXT，成功後所有權歸系統
+            CloseClipboard();
+            if !ok { GlobalFree(mem); return Err("寫入系統剪貼簿失敗".into()); }
+        }
+        Ok(true)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = text;
+        Err("原生剪貼簿僅支援 Windows".into())
+    }
+}

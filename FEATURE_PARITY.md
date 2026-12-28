@@ -72,7 +72,7 @@ v10 Tauri 架構列已由 v12「Tauri 版全部功能」取代），並補列 v1
 | PDF 作品集（Portfolio） | 部分完成 | 封面頁+附件嵌入；非原廠 portfolio 介面 |
 | 從掃描器建立 | 部分完成 | Windows WIA 掃描整合（列裝置/掃描成 PDF）；開發環境無掃描器硬體，未實機驗證，失敗有明確提示 |
 | 從 Office 文件建立（Word/Excel 轉入） | 部分完成 | DOCX（mammoth 保留格式）、XLSX/CSV 表格、PPTX 逐張文字圖片；PPTX 版面為基本還原 |
-| 從剪貼簿建立 | 已完成 | 剪貼簿圖片或文字直接建立 PDF；v12.10 編輯區 Ctrl+V/右鍵貼上剪貼簿圖片與文字（專門 UI 測試待補） |
+| 從剪貼簿建立 | 部分完成 | 剪貼簿圖片或文字直接建立 PDF；編輯區 Ctrl+V/右鍵貼上剪貼簿圖片與文字。Tauri 版讀取改走 Rust 原生 Windows 剪貼簿（CF_UNICODETEXT＋CF_DIB），修 WebView2 權限被拒誤報「剪貼簿是空的」（wang 2026-12-28 實機），待 wang Windows 實機確認後才標完成 |
 | Markdown 轉 PDF | 已完成 | 標題/粗體/清單/表格/連結格式渲染後轉 PDF |
 
 ## Editing PDFs（編輯）
