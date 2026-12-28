@@ -363,6 +363,7 @@ async function loadSource(name, bytes, path) {
    （新 id），插入目標文件；原文件保留不刪。存檔走既有 buildOutput，
    目標文件 sources 加入來源參照，頁面內容存檔後還在。書籤不跟著複製。 */
 let pageClipboard = null; // {name, items:[{page, source, formVals}]}
+let pageClipboardMarkerOk = false; /* 系統剪貼簿標記是否寫入成功（間歇性貼上真因之一） */
 function pageItemsFromDoc(d, indices) {
   return indices.filter(i => d.pages[i]).map(i => {
     const pg = JSON.parse(JSON.stringify(d.pages[i]));
@@ -456,13 +457,16 @@ function copyPagesToClipboard(indices) {
   pageClipboard = { name: d.name, items };
   /* 系統剪貼簿寫標記：Ctrl+V 時辨認是頁面剪貼簿；使用者之後複製
      外部圖片/文字標記就被蓋掉，不會誤貼頁面。 */
+  pageClipboardMarkerOk = false;
   if (window.api.clipboardText)
-    window.api.clipboardText('PWD-Editor頁面剪貼簿:' + items.length + '頁').catch(() => {});
+    window.api.clipboardText('PWD-Editor頁面剪貼簿:' + items.length + '頁')
+      .then(() => { pageClipboardMarkerOk = true; })
+      .catch(() => { pageClipboardMarkerOk = false; });
   status('已複製 ' + items.length + ' 頁（完整頁面含註解），切到其他 PDF 按 Ctrl+V 貼上');
   return items.length;
 }
 async function pastePagesFromClipboard(at) {
-  if (!pageClipboard) { status('尚未複製頁面：先在縮圖右鍵「複製所選頁面」'); return 0; }
+  if (!pageClipboard) { status('尚未複製頁面'); return 0; }
   return insertPageItems(pageClipboard.items, activeDoc,
     at == null ? current + 1 : at);
 }
@@ -6326,8 +6330,11 @@ async function copySelectedImage() {
 async function pasteClipboardAt(pageIdx, px, py) {
   if (!pages.length) { status('請先開啟 PDF'); return null; }
   const clip = await window.api.clipboardRead().catch(() => null);
-  /* #353 Ctrl+V 跨分頁貼頁面：標記在或系統剪貼簿空且有頁面剪貼簿 */
-  if (pageClipboard && (!clip || (!clip.imageDataUrl &&
+  /* #353 Ctrl+V 跨分頁貼頁面全域穩定：標記在、系統剪貼簿空、
+     或標記當初寫入失敗（系統剪貼簿留著舊文字會誤判成外部複製，
+     間歇性貼不到頁面）都貼頁面。標記寫入成功後系統剪貼簿變成
+     其他圖片/文字＝使用者後來複製了外部內容，貼那個。 */
+  if (pageClipboard && (!pageClipboardMarkerOk || !clip || (!clip.imageDataUrl &&
       (!(clip.text || '').trim() || (clip.text || '').startsWith('PWD-Editor頁面剪貼簿:'))))) {
     return pastePagesFromClipboard(current + 1);
   }
@@ -7420,6 +7427,20 @@ Object.assign(actions, {
   copyPagesToDoc: (indices, toIdx, insertAt) =>
     copyPagesToDoc(activeDoc, indices && indices.length ? indices : [current], toIdx, insertAt),
   hasPageClipboard: () => !!pageClipboard,
+  /* 刪除多頁（縮圖多選＋右鍵/Delete鍵）：至少保留一頁，可 Ctrl+Z 復原 */
+  deletePages: (indices) => {
+    const sel = [...new Set(indices && indices.length ? indices : [current])]
+      .filter(i => pages[i]).sort((a, b) => a - b);
+    if (!sel.length) return 0;
+    if (sel.length >= pages.length) { status('不能刪除全部頁面，至少保留一頁'); return 0; }
+    pushHistory();
+    sel.slice().reverse().forEach(i => pages.splice(i, 1));
+    current = Math.max(0, Math.min(pages.length - 1, sel[0]));
+    selectedId = null; multiSel.clear(); selection = null;
+    markDirty(); refreshAll(); buildFormPanel(); buildAnnotList(); updateProps();
+    status('已刪除 ' + sel.length + ' 頁，目前共 ' + pages.length + ' 頁（可 Ctrl+Z 復原）');
+    return sel.length;
+  },
   delpage: () => {
     if (pages.length <= 1) { status('只剩一頁，不能再刪'); return; }
     pageOp(() => pages.splice(current, 1), '已刪除本頁');
