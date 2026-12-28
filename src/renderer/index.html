@@ -32,7 +32,11 @@
     <span id="ui-lang-quick-wrap"><button id="ui-lang-quick" type="button" aria-label="介面語言" title="介面語言" aria-haspopup="listbox" aria-expanded="false"></button><span id="ui-lang-menu" role="listbox" hidden></span></span>
     <button class="qa-btn" data-act="prefs" title="偏好設定（Ctrl+K）"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-prefs"/></svg><span class="sr">偏好設定</span></button>
     <button class="qa-btn" data-act="v3Layout" title="版面配置"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-layout"/></svg><span class="sr">版面配置</span></button>
-    <span id="win-controls" aria-hidden="true"></span>
+    <span id="win-controls" role="group" aria-label="視窗控制">
+      <button type="button" class="win-btn" id="win-min" title="最小化" aria-label="最小化"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1 6h10"/></svg></button>
+      <button type="button" class="win-btn" id="win-max" title="最大化" aria-label="最大化"><svg viewBox="0 0 12 12" aria-hidden="true"><rect class="win-ic-max" x="1.5" y="1.5" width="9" height="9"/><path class="win-ic-restore" d="M3.5 3.5v-2h7v7h-2M1.5 3.5h7v7h-7z"/></svg></button>
+      <button type="button" class="win-btn win-close" id="win-close" title="關閉" aria-label="關閉"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1.5 1.5l9 9M10.5 1.5l-9 9"/></svg></button>
+    </span>
   </div>
   <div id="tabs" role="tablist">
     <button class="tab tab-file" data-tab="file" data-access="F" title="檔案（F）：開啟後台選單">檔案（F）</button><button class="tab active" data-tab="home" data-access="H" title="首頁（H）">首頁（H）</button><button class="tab" data-tab="view" data-access="V" title="視圖（V）">視圖（V）</button><button class="tab" data-tab="comment" data-access="C" title="註解（C）">註解（C）</button><button class="tab" data-tab="protect" data-access="P" title="保護（P）">保護（P）</button><button class="tab" data-tab="form" data-access="F" title="表單（F）">表單（F）</button><button class="tab" data-tab="organize" data-access="O" title="組織（O）">組織（O）</button><button class="tab" data-tab="convert" data-access="C" title="轉換（C）">轉換（C）</button><button class="tab" data-tab="share" data-access="S" title="分享（S）">分享（S）</button><button class="tab" data-tab="review" data-access="R" title="重新檢視（R）">重新檢視（R）</button><button class="tab" data-tab="access" data-access="A" title="輔助功能（A）">輔助功能（A）</button><button class="tab" data-tab="bookmarks" data-access="" title="書籤">書籤</button><button class="tab" data-tab="help" data-access="H" title="幫助（H）">幫助（H）</button><button class="tab" data-tab="ai" data-access="I" title="AI（I）：文件總結與翻譯（本機 Ollama 或 OpenAI 相容 API）">AI（I）</button><button class="tab ctx" data-tab="handtool" hidden>手工具</button><button class="tab ctx" data-tab="format" hidden>格式</button>
@@ -293,6 +297,7 @@
 <script src="../v7-core.js"></script>
 <script src="../image-core.js"></script>
 <script src="bridge.js"></script>
+<script src="window-controls.js"></script>
 <script type="module" src="app.js"></script>
 <script type="module" src="app3.js"></script>
 <script type="module" src="textedit.js"></script>
