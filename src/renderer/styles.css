@@ -408,6 +408,8 @@ body.dark #bs-nav{background:#173a66}
 #modal{border-radius:6px;padding:0;width:540px;overflow:hidden}
 #modal h3{margin:0;padding:13px 18px;font-size:15.5px;border-bottom:1px solid var(--border);background:var(--ribbon-panel)}
 #modal-body{padding:16px 18px;max-height:calc(88vh - 110px);overflow-y:auto}
+/* 關於框 repo 網址（#335）：長網址窄視窗換行不溢出 */
+.about-repo-link{color:var(--accent,#2563eb);word-break:break-all;text-decoration:underline;cursor:pointer}
 #modal-btns{display:flex;justify-content:flex-end;gap:8px;margin:0;padding:12px 18px;
   border-top:1px solid var(--border);background:var(--ribbon-panel)}
 #modal-btns button{min-width:88px;padding:6px 14px;border-radius:4px}

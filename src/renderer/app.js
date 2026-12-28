@@ -8378,10 +8378,25 @@ Object.assign(actions, {
     status('偏好設定已儲存');
   },
   about: async () => {
+    /* wang 2026-12-28：關於框加上 GitHub repo 網址（#335）。
+       點選走既有 openExternal 用系統瀏覽器開啟，不在 WebView 內導航。 */
+    const repoUrl = 'https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor';
     await showModal('關於 PWD-Editor v12.10.35',
       '<p>PWD-Editor（PingtungWanDan PDF Editor），原創開發的離線 PDF 編輯器，繁體中文介面。</p>' +
+      '<p>GitHub 專案網址：<a href="#" id="about-repo-link" class="about-repo-link">' + repoUrl + '</a></p>' +
       '<p class="hint">完整功能對照表請看 ZIP 裡的「功能對照表.txt」，逐項標示已完成／部分完成／未完成。' +
-      'OCR 使用開源 Tesseract（繁中+英文），準確率可能低於商業引擎。AI 助理依需求不做。</p>');
+      'OCR 使用開源 Tesseract（繁中+英文），準確率可能低於商業引擎。AI 助理依需求不做。</p>',
+      null, {
+        onShow: () => {
+          const link = document.getElementById('about-repo-link');
+          if (!link) return;
+          link.addEventListener('click', async (ev) => {
+            ev.preventDefault();
+            try { await window.api.openExternal(repoUrl); }
+            catch (e) { status('無法自動開啟連結，請手動開啟：' + repoUrl); }
+          });
+        }
+      });
   }
 });
 
