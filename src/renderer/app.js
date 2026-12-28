@@ -363,6 +363,7 @@ async function loadSource(name, bytes, path) {
    （新 id），插入目標文件；原文件保留不刪。存檔走既有 buildOutput，
    目標文件 sources 加入來源參照，頁面內容存檔後還在。書籤不跟著複製。 */
 let pageClipboard = null; // {name, items:[{page, source, formVals}]}
+let pageClipboardMarkerOk = false; /* 系統剪貼簿標記是否寫入成功（間歇性貼上真因之一） */
 function pageItemsFromDoc(d, indices) {
   return indices.filter(i => d.pages[i]).map(i => {
     const pg = JSON.parse(JSON.stringify(d.pages[i]));
@@ -456,13 +457,16 @@ function copyPagesToClipboard(indices) {
   pageClipboard = { name: d.name, items };
   /* 系統剪貼簿寫標記：Ctrl+V 時辨認是頁面剪貼簿；使用者之後複製
      外部圖片/文字標記就被蓋掉，不會誤貼頁面。 */
+  pageClipboardMarkerOk = false;
   if (window.api.clipboardText)
-    window.api.clipboardText('PWD-Editor頁面剪貼簿:' + items.length + '頁').catch(() => {});
+    window.api.clipboardText('PWD-Editor頁面剪貼簿:' + items.length + '頁')
+      .then(() => { pageClipboardMarkerOk = true; })
+      .catch(() => { pageClipboardMarkerOk = false; });
   status('已複製 ' + items.length + ' 頁（完整頁面含註解），切到其他 PDF 按 Ctrl+V 貼上');
   return items.length;
 }
 async function pastePagesFromClipboard(at) {
-  if (!pageClipboard) { status('尚未複製頁面：先在縮圖右鍵「複製所選頁面」'); return 0; }
+  if (!pageClipboard) { status('尚未複製頁面'); return 0; }
   return insertPageItems(pageClipboard.items, activeDoc,
     at == null ? current + 1 : at);
 }
@@ -1000,9 +1004,11 @@ function distToSeg(px, py, x1, y1, x2, y2) {
   const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / len2));
   return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
 }
-function shapeHitTest(sh, px, py, tol) {
+function shapeHitDistance(sh, px, py) {
   const [bx, by, bw, bh] = sh.bbox || [0, 0, 0, 0];
-  if (px < bx - tol || px > bx + bw + tol || py < by - tol || py > by + bh + tol) return false;
+  const bboxDist = Math.hypot(Math.max(bx - px, 0, px - (bx + bw)),
+    Math.max(by - py, 0, py - (by + bh)));
+  if (bboxDist > 60) return bboxDist;
   // 攤平路徑為折線點列（曲線取樣），同時收集封閉子路徑供填色判定
   const subpaths = [];
   let cur = null, start = null, pts = null;
@@ -1029,10 +1035,11 @@ function shapeHitTest(sh, px, py, tol) {
     } else if (seg.op === 'h' && pts && start) { pts.push(start); cur = start; }
   }
   // 描邊（含 fillStroke 的邊）：點到任一線段距離在容差內
+  let best = Infinity;
   if (sh.paint !== 'fill') {
     for (const sp of subpaths)
       for (let i = 1; i < sp.length; i++)
-        if (distToSeg(px, py, sp[i - 1][0], sp[i - 1][1], sp[i][0], sp[i][1]) <= tol) return true;
+        best = Math.min(best, distToSeg(px, py, sp[i - 1][0], sp[i - 1][1], sp[i][0], sp[i][1]));
   }
   // 填色：點在封閉子路徑內（ray casting），不用 bbox 誤判
   if (sh.paint && sh.paint !== 'stroke') {
@@ -1043,11 +1050,12 @@ function shapeHitTest(sh, px, py, tol) {
         const [xi, yi] = sp[i], [xj, yj] = sp[j];
         if ((yi > py) !== (yj > py) && px < (xj - xi) * (py - yi) / (yj - yi) + xi) inside = !inside;
       }
-      if (inside) return true;
+      if (inside) return 0;
     }
   }
-  return false;
+  return best;
 }
+function shapeHitTest(sh, px, py, tol) { return shapeHitDistance(sh, px, py) <= tol; }
 
 function vectorEditOf(pg, index) {
   return ((pg && pg.vectorEdits) || []).find(e => e.index === index) || {};
@@ -1068,17 +1076,34 @@ function applyVectorEdit(pageIdx, shape, patch) {
   markDirty();
   return next;
 }
-async function pickVectorAt(idx, px, py, scaleVal) {
+const vectorShapeCache = new Map();
+async function pickVectorNear(idx, px, py, scaleVal) {
   const pg = pages[idx];
   if (!pg || pg.blank || pg.imageDataUrl || !window.V8Layer || !window.V8Core) return null;
   const content = await window.V8Layer.pageContentString(pg);
-  const limit = ((store.prefs && store.prefs.contentStreamLimitMB) || 4) * 1024 * 1024;
-  const tree = window.V8Core.buildContentTree(content.slice(0, limit));
-  const tol = Math.max(2, 5 / Math.max(scaleVal || scale, 0.5));
-  const shapes = tree.shapes || [];
-  for (let i = shapes.length - 1; i >= 0; i--)
-    if (shapeHitTest(shapes[i], px, py, tol)) return shapes[i];
-  return null;
+  /* CAD 大圖內容串流常超過 4MB：舊版 slice 截斷後，後半段線條
+     根本不在解析結果裡，怎麼點都選不到（#378 真因之一）。
+     改解析完整串流並快取，避免每次點擊重解析。 */
+  const key = pg.src + ':' + pg.srcIndex + ':' + content.length;
+  let shapes = vectorShapeCache.get(key);
+  if (!shapes) {
+    shapes = window.V8Core.buildContentTree(content).shapes || [];
+    if (vectorShapeCache.size > 8) vectorShapeCache.clear();
+    vectorShapeCache.set(key, shapes);
+  }
+  /* 細線容差放大到螢幕 10px，且取距離最近的一條：
+     舊版 5px 且取最上層，CAD 細線/箭頭很容易點偏或被長線搶走。 */
+  const tol = Math.max(3, 10 / Math.max(scaleVal || scale, 0.2));
+  let best = null;
+  for (const sh of shapes) {
+    const d = shapeHitDistance(sh, px, py);
+    if (d <= tol && (!best || d < best.dist)) best = { shape: sh, dist: d, tol };
+  }
+  return best;
+}
+async function pickVectorAt(idx, px, py, scaleVal) {
+  const hit = await pickVectorNear(idx, px, py, scaleVal);
+  return hit ? hit.shape : null;
 }
 function selectVector(pageIdx, shape) {
   selectedVector = shape ? { pageIdx, shape } : null;
@@ -1092,7 +1117,13 @@ function drawVectorSelection(ctx) {
   const b = vectorBBox(sh, edit);
   const sx = edit.scaleX != null ? edit.scaleX : 1, sy = edit.scaleY != null ? edit.scaleY : 1;
   const ox = sh.bbox[0], oy = sh.bbox[1];
-  const xf = p => [ox + (p[0] - ox) * sx + (edit.dx || 0), oy + (p[1] - oy) * sy + (edit.dy || 0)];
+  let ptIdx = 0;
+  const xf = p => {
+    const q = (edit.points && ptIdx < edit.points.length) ? edit.points[ptIdx] : p;
+    ptIdx++;
+    if (edit.points) return [q[0] + (edit.dx || 0), q[1] + (edit.dy || 0)];
+    return [ox + (p[0] - ox) * sx + (edit.dx || 0), oy + (p[1] - oy) * sy + (edit.dy || 0)];
+  };
   ctx.save();
   // 預覽改寫後路徑（藍）；原圖形存檔改寫前仍在底層，刪除以紅叉標示
   ctx.strokeStyle = edit.delete ? '#d32f2f' : '#1565c0';
@@ -1132,6 +1163,19 @@ function drawVectorSelection(ctx) {
     ctx.fillStyle = '#fff'; ctx.strokeStyle = '#1565c0'; ctx.lineWidth = 1.5;
     ctx.fillRect(x - 5, y - 5, 10, 10); ctx.strokeRect(x - 5, y - 5, 10, 10);
   });
+  // 節點（m/l 端點）小圓點：可拖曳改端點，參考編輯內容操作
+  let nIdx = 0;
+  for (const seg of (sh.segments || [])) {
+    for (const p of (seg.pts || [])) {
+      const q = (edit.points && nIdx < edit.points.length) ? edit.points[nIdx] : p;
+      const isNode = seg.op === 'm' || seg.op === 'l';
+      nIdx++;
+      if (!isNode) continue;
+      const v = pdfToView(q[0] + (edit.dx || 0), q[1] + (edit.dy || 0));
+      ctx.fillStyle = '#fff'; ctx.strokeStyle = '#e65100'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(v[0], v[1], 4, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    }
+  }
   ctx.restore();
 }
 async function smartEditObjectAt(idx, px, py, ctx) {
@@ -1145,6 +1189,27 @@ async function smartEditObjectAt(idx, px, py, ctx) {
     selectedId = annHit.id; multiSel.clear(); multiSel.add(annHit.id);
     status('已選取既有物件（' + (ANN_LABEL[annHit.type] || annHit.type) + '），可按住拖曳移動');
     return { kind: 'ann', ann: annHit, created: false };
+  }
+  // 2a. 線條正中點擊優先於文字區塊：CAD 線常穿過文字框，
+  // 舊版文字先搶命中，線永遠選不到（#378）。
+  let nearVector = null;
+  if (!pg.blank && !pg.imageDataUrl && window.V8Layer && window.V8Core) {
+    try { nearVector = await pickVectorNear(idx, px, py, ctx.scaleVal); } catch (e) {}
+    if (nearVector && nearVector.dist <= Math.max(1.5, 3 / Math.max(ctx.scaleVal || scale, 0.2))) {
+      const hitShape = nearVector.shape;
+      if (hitShape.hasClip) {
+        status('這條路徑含裁切效果，目前只能看不能改（避免改寫後裁切消失）');
+        return { kind: 'vector-clip', shape: hitShape };
+      }
+      selectVector(idx, hitShape);
+      showSide('content');
+      await window.V8Layer.buildContentTreePane(idx);
+      window.V8Layer.renderShapeEditor(pg, hitShape);
+      drawOverlay();
+      status('已選取向量線條／形狀 #' + (hitShape.index + 1) +
+        '：拖曳移動、拉控制點縮放、拖節點改端點、Delete 刪除，左側改色/線寬即時生效');
+      return { kind: 'vector', shape: hitShape };
+    }
   }
   // 2. 偵測原文件文字區塊 → 原地編輯（最小區塊優先，避免大框搶命中）
   if (!pg.blank && !pg.imageDataUrl && window.Core3) {
@@ -1163,7 +1228,7 @@ async function smartEditObjectAt(idx, px, py, ctx) {
   // 3. 偵測原文件向量線條／形狀 → 開啟左側內容窗格底層編輯器
   if (!pg.blank && !pg.imageDataUrl && window.V8Layer && window.V8Core) {
     try {
-      const hitShape = await pickVectorAt(idx, px, py, ctx.scaleVal);
+      const hitShape = nearVector ? nearVector.shape : await pickVectorAt(idx, px, py, ctx.scaleVal);
       if (hitShape) {
         if (hitShape.hasClip) {
           status('這條路徑含裁切效果，目前只能看不能改（避免改寫後裁切消失）');
@@ -2210,6 +2275,10 @@ function buildThumbs() {
       const sel = window.__thumbSel && window.__thumbSel.has(i)
         ? [...window.__thumbSel].sort((a, b) => a - b) : [i];
       const startX = e.clientX, startY = e.clientY;
+      /* 指標擷取：實機 WebView2 拖出縮圖範圍/原生拖曳介入時
+         pointermove/up 會遺失或 pointercancel，同文件重排就沒反應
+         （模擬事件測得過）。擷取後整個拖曳序列都收得到。 */
+      try { div.setPointerCapture(e.pointerId); } catch (err) {}
       let started = false, ghost = null, tabEl = null, thumbEl = null, after = false;
       const fromDoc = activeDoc; let hoverTab = -1, hoverTimer = null;
       const clearHi = () => {
@@ -2224,7 +2293,7 @@ function buildThumbs() {
           started = true;
           ghost = document.createElement('div');
           ghost.className = 'thumb-drag-ghost';
-          ghost.textContent = '複製 ' + sel.length + ' 頁到其他文件';
+          ghost.textContent = '拖曳 ' + sel.length + ' 頁';
           document.body.style.cursor = 'grabbing';
           document.body.appendChild(ghost);
           status('拖曳 ' + sel.length + ' 頁：放到其他文件分頁＝複製過去，放到縮圖之間＝改頁序');
@@ -2248,12 +2317,32 @@ function buildThumbs() {
           return;
         }
         hoverTab = -1; clearTimeout(hoverTimer);
+        /* 縮圖窗格邊緣自動捲動：拖到窗格上下緣可捲到遠處頁面 */
+        const pane = document.querySelector('#side-thumbs');
+        if (pane && under && under.closest && under.closest('#side-thumbs')) {
+          const pr = pane.getBoundingClientRect();
+          if (ev.clientY < pr.top + 40) pane.scrollTop -= 24;
+          else if (ev.clientY > pr.bottom - 40) pane.scrollTop += 24;
+        }
         thumbEl = under && under.closest ? under.closest('.thumb') : null;
-        if (thumbEl) {
+        if (!thumbEl && under && under.closest && under.closest('#side-thumbs')) {
+          /* 放在縮圖之間的空隙/最後一張下方也要能重排：以前只認
+             正好壓在縮圖上，空隙放開＝沒反應（實機回報真因之一）。
+             以最近縮圖中心判定插入位置。 */
+          const thumbs = [...document.querySelectorAll('.thumb')];
+          thumbEl = thumbs.find(t => {
+            const r = t.getBoundingClientRect();
+            return ev.clientY < r.top + r.height / 2;
+          }) || thumbs[thumbs.length - 1] || null;
+          if (thumbEl) {
+            const r = thumbEl.getBoundingClientRect();
+            after = ev.clientY > r.top + r.height / 2;
+          }
+        } else if (thumbEl) {
           const r = thumbEl.getBoundingClientRect();
           after = ev.clientY > r.top + r.height / 2;
-          thumbEl.classList.add(after ? 'drop-after' : 'drop-before');
         }
+        if (thumbEl) thumbEl.classList.add(after ? 'drop-after' : 'drop-before');
       };
       const onUp = async ev => {
         document.removeEventListener('pointermove', onMove, true);
@@ -6326,8 +6415,11 @@ async function copySelectedImage() {
 async function pasteClipboardAt(pageIdx, px, py) {
   if (!pages.length) { status('請先開啟 PDF'); return null; }
   const clip = await window.api.clipboardRead().catch(() => null);
-  /* #353 Ctrl+V 跨分頁貼頁面：標記在或系統剪貼簿空且有頁面剪貼簿 */
-  if (pageClipboard && (!clip || (!clip.imageDataUrl &&
+  /* #353 Ctrl+V 跨分頁貼頁面全域穩定：標記在、系統剪貼簿空、
+     或標記當初寫入失敗（系統剪貼簿留著舊文字會誤判成外部複製，
+     間歇性貼不到頁面）都貼頁面。標記寫入成功後系統剪貼簿變成
+     其他圖片/文字＝使用者後來複製了外部內容，貼那個。 */
+  if (pageClipboard && (!pageClipboardMarkerOk || !clip || (!clip.imageDataUrl &&
       (!(clip.text || '').trim() || (clip.text || '').startsWith('PWD-Editor頁面剪貼簿:'))))) {
     return pastePagesFromClipboard(current + 1);
   }
@@ -7420,6 +7512,20 @@ Object.assign(actions, {
   copyPagesToDoc: (indices, toIdx, insertAt) =>
     copyPagesToDoc(activeDoc, indices && indices.length ? indices : [current], toIdx, insertAt),
   hasPageClipboard: () => !!pageClipboard,
+  /* 刪除多頁（縮圖多選＋右鍵/Delete鍵）：至少保留一頁，可 Ctrl+Z 復原 */
+  deletePages: (indices) => {
+    const sel = [...new Set(indices && indices.length ? indices : [current])]
+      .filter(i => pages[i]).sort((a, b) => a - b);
+    if (!sel.length) return 0;
+    if (sel.length >= pages.length) { status('不能刪除全部頁面，至少保留一頁'); return 0; }
+    pushHistory();
+    sel.slice().reverse().forEach(i => pages.splice(i, 1));
+    current = Math.max(0, Math.min(pages.length - 1, sel[0]));
+    selectedId = null; multiSel.clear(); selection = null;
+    markDirty(); refreshAll(); buildFormPanel(); buildAnnotList(); updateProps();
+    status('已刪除 ' + sel.length + ' 頁，目前共 ' + pages.length + ' 頁（可 Ctrl+Z 復原）');
+    return sel.length;
+  },
   delpage: () => {
     if (pages.length <= 1) { status('只剩一頁，不能再刪'); return; }
     pageOp(() => pages.splice(current, 1), '已刪除本頁');
@@ -9074,7 +9180,7 @@ window.AppBridge = {
   get selectedId() { return selectedId; },
   get selectedVector() { return selectedVector; },
   set selectedVector(v) { selectedVector = v; },
-  vectorEditOf, vectorBBox, applyVectorEdit, pickVectorAt, selectVector,
+  vectorEditOf, vectorBBox, applyVectorEdit, pickVectorAt, pickVectorNear, selectVector,
   set selectedId(v) { selectedId = v; },
   get multiSel() { return multiSel; },
   get undoStack() { return undoStack; },
