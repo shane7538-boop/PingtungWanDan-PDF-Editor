@@ -816,7 +816,7 @@ async function altCreateAnn(pageIdx, kind, data) {
     // #91 連續/雙頁/分割空白新增：與單頁同一流程（先點目標、拖出文字框、原地打字）
     const cst = window.CalloutCore.styleByName(calloutStyleName);
     const created = addAnn({ type: 'callout', points: [data.target], ...data.rect,
-      text: '標註文字', color: cst.color, fill: cst.fill, cloud: cst.cloud,
+      text: '標註文字', color: cst.color, borderColor: cst.color, fill: cst.fill, cloud: cst.cloud,
       dashed: cst.dashed, shape: cst.shape, borderStyle: cst.borderStyle, lineWidthMul: cst.lineWidthMul, textColor: cst.textColor, styleName: cst.name, lineWidth: o.lineWidth, size: 12,
       arrowStyle: calloutArrowStyle, arrowSize: calloutArrowSize,
       leaderStyle: calloutLeaderStyle, leaderShape: calloutLeaderShape }, pageIdx);
@@ -1123,7 +1123,7 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
       else if (drag.tool === 'callout') {
         const cst = window.CalloutCore.styleByName(calloutStyleName);
         altDraft = { type: 'callout', points: [drag.start], ...r, text: '標註文字',
-          color: cst.color, fill: cst.fill, cloud: cst.cloud, dashed: cst.dashed,
+          color: cst.color, borderColor: cst.color, fill: cst.fill, cloud: cst.cloud, dashed: cst.dashed,
           styleName: cst.name, lineWidth: o.lineWidth, size: 12,
           arrowStyle: calloutArrowStyle, arrowSize: calloutArrowSize,
           leaderStyle: calloutLeaderStyle, leaderShape: calloutLeaderShape };
@@ -1752,7 +1752,7 @@ function drawAnn(ctx, a) {
       if (fill) { ctx.fillStyle = fill; poly(borderPts, true, 0.85); }
       else if (a.bg !== 'transparent') { ctx.fillStyle = '#ffffff'; poly(borderPts, true, 1); }
       if (a.borderColor !== 'none') {
-        ctx.strokeStyle = /^#[0-9a-f]{6}$/i.test(a.borderColor || '') ? a.borderColor : col;
+        ctx.strokeStyle = col; // #341 圖框與箭頭／引線同色，不再分開選
         ctx.lineWidth = Math.max(0.5, (a.lineWidth || 2) * (a.lineWidthMul || (st && st.lineWidthMul) || 1) * scale);
         const bs = a.borderStyle || (dashed ? 'dashed' : 'solid');
         if (bs === 'dashed') ctx.setLineDash([6, 4]);
@@ -2707,7 +2707,7 @@ function updateProps() {
           chk('prop-fcomb', '梳狀欄位', a.comb) + '</div>') +
         prow('最大字數', '<input id="prop-fmaxlen" type="number" min="0" value="' + (a.maxLength || 0) + '">') : '');
   const appearanceRows =
-    (hasColor ? prow('顏色', '<input id="prop-color" type="color" value="' + (a.color || '#d32f2f') + '">') : '') +
+    (hasColor ? prow('顏色', '<input id="prop-color" type="color" value="' + (a.color || '#d32f2f') + '"' + (a.type === 'callout' ? ' title="箭頭、引線與圖框共用同一個顏色"' : '') + '>') : '') +
     (hasOpacity ? prow('不透明度', two(
         '<input id="prop-opacity" type="range" min="10" max="100" value="' + Math.round((a.opacity == null ? 1 : a.opacity) * 100) + '">',
         '<input id="prop-opacity-num" type="number" min="10" max="100" value="' + Math.round((a.opacity == null ? 1 : a.opacity) * 100) + '" title="不透明度 %">')) +
@@ -2787,10 +2787,12 @@ function updateProps() {
       prow('邊框', '<div class="props-two props-fill">' + chk('prop-border-on', '邊框',
           (/^[#][0-9a-f]{6}$/i.test(a.borderColor || '') ||
             (['callout','note','stamp','placeholder'].includes(a.type) && a.borderColor !== 'none'))) +
-        '<input id="prop-border-color" type="color" value="' +
-          (/^#[0-9a-f]{6}$/i.test(a.borderColor || '') ? a.borderColor
-            : a.type === 'note' ? '#d9b310'
-            : /^#[0-9a-f]{6}$/i.test(a.color || '') ? a.color : '#333333') + '" title="邊框色"></div>')
+        (a.type === 'callout'
+          ? '<span class="hint">與箭頭同色</span>'
+          : '<input id="prop-border-color" type="color" value="' +
+            (/^#[0-9a-f]{6}$/i.test(a.borderColor || '') ? a.borderColor
+              : a.type === 'note' ? '#d9b310'
+              : /^#[0-9a-f]{6}$/i.test(a.color || '') ? a.color : '#333333') + '" title="邊框色">') + '</div>')
       : '');
   const imageRows = !['image','signature','imageedit'].includes(a.type) &&
       !(a.type === 'stamp' && a.dataUrl) ? '' :
@@ -2826,7 +2828,7 @@ function updateProps() {
     $('#prop-callout-style').addEventListener('change', e => {
       const st = window.CalloutCore.styleByName(e.target.value);
       pushHistory();
-      a.styleName = st.name; a.color = st.color; a.fill = st.fill;
+      a.styleName = st.name; a.color = st.color; if (a.borderColor !== 'none') a.borderColor = st.color; a.fill = st.fill;
       a.cloud = st.cloud; a.dashed = st.dashed; a.shape = st.shape; a.borderStyle = st.borderStyle; a.lineWidthMul = st.lineWidthMul; a.textColor = st.textColor;
       drawOverlay(); updateProps();
       status('標註樣式已套用：' + st.name);
@@ -2845,7 +2847,9 @@ function updateProps() {
     if ($('#prop-lw')) a.lineWidth = Math.max(0.5, Math.min(60, parseFloat(
       (e && e.target && e.target.id === 'prop-lw-range'
         ? $('#prop-lw-range') : $('#prop-lw')).value) || 2));
-    if ($('#prop-border-on')) a.borderColor = $('#prop-border-on').checked ? $('#prop-border-color').value : 'none';
+    if ($('#prop-border-on')) a.borderColor = !$('#prop-border-on').checked ? 'none'
+      : a.type === 'callout' ? (a.color || '#d32f2f') // #341 圖框跟箭頭同色
+      : $('#prop-border-color').value;
     if ($('#prop-italic')) a.italic = $('#prop-italic').checked;
     if ($('#prop-underline')) a.underline = $('#prop-underline').checked;
     if ($('#prop-fill-on')) {
@@ -3902,7 +3906,7 @@ function bindOverlay() {
       const r = rectFromDrag(drag.target, [px, py]);
       const cst = window.CalloutCore.styleByName(calloutStyleName);
       draftAnn = { type: 'callout', points: [drag.target], ...r, text: '標註文字',
-        color: cst.color, fill: cst.fill, cloud: cst.cloud, dashed: cst.dashed,
+        color: cst.color, borderColor: cst.color, fill: cst.fill, cloud: cst.cloud, dashed: cst.dashed,
         styleName: cst.name, lineWidth: o.lineWidth, size: 12,
         arrowStyle: calloutArrowStyle, arrowSize: calloutArrowSize,
         leaderStyle: calloutLeaderStyle, leaderShape: calloutLeaderShape };
@@ -5865,7 +5869,7 @@ async function calloutStylesFlow() {
       const sel = selectedAnn();
       if (sel && sel.type === 'callout') {
         pushHistory();
-        sel.styleName = st.name; sel.color = st.color; sel.fill = st.fill;
+        sel.styleName = st.name; sel.color = st.color; if (sel.borderColor !== 'none') sel.borderColor = st.color; sel.fill = st.fill;
         sel.cloud = st.cloud; sel.dashed = st.dashed; sel.shape = st.shape; sel.borderStyle = st.borderStyle; sel.lineWidthMul = st.lineWidthMul; sel.textColor = st.textColor;
         sel.arrowStyle = calloutArrowStyle; sel.arrowSize = calloutArrowSize;
         sel.leaderStyle = calloutLeaderStyle; sel.leaderShape = calloutLeaderShape;
