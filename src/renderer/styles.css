@@ -2331,3 +2331,196 @@ body.win-maximized .win-btn .win-ic-restore{display:block}
 /* 整合 #345+#342：AI 面板 4 頁籤一列排滿，英/俄長標籤在頁籤內換行不裁切、不掉到第二列 */
 #ai-dock .ai-tabs{flex-wrap:nowrap}
 #ai-dock .ai-tab{flex:1 1 0;min-width:0;white-space:normal;word-break:normal;overflow-wrap:break-word;line-height:1.15}
+
+/* ===== 所有按鈕減少周圍空白（#337，wang 2026-12-28 11:35）=====
+   wang 說：「我看所有的按鈕都需要減少周圍的空白」。
+   以 v12.10.36 現況量測為準（繁中 1920 真實視窗，改前數字）：
+   大按鈕內距 2/3/1、小按鈕 0/5/0/4、群組左右 6、面板 2/7/1、
+   頁籤 1/6/2、檔案頁籤 1/9/1、快速存取 2/4、視窗鈕 42x30、
+   左側欄 52、側欄鈕上下 6、狀態列 32/狀態鈕 2/7、歡迎卡 12/12、
+   偏好分類 5/9、對話框鈕 80x32（內距 5/12）、AI 標題 10/14、
+   AI 頁籤 6/5、固定針 5/7、分割箭頭高 12。
+   本區塊把整個表面的按鈕內距/間距再收一階（約兩到三成），
+   只動空白、不動字級與圖示：不藏字、不裁切（標籤最大寬與
+   英/俄三行 clamp 不變）、可點高度保留合理下限（對話框/主要
+   按鈕 >=28px、選單項目 >=24px、狀態鈕 >=20px），窄視窗仍由
+   群組收合與 rb-fit 接手，深色模式只改尺寸不改顏色。
+   使用者自選圖示大小（大/特大/滑桿/逐顆）不變，只是預設
+   按鈕外框更貼齊內容；分割箭頭仍緊貼主按鈕正下方（小分割
+   貼齊右側），自訂功能區拖拉、AI/左欄釘選行為不變。 */
+/* 通用按鈕 */
+button{padding:3px 7px}
+button.big{padding:8px 18px}
+/* 標題列快速存取/尋找/語言/視窗鈕 */
+#titlebar{padding:0 7px;gap:5px}
+#quick-access{gap:0}
+#titlebar .qa-btn{padding:1px 3px}
+#ql-input{padding:2px 9px}
+#ql-list{padding:3px}
+#ui-lang-quick{padding:2px 7px;gap:4px}
+#ui-lang-menu{padding:3px}
+#win-controls{gap:1px}
+.win-btn{width:38px;height:28px}
+@media (max-width:980px){.win-btn{width:34px}}
+/* 功能區頁籤（#333 已收緊，再收 1px） */
+#tabs{padding:1px 5px 0}
+.tab{padding:1px 5px 2px}
+.tab-file{padding:1px 7px;margin-right:3px}
+.tab-tool{padding:1px 3px}
+.tab-tools{gap:2px;padding-left:4px;position:sticky;right:28px;background:var(--ribbon)}
+#ribbon-collapse{padding:1px 3px;position:sticky;right:0;background:var(--ribbon)}
+@media (max-width:1500px){.tab{padding:1px 4px 2px}.tab-file{padding:1px 6px}}
+@media (max-width:1150px){.tab{padding:1px 3px 2px}
+  .tab-tool{padding:1px 2px}}
+@media (max-width:1000px){.tab{padding:1px 2px 2px}.tab-file{padding:1px 5px}}
+@media (max-width:1350px){
+  html[lang="en"] .tab{padding:1px 3px 2px}
+  html[lang="ru"] .tab{padding:1px 2px 2px}}
+/* 功能區大/小按鈕、分割按鈕、群組 */
+body{--rb-lg-minw:calc(44px + (var(--rb-icon-scale,1) - 1)*28px)}
+.panel{padding:1px 5px 0}
+.panel .group{padding:0 4px}
+.panel[data-panel="comment"] .group{padding:0 3px}
+.group-body{gap:0}
+.glabel{padding:0}
+.rb-lg{gap:1px;padding:1px 2px 0}
+.rb-sm{gap:3px;padding:0 3px 0 2px;
+  min-height:calc(var(--rb-icon-sm,12px) + 2px)}
+.rb-col{gap:0}
+.split-arrow{height:11px;min-height:11px}
+.split-sm .split-arrow{width:12px;min-width:12px;min-height:15px}
+.split-menu{padding:3px}
+.zoom-ctl{gap:1px;padding:0 1px;min-width:176px}
+.zoom-row{gap:2px}
+.zoom-btn{width:19px;height:19px}
+#home-zoom{width:60px;height:19px}
+.zoom-icons button{padding:2px 3px}
+.rb-ctl{gap:2px;padding:1px 2px}
+.rb-ctl-grid{gap:1px 6px;padding:1px 2px}
+.rb-ctl-grid input,.rb-ctl-grid select{height:19px}
+.rb-lg.office-convert-btn{min-width:72px;padding:2px 4px 1px}
+.panel .group.rb-collapsed > .rb-group-trigger{min-width:max(42px,var(--rb-lg-minw));padding:1px 4px 0}
+body.rb-fit-2{--rb-lg-minw:calc(35px + (var(--rb-icon-scale,1) - 1)*16px)}
+body.rb-fit-3{--rb-lg-minw:calc(32px + (var(--rb-icon-scale,1) - 1)*16px)}
+body.rb-fit-2 .rb-lg.office-convert-btn,
+body.rb-fit-3 .rb-lg.office-convert-btn{min-width:76px}
+@media (max-width:1500px){
+  body{--rb-lg-minw:calc(42px + (var(--rb-icon-scale,1) - 1)*28px)}}
+@media (max-width:1150px){
+  body{--rb-lg-minw:calc(40px + (var(--rb-icon-scale,1) - 1)*28px)}
+  .rb-lg{padding:1px 1px 0}
+  .panel .group{padding:0 3px}}
+/* 文件分頁列 */
+#doctab-bar{padding:1px 7px 0;gap:3px}
+#doctabs{gap:2px}
+.doctab{gap:5px;padding:1px 6px 1px 9px}
+.doctab .x{padding:0 2px}
+#doctab-new{width:19px;height:19px;min-width:19px;min-height:19px}
+#doctab-new-menu{padding:3px}
+#doctab-new-menu button{padding:4px 7px}
+/* 左側欄/窗格 */
+#side-rail{width:48px;padding:4px 2px}
+#side-tabs{gap:1px}
+#side-tabs button,#doc-options button{padding:4px 1px;margin:0;white-space:nowrap}
+#sidebar.pane-unpinned #side-body{left:48px}
+#sidebar.pane-unpinned #side-resize{left:calc(48px + var(--side-w))}
+#pane-head{padding:5px 9px 4px}
+.pane-head-btns{gap:1px}
+.pane-head-btns button{padding:1px 3px}
+.thumb{padding:5px 8px}
+.thumb .pnum{margin-top:3px}
+.outline-item{padding:3px 7px}
+.search-hit,.annot-item,.compare-item{padding:4px 7px}
+.attach-item,.layer-item{padding:3px 3px}
+.pane-row{padding:3px 5px}
+.bm-toolbar button{padding:2px 5px}
+#split-bar button{padding:2px 6px}
+.stamp-cat{margin:10px 0 5px}
+.stamp-preview{min-height:34px;padding:3px 5px}
+.rail-set-actions{gap:6px}
+.rail-set-actions button{padding:5px 10px}
+/* 右屬性窗格 */
+#props-head{padding:3px 7px}
+#props-close{padding:1px 3px}
+#props-body{padding:6px}
+#props-body .props-two>button{min-height:30px}
+#props-body #prop-delete{min-height:30px;padding:4px 12px}
+#props-body #ie-open-btn{min-height:32px}
+/* AI 面板/模型管理 */
+#ai-dock-head{padding:6px 10px 5px}
+#ai-dock-pin{padding:3px 5px}
+#ai-dock .ai-tab{padding:4px 3px;min-height:30px}
+.ai-tab{padding:4px 2px;min-height:30px}
+#ai-dock .mm-seg button{min-height:32px}
+#ai-dock select,#ai-dock input[type=text],#ai-dock textarea{min-height:30px}
+#ai-dock #ai-llama-start,#ai-dock #ai-llama-stop{min-height:34px;padding:4px 14px}
+.ai-tr-field select,.ai-tr-controls input{min-height:30px}
+#ai-chat-send,#ai-tr-plan,#ai-llama-start{min-height:28px;padding:3px 11px}
+#ai-strip-open{min-height:24px;padding:2px 8px}
+#ai-status-strip{min-height:28px}
+#ai-pane-body button{min-height:30px}
+#mm-panel{padding:12px 16px}
+#mm-panel button{min-height:28px;padding:4px 11px}
+#mm-panel .mm-tab{min-height:34px}
+.mm-box{padding:6px 8px}
+.mm-item{gap:7px;padding:4px 3px}
+.mm-chips .mm-chip{padding:3px 8px}
+#mm-search{min-height:34px}
+#mm-sort,#mm-search-btn{min-height:34px}
+.mm-aux-row .mm-btn-danger{min-height:34px}
+#mm-prefs-slot .row button{min-height:32px}
+/* 狀態列 */
+#statusbar{height:30px;padding:1px 8px;gap:6px}
+.sb-group{gap:2px}
+.sb-btn{padding:1px 5px;min-height:20px}
+#statusbar .sep{height:13px}
+@media (max-width:1120px){
+  #statusbar{gap:3px;padding:1px 5px}
+  .sb-btn{padding:1px 2px}}
+/* 歡迎頁/檔案後台 */
+#welcome{padding:24px 32px}
+.welcome-head{gap:10px;margin-bottom:14px}
+.welcome-actions{gap:8px;margin-bottom:16px}
+.welcome-card{width:138px;padding:9px 10px;gap:3px}
+#welcome-recent .recent-item{padding:7px 10px}
+#bs-nav{width:196px;padding:6px 0}
+#bs-back,.bs-item{gap:7px;padding:6px 14px}
+#bs-back{margin-bottom:6px}
+.bs-sep{margin:6px 12px}
+#bs-content{padding:20px 28px}
+.bs-page h2{margin:0 0 12px}
+.bs-recent-item{padding:7px 10px;gap:8px}
+/* 對話框/選單/右鍵/下拉 */
+#modal h3{padding:8px 13px}
+#modal-body{padding:10px 13px}
+#modal-btns{padding:7px 13px;gap:6px}
+#modal-btns button{min-width:72px;min-height:28px;padding:3px 10px}
+.conversion-loss{padding:8px 10px}
+.conversion-loss-row{padding:5px 7px}
+#ctx-menu{min-width:164px;padding:3px}
+#ctx-menu button{padding:3px 7px}
+.split-item,.ql-item{min-height:24px;padding:3px 6px;gap:6px}
+#ui-lang-menu button{padding:4px 7px;gap:6px}
+#ribbon-ctx-menu{padding:3px}
+#ribbon-ctx-menu button{padding:3px 7px;gap:6px}
+#ribbon-ctx-menu .rcm-check-row{padding:3px 7px}
+#rb-cust-menu{padding:3px}
+#rb-cust-menu button{padding:3px 7px}
+.rbc-head{padding:6px 10px}
+/* 偏好設定/列印/圖片編輯/選色 */
+.v8-prefs{gap:12px}
+.v8-prefs-cats{gap:1px}
+.v8-pref-cat{min-height:24px;padding:3px 7px}
+.v8-prefs .row{gap:9px;margin:7px 0}
+.v8-prefs-main>.row button{min-height:32px;padding:5px 12px}
+.print-settings .seg button{min-height:32px;padding:4px 10px}
+.pr-nav button{width:26px;height:23px}
+#ie-foot{min-height:24px;padding:4px 8px}
+.cp-tab{min-height:28px}
+.cp-eye{min-height:30px;padding:0 9px}
+.cp-done{min-height:32px;padding:0 14px}
+.clc-field select,.clc-field input{min-height:30px}
+.cs-box{width:36px;height:27px}
+#ai-device-seg button{min-height:32px}
+.te-toolbar button{min-height:24px;min-width:24px}
+#model-loaded-toast{padding:8px 16px}
