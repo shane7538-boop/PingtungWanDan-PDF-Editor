@@ -89,7 +89,7 @@ const rail = $('#side-tabs');
 const sideBody = $('#side-body');
 const aiRailBtn = document.createElement('button');
 aiRailBtn.dataset.side = 'ai';
-aiRailBtn.title = 'AI 結果面板（總結/翻譯）';
+aiRailBtn.title = 'AI 結果面板（文字翻譯）';
 aiRailBtn.innerHTML = '<svg class="ic ic-rail" aria-hidden="true"><use href="#i-ai"/></svg><span>AI</span>';
 aiRailBtn.addEventListener('click', () => openAiPane());
 rail.appendChild(aiRailBtn);
@@ -162,7 +162,7 @@ aiPane.innerHTML =
   '</select></div>' +
   '<p class="hint" id="ai-progress"></p>' +
   '<textarea id="ai-result" rows="9" style="width:100%;height:42vh;min-height:180px" ' +
-  'placeholder="AI 總結/翻譯結果會顯示在這裡（可直接編輯後再複製或存檔）"></textarea>' +
+  'placeholder="AI 文字翻譯結果會顯示在這裡（可直接編輯後再複製或存檔）"></textarea>' +
   '<div class="row" style="flex-wrap:wrap;gap:6px">' +
   '<button id="ai-copy">複製結果</button>' +
   '<button id="ai-to-note">存成註解</button>' +
