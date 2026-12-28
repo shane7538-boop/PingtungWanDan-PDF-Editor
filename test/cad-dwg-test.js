@@ -309,5 +309,14 @@ check('DXF 裁切外形狀跳過', q.diagnostics.some(d => d.code === 'clipped-o
 const appSrc = read('src/renderer/app.js');
 check('ODA 非商業授權明說', appSrc.includes('非商業用途免費') && appSrc.includes('商業使用需其授權'));
 
+/* #384 PDF 轉 DXF/DWG 頁面範圍：目前／全部／自訂 */
+check('CAD 頁面範圍三選項', ['cad-range-mode','目前頁面','全部頁面','自訂頁面','cad-range']
+  .every(k => diagApp.includes(k)));
+check('CAD 自訂範圍解析去重', diagApp.includes('Core2.parsePageRange') &&
+  diagApp.includes('new Set(Core2.parsePageRange'));
+check('CAD 每頁各輸出檔案', diagApp.includes("'-p' + (pi + 1)") &&
+  diagApp.includes('savedList.push(saved)'));
+check('CAD 掃描頁跳過彙報', diagApp.includes('scan-pages') && diagApp.includes('掃描頁已跳過'));
+
 console.log(`\ncad-dwg: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
