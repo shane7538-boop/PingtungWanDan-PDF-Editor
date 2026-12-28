@@ -889,11 +889,35 @@
     setTimeout(syncMore, 350);
   });
   document.addEventListener('click', function (e) {
-    if (e.target.closest && e.target.closest('#tabs .tab')) {
+    var tab = e.target.closest && e.target.closest('#tabs .tab');
+    if (tab) {
       closeFlyout();
       setTimeout(syncMore, 60);
+      /* 全頁籤檢查（2026-12-28）：頁籤列溢出時（英/俄/窄視窗），
+         作用中頁籤捲到可見處，且不被 sticky 尋找/搜尋蓋住。 */
+      var bar = document.getElementById('tabs');
+      var tools = bar && bar.querySelector('.tab-tools');
+      if (bar && bar.scrollWidth > bar.clientWidth + 4) {
+        var tr = tab.getBoundingClientRect();
+        var limit = tools ? tools.getBoundingClientRect().left
+          : window.innerWidth;
+        if (tr.right > limit) bar.scrollLeft += tr.right - limit + 8;
+        else if (tr.left < 0) bar.scrollLeft += tr.left - 8;
+      }
     }
   });
+  /* 頁籤列滑鼠滾輪橫捲（溢出時找得到後面的頁籤） */
+  (function () {
+    var bar = document.getElementById && document.getElementById('tabs');
+    if (!bar || !bar.addEventListener) return;
+    bar.addEventListener('wheel', function (e) {
+      if (bar.scrollWidth <= bar.clientWidth + 4) return;
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        bar.scrollLeft += e.deltaY;
+        e.preventDefault();
+      }
+    }, { passive: false });
+  })();
   /* 點浮層外部關閉（左鍵；色票盤開啟時不關樣式浮層） */
   document.addEventListener('pointerdown', function (e) {
     if (!openFlyout || e.button !== 0) return;

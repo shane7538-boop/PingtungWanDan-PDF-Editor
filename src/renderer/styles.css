@@ -1844,3 +1844,35 @@ body.dark #rb-cust-dlg{background:var(--panel)}
 body.dark #rb-cust-menu{background:var(--panel)}
 #rb-cust-menu button{text-align:left;padding:6px 10px;border:none;background:transparent;color:inherit;cursor:pointer;border-radius:4px;font-size:13px}
 #rb-cust-menu button:hover{background:rgba(37,99,235,.12)}
+
+/* 全頁籤檢查（wang 2026-12-28）：首頁以外頁籤列/標籤修復。
+   真因：新 UI 區塊 .tab{padding:8px 14px;font-size:14px} 蓋掉 v10.1 的
+   窄視窗縮小規則，1280px 時頁籤列總寬超過視窗，sticky 的尋找/搜尋
+   （.tab-tools）蓋住幫助/AI 頁籤點不到，捲軸又被隱藏無從捲動；
+   英/俄更嚴重。修法：晚段斷點重新縮小頁籤、尋找/搜尋改圖示、
+   捲軸可見（溢出時才出現）。 */
+#tabs::-webkit-scrollbar{height:6px}
+#tabs::-webkit-scrollbar-thumb{background:var(--border);border-radius:3px}
+@media (max-width:1500px){
+  .tab{font-size:13px;padding:7px 9px 8px}
+  .tab-file{padding:8px 14px}
+}
+@media (max-width:1350px){
+  .tab-tool span{display:none} /* 尋找/搜尋只留圖示，title 仍有說明 */
+}
+@media (max-width:1150px){
+  .tab{font-size:12px;padding:6px 6px 7px}
+  .tab-file{padding:7px 10px}
+}
+/* 英/俄長標籤需要三行（俄文標記遮蔽/多文件搜尋/無障礙檢查/關於
+   在 1280px 被兩行 clamp 截斷，scrollHeight 47 > clientHeight 31）；
+   面板高度容得下三行，不裁切。 */
+html[lang="en"] .rb-lg .rb-label,
+html[lang="ru"] .rb-lg .rb-label{-webkit-line-clamp:3}
+/* 收合群組觸發鈕標籤放寬，避免「浮水印與頁首頁尾」尾字單獨一行 */
+.rb-lg.rb-group-trigger{max-width:max(140px,calc(140px*var(--rb-text-scale,1)))}
+.rb-lg.rb-group-trigger .rb-label{max-width:max(128px,calc(128px*var(--rb-text-scale,1)))}
+@media (max-width:1000px){
+  .tab{font-size:11.5px;padding:6px 4px 7px}
+  .tab-file{padding:7px 8px}
+}
