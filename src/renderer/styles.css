@@ -1844,3 +1844,21 @@ body.dark #rb-cust-dlg{background:var(--panel)}
 body.dark #rb-cust-menu{background:var(--panel)}
 #rb-cust-menu button{text-align:left;padding:6px 10px;border:none;background:transparent;color:inherit;cursor:pointer;border-radius:4px;font-size:13px}
 #rb-cust-menu button:hover{background:rgba(37,99,235,.12)}
+
+/* 轉換遺失清單（CAD 轉換完成視窗） */
+.conversion-loss{margin-top:14px;border:1px solid var(--border);border-radius:10px;padding:12px 14px;background:var(--panel)}
+.conversion-loss-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px}
+.conversion-loss-head strong{font-size:15px}
+.conversion-loss-head span{color:var(--muted);font-size:13px}
+.conversion-loss-copy{margin-left:auto}
+.conversion-loss-list{display:flex;flex-direction:column;gap:6px;max-height:320px;overflow-y:auto}
+.conversion-loss-row{display:flex;gap:10px;align-items:flex-start;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--card)}
+.conversion-loss-badge{flex:none;font-size:12px;font-weight:700;padding:2px 8px;border-radius:999px;color:#fff;background:#64748b}
+.conversion-loss-row.kind-skipped .conversion-loss-badge{background:#c62828}
+.conversion-loss-row.kind-approx .conversion-loss-badge{background:#ef6c00}
+.conversion-loss-row.kind-normalized .conversion-loss-badge{background:#2e7d32}
+.conversion-loss-row.kind-info .conversion-loss-badge{background:#546e7a}
+.conversion-loss-main{min-width:0;overflow-wrap:anywhere}
+.conversion-loss-where{color:var(--muted);font-size:12.5px}
+.conversion-loss-empty{color:#2e7d32;font-weight:600;margin:6px 0}
+body.dark .conversion-loss-empty{color:#81c784}
