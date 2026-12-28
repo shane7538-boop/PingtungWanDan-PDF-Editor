@@ -2317,6 +2317,10 @@ function buildThumbs() {
           const at = Math.max(0, Math.min(pages.length, insertAt - before));
           pages.splice(at, 0, ...moved);
           current = at;
+          /* 多頁整批重排後，多選狀態跟著移到新位置，
+             否則選取框留在舊索引、指到別的頁（#374） */
+          if (window.__thumbSel) { window.__thumbSel.clear();
+            moved.forEach((_, k) => window.__thumbSel.add(at + k)); }
           refreshAll();
           status(moved.length > 1
             ? moved.length + ' 頁已移到第 ' + (at + 1) + ' 頁起'
@@ -2369,6 +2373,8 @@ function buildThumbs() {
       const at = Math.max(0, Math.min(pages.length, insertAt - before));
       pages.splice(at, 0, ...moved);
       current = at;
+      if (window.__thumbSel) { window.__thumbSel.clear();
+        moved.forEach((_, k) => window.__thumbSel.add(at + k)); }
       refreshAll();
       status(moved.length > 1
         ? moved.length + ' 頁已移到第 ' + (at + 1) + ' 頁起'
@@ -6753,7 +6759,7 @@ const actions = {
     status('文件屬性已更新，另存新檔時生效');
   },
   /* 頁面屬性（右鍵縮圖）：尺寸/方向/旋轉/頁面框/註解與表單數/真實預覽。
-     旋轉可改；裁切與調整尺寸按鈕連到同批功能。視窗可拖拉縮放。 */
+     顯示在既有內建屬性面板（#props），不另開對話框；旋轉隨選即時套用。 */
   pageProperties: async (idx) => {
     if (!needDoc()) return;
     const i = (idx == null || !pages[idx]) ? current : idx;
@@ -6791,9 +6797,12 @@ const actions = {
     } catch (e) { preview = ''; }
     const rotOpts = [0,90,180,270].map(r =>
       '<option value="' + r + '"' + (vs.rot === r ? ' selected' : '') + '>' + r + '°</option>').join('');
-    let jump = null;
-    const ok = await showModal('頁面屬性 — 第 ' + (i + 1) + ' 頁',
-      '<div style="display:flex;gap:18px;align-items:flex-start"><div style="flex:1;min-width:280px">' +
+    /* wang 指定：用之前內建的屬性面板顯示，不另開對話框。 */
+    const panel = $('#props'), body = $('#props-body');
+    const badge = document.querySelector('.props-badge');
+    if (badge) badge.textContent = '頁面屬性 — 第 ' + (i + 1) + ' 頁';
+    body.innerHTML =
+      '<div class="props-sec">頁面</div>' +
       '<div class="row"><label>頁面大小</label><span>' + mm(vs.w) + ' × ' + mm(vs.h) + ' mm' +
         (paper ? '（' + paper[2] + '）' : '') + '</span></div>' +
       '<div class="row"><label>點數尺寸</label><span>' + Math.round(vs.w) + ' × ' + Math.round(vs.h) + ' pt</span></div>' +
@@ -6801,30 +6810,24 @@ const actions = {
       '<div class="row"><label>旋轉角度</label><select id="pp-rot">' + rotOpts + '</select></div>' +
       '<div class="row"><label>註解數量</label><span>' + (pg.anns || []).length + '</span></div>' +
       '<div class="row"><label>表單欄位</label><span>' + fieldCount + '</span></div>' +
-      '<p class="hint"><b>頁面框（mm）</b></p>' +
+      '<div class="props-sec">頁面框（mm）</div>' +
       ['MediaBox','CropBox','TrimBox','BleedBox','ArtBox'].map(boxRow).join('') +
       (pg.crop || pg.margins ? '<p class="hint">含尚未另存的裁切設定，另存時生效。</p>' : '') +
+      (preview ? '<div class="props-sec">真實頁面預覽</div><img alt="真實頁面預覽" src="' + preview + '" style="max-width:100%;border:1px solid #c9d3e0">' : '') +
       '<div class="row"><button id="pp-crop" type="button">裁切頁面…</button>' +
-      '<button id="pp-resize" type="button">調整頁面尺寸…</button></div>' +
-      '</div><div style="text-align:center">' +
-      (preview ? '<img alt="真實頁面預覽" src="' + preview + '" style="max-width:260px;max-height:420px;border:1px solid #c9d3e0">' : '') +
-      '<p class="hint">真實頁面預覽</p></div></div>', '確定',
-      { wide: true, resizable: { storageKey: 'pagePropsModalSize', minW: 720, minH: 520, defaultW: 860, defaultH: 640 },
-        onShow: () => {
-          const go = act => () => { jump = act; $('#modal-cancel').click(); };
-          const c = $('#pp-crop'), r = $('#pp-resize');
-          if (c) c.onclick = go('crop');
-          if (r) r.onclick = go('resize');
-        } });
-    if (jump === 'crop') { goPage(i); setTool('crop'); status('裁切框選：在頁面上拖曳框出要保留的範圍'); return; }
-    if (jump === 'resize') { goPage(i); if (actions.v6Normalize) actions.v6Normalize(); return; }
-    if (!ok) return;
-    const sel = parseInt(($('#pp-rot') || {}).value, 10);
-    if (!isNaN(sel) && sel !== vs.rot) {
-      const baseRot = ((vs.rot - (pg.rot || 0)) % 360 + 360) % 360;
-      pageOp(() => { pg.rot = ((sel - baseRot) % 360 + 360) % 360; },
-        '第 ' + (i + 1) + ' 頁旋轉角度已改為 ' + sel + '°');
-    }
+      '<button id="pp-resize" type="button">調整頁面尺寸…</button></div>';
+    panel.hidden = false;
+    $('#pp-rot').addEventListener('change', e => {
+      const sel = parseInt(e.target.value, 10);
+      if (!isNaN(sel) && sel !== vs.rot) {
+        const baseRot = ((vs.rot - (pg.rot || 0)) % 360 + 360) % 360;
+        pageOp(() => { pg.rot = ((sel - baseRot) % 360 + 360) % 360; },
+          '第 ' + (i + 1) + ' 頁旋轉角度已改為 ' + sel + '°');
+        actions.pageProperties(i);
+      }
+    });
+    $('#pp-crop').onclick = () => { goPage(i); setTool('crop'); status('裁切框選：在頁面上拖曳框出要保留的範圍'); };
+    $('#pp-resize').onclick = () => { goPage(i); if (actions.v6Normalize) actions.v6Normalize(); };
   },
   createBlank: createBlankDocument,
   createImages: createFromImages,

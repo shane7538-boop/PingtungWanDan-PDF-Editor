@@ -432,7 +432,7 @@
         '-',
         { label: '裁切頁面…', fn: () => { B.goPage(idx); B.setTool && B.setTool('crop'); } },
         { label: '調整頁面尺寸…', fn: () => B.actions.v6Normalize && B.actions.v6Normalize() },
-        { label: '頁面屬性…', fn: () => B.actions.pageProperties && B.actions.pageProperties(idx) }
+        { label: '頁面屬性', fn: () => B.actions.pageProperties && B.actions.pageProperties(idx) }
       ]);
       return;
     }
