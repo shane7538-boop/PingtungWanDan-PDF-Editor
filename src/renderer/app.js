@@ -3144,7 +3144,13 @@ async function aiConvertVision(kind, pg, opts) {
     note: 'AI 未就緒（' + invalid + '）' };
   const modelName = cfg.engine === 'api' ? cfg.apiModel
     : cfg.engine === 'llama' ? cfg.llamaModel : cfg.ollamaModel;
-  if (!Llm.isVisionModelName(modelName))
+  /* llama 不只看名字：已選/已載入 mmproj 就算視覺（#347 Muse-Glimmer） */
+  if (window.V10UI && window.V10UI.visionCapability) {
+    const cap = await window.V10UI.visionCapability(cfg);
+    if (!cap.ok)
+      return { parsed: null, vision: false, reason: 'not-vision',
+        note: cap.note || '目前模型不是視覺模型' };
+  } else if (!Llm.isVisionModelName(modelName))
     return { parsed: null, vision: false, reason: 'not-vision',
       note: '目前模型不是視覺模型' };
   const isDoc = kind === 'doc' || kind === 'sheet';
@@ -6217,7 +6223,13 @@ async function imageCadAiSpec(canvas) {
   const invalid = Llm.validateConfig(cfg);
   if (invalid) return { spec: null, note: '本地 AI 未就緒（' + invalid + '），改用程式量測（不簡化）' };
   const modelName = cfg.engine === 'llama' ? cfg.llamaModel : cfg.ollamaModel;
-  if (!Llm.isVisionModelName(modelName))
+  /* llama 不只看名字：已選/已載入 mmproj 就算視覺（#347 Muse-Glimmer） */
+  if (window.V10UI && window.V10UI.visionCapability) {
+    const cap = await window.V10UI.visionCapability(cfg);
+    if (!cap.ok)
+      return { spec: null, note: (cap.note || '目前本地模型不是視覺模型') +
+        '，改用程式量測（不簡化）' };
+  } else if (!Llm.isVisionModelName(modelName))
     return { spec: null, note: '目前本地模型不是視覺模型，改用程式量測（不簡化）' };
   try {
     const img = canvas.toDataURL('image/jpeg', 0.9);

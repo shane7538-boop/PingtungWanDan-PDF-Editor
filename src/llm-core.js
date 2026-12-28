@@ -575,7 +575,7 @@
 
   /* #72 視覺看圖：模型名是否多模態（與 model-manager 同判準） */
   function isVisionModelName(name) {
-    return /gemma[-_ ]?[34]|llava|qwen[^ ]*vl|vision|minicpm[-_ ]?v|moondream|pixtral|internvl|smolvlm|[-_]e[24]b[-_]|gpt-4o|gpt-4\.1|gpt-5|claude|gemini/i
+    return /gemma[-_ ]?[34]|llava|qwen[^ ]*vl|vision|minicpm[-_ ]?v|moondream|pixtral|internvl|smolvlm|glimmer|[-_]e[24]b[-_]|gpt-4o|gpt-4\.1|gpt-5|claude|gemini/i
       .test(String(name || ''));
   }
   /* 把頁面圖片掛到最後一則 user 訊息：api/llama 用 OpenAI 多模態

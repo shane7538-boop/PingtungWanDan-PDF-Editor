@@ -827,11 +827,10 @@ async function visionCapability(cfg) {
       ? { ok: true, note: '' }
       : { ok: false, note: '目前 Ollama 模型「' + (cfg.ollamaModel || '未填') +
           '」不是視覺模型，已退回文字/OCR；可 ollama pull llava 等視覺模型後再問。' };
-  /* llama */
+  /* llama：不只看名字（Muse-Glimmer 等多模態模型名字不含 vision
+     關鍵字，舊版在檢查 mmproj 前就誤報「不是多模態」，#347）。
+     以實際狀態為準：運行中已載入 mmproj，或已選的 mmproj 檔存在。 */
   const name = cfg.llamaModel || '';
-  if (!Llm.isVisionModelName(name))
-    return { ok: false, note: '目前 llama.cpp 模型「' + (name || '未選') +
-      '」不是多模態，已退回文字/OCR；到模型管理下載視覺模型（系統會標註建議下載的 mmproj，下載後自行挑選）即可看圖。' };
   try {
     const list = await window.api.modelList({ dir: (B.store.prefs || {}).modelDir || '' });
     const models = list.models || list || [];
@@ -840,10 +839,40 @@ async function visionCapability(cfg) {
     const paired = main && models.find(m => /mmproj/i.test(m.name) && !m.partial &&
       ((main.repoFolder && m.repoFolder === main.repoFolder) ||
        (main.path && m.path && dirOf(m.path) === dirOf(main.path))));
-    if (!paired)
+    let selectedPath = '';
+    if (main && main.path) {
+      try {
+        selectedPath = (JSON.parse(
+          localStorage.getItem('auxChoice:' + main.path) || '{}') || {}).mmprojPath || '';
+      } catch (e) { selectedPath = ''; }
+    }
+    const selected = selectedPath && models.find(m => !m.partial &&
+      /mmproj/i.test(m.name) &&
+      String(m.path || '').replace(/\\/g, '/') ===
+        String(selectedPath).replace(/\\/g, '/'));
+    /* 運行狀態是真相：已載入 mmproj 就能看圖；運行中卻沒載入
+       （選好後沒重啟、或載入失敗退回純文字）明說要重啟。 */
+    let inf = null;
+    try {
+      const s = await window.api.modelStatus({
+        serverPath: (B.store.prefs || {}).llamaServerPath || '' });
+      inf = (s && s.inference) || null;
+    } catch (e) { inf = null; }
+    if (inf && inf.running && inf.kind === 'llama' && inf.model === name) {
+      if (inf.mmproj) return { ok: true, note: '' };
+      if (selected || paired)
+        return { ok: false, note: '視覺 mmproj 已下載，但目前運行未載入，已退回文字/OCR。' +
+          '請到模型管理選好視覺模型後，停止並重新啟動模型。' };
+    }
+    if (selected) return { ok: true, note: '' };
+    if (paired)
+      return { ok: false, note: '視覺 mmproj 已下載，但尚未選用，已退回文字/OCR。' +
+        '請到模型管理選好視覺模型後，停止並重新啟動模型。' };
+    if (Llm.isVisionModelName(name))
       return { ok: false, note: '多模態模型缺視覺 mmproj，無法看圖，已退回文字/OCR。' +
         '請到 AI 設定「AI / LLM」模型管理按「補下載視覺 mmproj」，下載後重新啟動模型。' };
-    return { ok: true, note: '' };
+    return { ok: false, note: '目前 llama.cpp 模型「' + (name || '未選') +
+      '」不是多模態，已退回文字/OCR；到模型管理下載視覺模型（系統會標註建議下載的 mmproj，下載後自行挑選）即可看圖。' };
   } catch (e) {
     return { ok: false, note: '視覺 mmproj 狀態檢查失敗（' + errText(e) + '），已退回文字/OCR。' };
   }
