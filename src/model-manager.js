@@ -1869,7 +1869,8 @@ function createInferenceManager(deps) {
           bundled: !!detected.bundled && serverPath === detected.path,
           device: dev.device, gpuIndex: dev.gpuIndex,
           gpuLayers: dev.gpuLayers, gpuName: dev.gpuName,
-          deviceNote: dev.note +
+          deviceNote: 'llama.cpp 連接成功：主模型 ' + path.basename(modelPath) +
+            '；' + dev.note +
             auxNote('視覺 mmproj', auxState.vision) +
             auxNote('加速模型', auxState.accel) +
             auxNote('LoRA', auxState.lora) +
@@ -1952,6 +1953,7 @@ function createInferenceManager(deps) {
           const cls = AuxCompat.classifyLlamaAuxError(
             (e.logTail || '') + ' ' + text);
           notes.push('加速輔助檔載入失敗（' + cls.reason +
+            '；llama.cpp 錯誤訊息：' + text.slice(0, 400) +
             '），已自動改為不用加速啟動（主模型正常使用）');
           cur = Object.assign({}, cur, { noDflash: true });
           continue;
@@ -1960,6 +1962,7 @@ function createInferenceManager(deps) {
           const cls = AuxCompat.classifyLlamaAuxError(
             (e.logTail || '') + ' ' + text);
           notes.push('LoRA 載入失敗（' + cls.reason +
+            '；llama.cpp 錯誤訊息：' + text.slice(0, 400) +
             '），已自動改為不用 LoRA 啟動（主模型正常使用）');
           cur = Object.assign({}, cur, { noLora: true });
           continue;
@@ -1968,7 +1971,8 @@ function createInferenceManager(deps) {
           const cls = AuxCompat.classifyLlamaAuxError(
             (e.logTail || '') + ' ' + text);
           notes.push('視覺 mmproj 載入失敗（' + cls.reason +
-            '），已自動改以純文字模式啟動（視覺功能不可用，請補下載相容的 mmproj）');
+            '；llama.cpp 錯誤訊息：' + text.slice(0, 400) +
+            '），已自動改以純文字模式啟動（視覺功能不可用）');
           cur = Object.assign({}, cur, { noMmproj: true });
           continue;
         }

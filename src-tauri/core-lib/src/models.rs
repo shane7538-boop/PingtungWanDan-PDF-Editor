@@ -2928,19 +2928,19 @@ fn start_llama(opts: &Value) -> Result<Value, String> {
             Err(e) => {
                 match aux_fallback_for(&e, no_dflash, no_mmproj, no_lora) {
                     Some(AuxFallback::Draft) => {
-                        notes.push(format!("加速輔助檔載入失敗（{}），已自動改為不用加速啟動（主模型正常使用）", classify_llama_aux_error(&e.message)));
+                        notes.push(format!("加速輔助檔載入失敗（{}；llama.cpp 錯誤訊息：{}），已自動改為不用加速啟動（主模型正常使用）", classify_llama_aux_error(&e.message), e.message.chars().take(400).collect::<String>()));
                         no_dflash = true;
                         cur["noDflash"] = json!(true);
                         continue;
                     }
                     Some(AuxFallback::Lora) => {
-                        notes.push(format!("LoRA 載入失敗（{}），已自動改為不用 LoRA 啟動（主模型正常使用）", classify_llama_aux_error(&e.message)));
+                        notes.push(format!("LoRA載入失敗（{}；llama.cpp 錯誤訊息：{}），已自動改為不用LoRA啟動（主模型正常使用）", classify_llama_aux_error(&e.message), e.message.chars().take(400).collect::<String>()));
                         no_lora = true;
                         cur["noLora"] = json!(true);
                         continue;
                     }
                     Some(AuxFallback::Mmproj) => {
-                        notes.push(format!("視覺 mmproj 載入失敗（{}），已自動改以純文字模式啟動（視覺功能不可用，請補下載相容的 mmproj）", classify_llama_aux_error(&e.message)));
+                        notes.push(format!("視覺 mmproj 載入失敗（{}；llama.cpp 錯誤訊息：{}），已自動改以純文字模式啟動（視覺功能不可用）", classify_llama_aux_error(&e.message), e.message.chars().take(400).collect::<String>()));
                         no_mmproj = true;
                         cur["noMmproj"] = json!(true);
                         continue;
@@ -3229,7 +3229,8 @@ fn start_llama_once(opts: &Value) -> Result<Value, LlamaStartError> {
                 bundled,
                 device: device.clone(), gpu_index, gpu_layers,
                 gpu_name: gpu_name.clone(),
-                device_note: format!("{}{}{}{}{}", device_note,
+                device_note: format!("llama.cpp 連接成功：主模型 {}；{}{}{}{}{}",
+                    model, device_note,
                     aux_state_note("視覺 mmproj", &aux_state["vision"]),
                     aux_state_note("加速模型", &aux_state["accel"]),
                     aux_state_note("LoRA", &aux_state["lora"]),
