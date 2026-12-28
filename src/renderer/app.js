@@ -261,6 +261,22 @@ function renderDocTabs() {
     });
     div.appendChild(span); div.appendChild(x);
     div.addEventListener('click', () => switchDoc(i));
+    /* #353 縮圖拖到文件分頁：完整頁面複製插入該文件最後並切過去看結果 */
+    div.addEventListener('dragover', e => {
+      if (!Array.from(e.dataTransfer.types || []).includes('application/x-pwd-pages')) return;
+      e.preventDefault(); e.dataTransfer.dropEffect = 'copy';
+      div.classList.add('drop-target');
+    });
+    div.addEventListener('dragleave', () => div.classList.remove('drop-target'));
+    div.addEventListener('drop', async e => {
+      div.classList.remove('drop-target');
+      let payload = null;
+      try { payload = JSON.parse(e.dataTransfer.getData('application/x-pwd-pages')); } catch (err) {}
+      if (!payload) return;
+      e.preventDefault();
+      if (payload.doc === i) { status('這是目前文件，拖到縮圖之間可改頁序'); return; }
+      await copyPagesToDoc(payload.doc, payload.indices || [], i, null);
+    });
     box.appendChild(div);
   });
 }
@@ -339,6 +355,112 @@ async function loadSource(name, bytes, path) {
   return { name, bytes, path: path || null, doc, pageCount: doc.numPages, fields, dims, textCache: new Map() };
 }
 
+
+
+/* ---------- #353 跨文件複製頁面（拖曳/複製貼上/右鍵） ----------
+   複製的是完整頁面本體：底頁來源、旋轉、空白/圖片頁、全部註解深複製
+   （新 id），插入目標文件；原文件保留不刪。存檔走既有 buildOutput，
+   目標文件 sources 加入來源參照，頁面內容存檔後還在。書籤不跟著複製。 */
+let pageClipboard = null; // {name, items:[{page, source, formVals}]}
+function pageItemsFromDoc(d, indices) {
+  return indices.filter(i => d.pages[i]).map(i => {
+    const pg = JSON.parse(JSON.stringify(d.pages[i]));
+    return { page: pg,
+      source: (!pg.blank && pg.src >= 0) ? (d.sources[pg.src] || null) : null,
+      formVals: (!pg.blank && pg.src >= 0 && d.formValues && d.formValues[pg.src])
+        ? Object.assign({}, d.formValues[pg.src]) : {} };
+  });
+}
+function clonePageItemsInto(items, target) {
+  const srcMap = new Map();
+  return items.map(it => {
+    const pg = JSON.parse(JSON.stringify(it.page));
+    pg.id = uid++;
+    pg.anns = (pg.anns || []).map(a => Object.assign({}, a, { id: uid++ }));
+    if (!pg.blank && it.source) {
+      if (!srcMap.has(it.source)) {
+        let idx = target.sources.indexOf(it.source);
+        if (idx < 0) {
+          idx = target.sources.length;
+          target.sources.push(it.source);
+          target.formValues = target.formValues || {};
+          target.formValues[idx] = Object.assign({}, it.formVals || {});
+        }
+        srcMap.set(it.source, idx);
+      }
+      pg.src = srcMap.get(it.source);
+    } else if (!pg.blank && pg.src >= 0 && !it.source) {
+      pg.blank = true; pg.src = -1; pg.srcIndex = -1; // 來源遺失誠實轉空白頁，不指向錯來源
+    }
+    return pg;
+  });
+}
+function docHistoryEntry(d) {
+  const ex = JSON.parse(JSON.stringify(d.extras || freshExtras()));
+  ex.attachments = ((d.extras && d.extras.attachments) || []).map(a => {
+    let b64 = null;
+    if (a.bytes) { const u8 = new Uint8Array(a.bytes); let bin = '';
+      for (let j = 0; j < u8.length; j += 32768)
+        bin += String.fromCharCode.apply(null, u8.subarray(j, j + 32768));
+      b64 = btoa(bin); }
+    return { name: a.name, mime: a.mime, bytesB64: b64 };
+  });
+  return { json: JSON.stringify({ pages: d.pages, formValues: d.formValues,
+    metadata: d.metadata, current: d.current, extras: ex }),
+    sources: d.sources.slice() };
+}
+async function insertPageItems(items, toIdx, insertAt, opts) {
+  opts = opts || {};
+  saveDocState();
+  const target = docs[toIdx];
+  if (!target || !items.length) return 0;
+  const at = insertAt == null ? target.pages.length
+    : Math.max(0, Math.min(target.pages.length, insertAt));
+  if (toIdx === activeDoc) pushHistory();
+  else {
+    target.undoStack = target.undoStack || []; target.redoStack = [];
+    target.undoStack.push(docHistoryEntry(target));
+    if (target.undoStack.length > 60) target.undoStack.shift();
+  }
+  const cloned = clonePageItemsInto(items, target);
+  target.pages.splice(at, 0, ...cloned);
+  target.current = at;
+  target._dirty = true;
+  if (toIdx === activeDoc) {
+    current = at; markDirty();
+    refreshAll(); buildFormPanel(); buildAnnotList(); updateProps();
+  } else if (opts.switchTo !== false) {
+    await switchDoc(toIdx);
+    current = at; refreshAll(); buildFormPanel(); buildAnnotList(); updateProps();
+    markDirty();
+  }
+  status('已複製 ' + cloned.length + ' 頁到「' + target.name + '」第 ' + (at + 1) +
+    ' 頁起，目前共 ' + target.pages.length + ' 頁（原文件保留，可 Ctrl+Z 復原）');
+  return cloned.length;
+}
+async function copyPagesToDoc(fromIdx, indices, toIdx, insertAt) {
+  saveDocState();
+  const src = docs[fromIdx];
+  if (!src || !docs[toIdx]) return 0;
+  const sorted = [...new Set(indices)].sort((a, b) => a - b);
+  return insertPageItems(pageItemsFromDoc(src, sorted), toIdx, insertAt);
+}
+function copyPagesToClipboard(indices) {
+  saveDocState();
+  const d = docs[activeDoc];
+  if (!d) return 0;
+  const sorted = [...new Set(indices)].sort((a, b) => a - b);
+  const items = pageItemsFromDoc(d, sorted);
+  if (!items.length) return 0;
+  pageClipboard = { name: d.name, items };
+  status('已複製 ' + items.length + ' 頁（完整頁面含註解），可切到其他 PDF 貼上');
+  return items.length;
+}
+async function pastePagesFromClipboard(at) {
+  if (!pageClipboard) { status('尚未複製頁面：先在縮圖右鍵「複製所選頁面」'); return 0; }
+  return insertPageItems(pageClipboard.items, activeDoc,
+    at == null ? current + 1 : at);
+}
 
 /* 編輯文字進行中若縮放/換頁/開新檔，先以目前倍率完成編輯，
    否則編輯框的像素座標會被新倍率誤讀，區塊位置/大小跑掉 */
@@ -1979,19 +2101,52 @@ function buildThumbs() {
     div.dataset.index = i;
     div.innerHTML = '<canvas width="' + thumbSize + '" height="180"></canvas><div class="pnum">第 ' + (i + 1) + ' 頁</div>';
     div.addEventListener('click', () => goPage(i));
-    div.addEventListener('dragstart', e => e.dataTransfer.setData('text/plain', String(i)));
-    div.addEventListener('dragover', e => { e.preventDefault(); div.classList.add('dragover'); });
-    div.addEventListener('dragleave', () => div.classList.remove('dragover'));
-    div.addEventListener('drop', e => {
-      e.preventDefault(); div.classList.remove('dragover');
-      const from = parseInt(e.dataTransfer.getData('text/plain'), 10);
-      if (isNaN(from) || from === i) return;
+    div.addEventListener('dragstart', e => {
+      /* 多選中拖任一張＝整批一起拖；未多選＝單頁 */
+      const sel = window.__thumbSel && window.__thumbSel.has(i)
+        ? [...window.__thumbSel].sort((a, b) => a - b) : [i];
+      e.dataTransfer.effectAllowed = 'copyMove';
+      e.dataTransfer.setData('application/x-pwd-pages',
+        JSON.stringify({ doc: activeDoc, indices: sel }));
+      e.dataTransfer.setData('text/plain', String(i));
+      if (sel.length > 1) status('拖曳 ' + sel.length + ' 頁：放到其他文件分頁＝複製過去，放到縮圖之間＝改頁序');
+    });
+    div.addEventListener('dragover', e => {
+      e.preventDefault();
+      const r = div.getBoundingClientRect();
+      const after = e.clientY > r.top + r.height / 2;
+      div.classList.toggle('drop-after', after);
+      div.classList.toggle('drop-before', !after);
+    });
+    div.addEventListener('dragleave', () =>
+      div.classList.remove('dragover', 'drop-before', 'drop-after'));
+    div.addEventListener('drop', async e => {
+      e.preventDefault();
+      const after = div.classList.contains('drop-after');
+      div.classList.remove('dragover', 'drop-before', 'drop-after');
+      let payload = null;
+      try { payload = JSON.parse(e.dataTransfer.getData('application/x-pwd-pages')); } catch (err) {}
+      const insertAt = i + (after ? 1 : 0);
+      if (payload && payload.doc !== activeDoc) {
+        await copyPagesToDoc(payload.doc, payload.indices || [], activeDoc, insertAt);
+        return;
+      }
+      const indices = payload && payload.indices && payload.indices.length
+        ? [...new Set(payload.indices)].sort((a, b) => a - b)
+        : [parseInt(e.dataTransfer.getData('text/plain'), 10)];
+      if (indices.some(x => isNaN(x))) return;
+      if (indices.length === 1 && indices[0] === i) return;
       pushHistory();
-      const moved = pages.splice(from, 1)[0];
-      pages.splice(i, 0, moved);
-      current = i;
+      const moved = indices.map(x => pages[x]);
+      const before = indices.filter(x => x < insertAt).length;
+      indices.slice().reverse().forEach(x => pages.splice(x, 1));
+      const at = Math.max(0, Math.min(pages.length, insertAt - before));
+      pages.splice(at, 0, ...moved);
+      current = at;
       refreshAll();
-      status('頁面已移動到第 ' + (i + 1) + ' 頁');
+      status(moved.length > 1
+        ? moved.length + ' 頁已移到第 ' + (at + 1) + ' 頁起'
+        : '頁面已移動到第 ' + (at + 1) + ' 頁');
     });
     box.appendChild(div);
     thumbSigs.set(i, thumbAnnSig(pg));
@@ -7035,6 +7190,12 @@ Object.assign(actions, {
     refreshAll();
     status('已在第 ' + (after + 1) + ' 頁後插入 PDF，目前共 ' + pages.length + ' 頁');
   },
+  /* #353 跨文件複製頁面 */
+  copyPages: (indices) => copyPagesToClipboard(indices && indices.length ? indices : [current]),
+  pastePages: (at) => pastePagesFromClipboard(at),
+  copyPagesToDoc: (indices, toIdx, insertAt) =>
+    copyPagesToDoc(activeDoc, indices && indices.length ? indices : [current], toIdx, insertAt),
+  hasPageClipboard: () => !!pageClipboard,
   delpage: () => {
     if (pages.length <= 1) { status('只剩一頁，不能再刪'); return; }
     pageOp(() => pages.splice(current, 1), '已刪除本頁');
@@ -8695,7 +8856,8 @@ window.AppBridge = {
   get selection() { return selection; },
   get curDims() { return curDims; },
   newId: () => uid++,
-  saveDocState, switchDoc, renderDocTabs, buildThumbs, buildFormPanel, buildAttachPanel,
+  saveDocState, switchDoc, renderDocTabs, copyPagesToDoc, copyPagesToClipboard, pastePagesFromClipboard,
+  get pageClipboardCount() { return pageClipboard ? pageClipboard.items.length : 0; }, buildThumbs, buildFormPanel, buildAttachPanel,
   updateProps, showSide, renderPageToCanvas, pageViewSize, loadImage,
   get selectedBookmark() { return selectedBookmark; },
   set selectedBookmark(v) { selectedBookmark = v; },

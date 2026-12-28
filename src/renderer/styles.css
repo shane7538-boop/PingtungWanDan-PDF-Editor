@@ -2331,3 +2331,9 @@ body.win-maximized .win-btn .win-ic-restore{display:block}
 /* 整合 #345+#342：AI 面板 4 頁籤一列排滿，英/俄長標籤在頁籤內換行不裁切、不掉到第二列 */
 #ai-dock .ai-tabs{flex-wrap:nowrap}
 #ai-dock .ai-tab{flex:1 1 0;min-width:0;white-space:normal;word-break:normal;overflow-wrap:break-word;line-height:1.15}
+
+/* #353 跨文件拖曳頁面：插入位置指示線＋分頁放置目標 */
+.thumb.drop-before{box-shadow:inset 0 3px 0 var(--accent,#1565c0)}
+.thumb.drop-after{box-shadow:inset 0 -3px 0 var(--accent,#1565c0)}
+.thumb.thumb-selected{background:rgba(21,101,192,.12)}
+.doctab.drop-target{outline:2.5px dashed var(--accent,#1565c0);outline-offset:-2px;background:rgba(21,101,192,.18)}

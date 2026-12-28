@@ -382,14 +382,40 @@
     if (thumbPane && !thumb && !e.target.closest('.thumb-tools')) {
       e.preventDefault();
       if (!B.pages || !B.pages.length) { B.status('請先開啟或建立 PDF'); return; }
-      showMenu(e.clientX, e.clientY, insertItems(B.pages.length - 1, '文件最後'));
+      showMenu(e.clientX, e.clientY, [
+        ...(B.actions.hasPageClipboard && B.actions.hasPageClipboard()
+          ? [{ label: '貼上複製的頁面（文件最後）',
+              fn: () => B.actions.pastePages && B.actions.pastePages(B.pages.length) }, '-'] : []),
+        ...insertItems(B.pages.length - 1, '文件最後')]);
       return;
     }
     if (thumb) {
       e.preventDefault();
       const idx = $$('.thumb').indexOf(thumb);
       B.goPage(idx);
+      /* #353 多選中右鍵＝整批；右鍵未選頁＝只該頁 */
+      const selIdx = thumbSel.has(idx) && thumbSel.size > 1
+        ? [...thumbSel].sort((a, b) => a - b) : [idx];
+      const otherDocs = (B.docs || []).map((d, di) => ({ d, di }))
+        .filter(x => x.di !== B.activeDoc);
+      const crossItems = [
+        { label: '複製所選 ' + selIdx.length + ' 頁（完整頁面，可貼到其他 PDF）',
+          fn: () => B.actions.copyPages && B.actions.copyPages(selIdx) },
+        ...(B.actions.hasPageClipboard && B.actions.hasPageClipboard()
+          ? [{ label: '貼上複製的頁面（在此頁後）',
+              fn: () => B.actions.pastePages && B.actions.pastePages(idx + 1) }] : []),
+        ...(otherDocs.length ? [{ label: '複製所選 ' + selIdx.length + ' 頁到其他文件',
+          children: otherDocs.flatMap(x => [
+            { label: x.d.name + '（文件最後）',
+              fn: () => B.actions.copyPagesToDoc && B.actions.copyPagesToDoc(selIdx, x.di, null) },
+            { label: x.d.name + '（其目前頁之後）',
+              fn: () => B.actions.copyPagesToDoc &&
+                B.actions.copyPagesToDoc(selIdx, x.di, (x.d.current || 0) + 1) }
+          ]) }] : [])
+      ];
       showMenu(e.clientX, e.clientY, [
+        ...crossItems,
+        '-',
         ...insertItems(idx, '在此頁後'),
         '-',
         { label: '複製此頁', fn: () => B.actions.v6DupPage && B.actions.v6DupPage() },
@@ -884,16 +910,29 @@
     return editObjectAtPage(B.current, p.x, p.y, { pending, openEditor });
   }
 
-  /* ---------- 縮圖多選 ---------- */
+  /* ---------- 縮圖多選（Ctrl 點選、Shift 範圍；#353 拖曳/複製整批） ---------- */
   const thumbSel = new Set();
+  let thumbAnchor = -1;
+  window.__thumbSel = thumbSel;
+  const paintThumbSel = () => $$('.thumb').forEach((t, i) => {
+    t.classList.toggle('thumb-selected', thumbSel.has(i));
+    t.style.outline = thumbSel.has(i) ? '3px solid #1565c0' : '';
+  });
+  window.addEventListener('pdf-doc-changed', () => {
+    thumbSel.clear(); thumbAnchor = -1;
+  });
   document.addEventListener('click', e => {
     const thumb = e.target.closest('.thumb');
     if (!thumb || !(e.ctrlKey || e.metaKey || e.shiftKey)) return;
     e.preventDefault(); e.stopPropagation();
     const idx = $$('.thumb').indexOf(thumb);
-    if (thumbSel.has(idx)) { thumbSel.delete(idx); thumb.style.outline = ''; }
-    else { thumbSel.add(idx); thumb.style.outline = '3px solid #1565c0'; }
-    B.status('已多選 ' + thumbSel.size + ' 頁（右鍵可批次操作目前頁）');
+    if (e.shiftKey && thumbAnchor >= 0) {
+      const [a, b] = [Math.min(thumbAnchor, idx), Math.max(thumbAnchor, idx)];
+      for (let i = a; i <= b; i++) thumbSel.add(i);
+    } else if (thumbSel.has(idx)) { thumbSel.delete(idx); thumbAnchor = idx; }
+    else { thumbSel.add(idx); thumbAnchor = idx; }
+    paintThumbSel();
+    B.status('已多選 ' + thumbSel.size + ' 頁（拖到其他文件分頁＝複製過去；右鍵可複製/複製到其他文件）');
   }, true);
 
   /* ---------- 搜尋 Enter 下一筆 / Shift+Enter 上一筆 ---------- */
