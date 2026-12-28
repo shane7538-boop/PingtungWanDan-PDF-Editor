@@ -1760,7 +1760,41 @@
         } catch (e) { if (opts.onWarning) opts.onWarning('頁面正規化失敗：' + e.message); }
       }
       if (pg.crop) {
-        try { page.setCropBox(pg.crop.x, pg.crop.y, pg.crop.w, pg.crop.h); } catch (e) { /* ignore */ }
+        /* #381 裁切／分割：可指定套用到哪些頁面框（Crop/Media/Trim/Bleed/Art）。
+           分割塊五框全設為該塊矩形，新頁尺寸＝塊的實際尺寸、內容不縮放。
+           cropFitSize/cropZeroOrigin：內容平移讓框原點歸零、頁面大小配合裁切。 */
+        try {
+          var cb = pg.crop;
+          if (pg.cropRemoveOutside) {
+            /* 移除框外內容（視覺）：白底蓋掉框外四條，機密內容仍請用遮蔽 */
+            var full = page.getMediaBox();
+            var strips = [
+              { x: full.x, y: full.y, width: full.width, height: cb.y - full.y },
+              { x: full.x, y: cb.y + cb.h, width: full.width,
+                height: full.y + full.height - (cb.y + cb.h) },
+              { x: full.x, y: cb.y, width: cb.x - full.x, height: cb.h },
+              { x: cb.x + cb.w, y: cb.y, width: full.x + full.width - (cb.x + cb.w), height: cb.h }
+            ];
+            strips.forEach(function (st) {
+              if (st.width > 0 && st.height > 0)
+                page.drawRectangle({ x: st.x, y: st.y, width: st.width, height: st.height,
+                  color: PDFLib.rgb(1, 1, 1) });
+            });
+          }
+          var ox = cb.x, oy = cb.y;
+          if ((pg.cropFitSize || pg.cropZeroOrigin) && page.translateContent) {
+            page.translateContent(-cb.x, -cb.y);
+            ox = 0; oy = 0;
+          }
+          var boxSetters = { CropBox: 'setCropBox', MediaBox: 'setMediaBox',
+            TrimBox: 'setTrimBox', BleedBox: 'setBleedBox', ArtBox: 'setArtBox' };
+          var boxes = (pg.cropBoxes && pg.cropBoxes.length) ? pg.cropBoxes : ['CropBox'];
+          if (pg.cropFitSize && boxes.indexOf('MediaBox') < 0) boxes = boxes.concat(['MediaBox']);
+          boxes.forEach(function (bn) {
+            var fn = boxSetters[bn];
+            if (fn && page[fn]) page[fn](ox, oy, cb.w, cb.h);
+          });
+        } catch (e) { if (opts.onWarning) opts.onWarning('裁切套用失敗：' + e.message); }
       } else if (pg.margins) {
         try {
           var ms = page.getSize(), mg = pg.margins;
