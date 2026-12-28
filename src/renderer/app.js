@@ -640,8 +640,43 @@ function pageViewSize(pg) {
   const d = srcDims || { w: pg.w || 595, h: pg.h || 842, rot: 0 };
   const rot = (((d.rot + (pg.rot || 0)) % 360) + 360) % 360;
   const swap = rot === 90 || rot === 270;
+  /* 真分割：crop 套用到 MediaBox（分割塊）或頁面大小配合裁切時，
+     檢視尺寸就是該塊尺寸。以前只存 crop、渲染沒看，每頁都完整原圖。 */
+  const effCrop = (pg.crop && pg.crop.w > 0 && pg.crop.h > 0 &&
+    ((pg.cropBoxes || []).includes('MediaBox') || pg.cropFitSize)) ? pg.crop : null;
+  if (effCrop) return { w: swap ? effCrop.h : effCrop.w,
+    h: swap ? effCrop.w : effCrop.h, rot, baseW: effCrop.w, baseH: effCrop.h,
+    ox: effCrop.x, oy: effCrop.y, fullW: d.w, fullH: d.h,
+    fullOx: d.ox || 0, fullOy: d.oy || 0, cropRect: effCrop };
   return { w: swap ? d.h : d.w, h: swap ? d.w : d.h, rot, baseW: d.w, baseH: d.h,
-    ox: d.ox || 0, oy: d.oy || 0 };
+    ox: d.ox || 0, oy: d.oy || 0, fullW: d.w, fullH: d.h };
+}
+/* 把 PDF 頁畫到 ctx（identity transform，dest 為裝置像素）；
+   有真分割 crop 時先畫整頁到暫存、只裁該塊貼上。 */
+async function renderPdfPageCropped(ctx, page, vs, scaleFactor, destW, destH) {
+  const vp = page.getViewport({ scale: scaleFactor, rotation: vs.rot });
+  if (!vs.cropRect) {
+    await page.render({ canvasContext: ctx, viewport: vp }).promise;
+    return vp;
+  }
+  const tmp = document.createElement('canvas');
+  tmp.width = Math.ceil(vp.width); tmp.height = Math.ceil(vp.height);
+  await page.render({ canvasContext: tmp.getContext('2d'), viewport: vp }).promise;
+  const c = vs.cropRect, fw = vs.fullW, fh = vs.fullH;
+  const toView = (x, y) => {
+    x -= vs.fullOx || 0; y -= vs.fullOy || 0;
+    if (vs.rot === 90) return [y * scaleFactor, x * scaleFactor];
+    if (vs.rot === 180) return [(fw - x) * scaleFactor, y * scaleFactor];
+    if (vs.rot === 270) return [(fh - y) * scaleFactor, (fw - x) * scaleFactor];
+    return [x * scaleFactor, (fh - y) * scaleFactor];
+  };
+  const pts = [toView(c.x, c.y), toView(c.x + c.w, c.y),
+    toView(c.x, c.y + c.h), toView(c.x + c.w, c.y + c.h)];
+  const sx = Math.min(...pts.map(q => q[0])), sy = Math.min(...pts.map(q => q[1]));
+  const sw = Math.max(...pts.map(q => q[0])) - sx;
+  const sh = Math.max(...pts.map(q => q[1])) - sy;
+  ctx.drawImage(tmp, sx, sy, sw, sh, 0, 0, destW, destH);
+  return vp;
 }
 
 /* ---------- 頁面渲染 ---------- */
@@ -685,14 +720,10 @@ async function renderPage() {
   } else {
     const page = await sources[pg.src].doc.getPage(pg.srcIndex + 1);
     if (token !== renderToken) return;
-    curViewport = page.getViewport({ scale, rotation: vs.rot });
+    curViewport = vs.cropRect ? null : page.getViewport({ scale, rotation: vs.rot });
     if (pageRenderTask) { try { pageRenderTask.cancel(); } catch (e) { /* ignore */ } }
-    // #11 根因：ctx 已 setTransform(dpr) 畫底/快照，pdf.js render 又以
-    // transform 參數乘上 dpr（其 reset 不清 transform）→ 內容被放大 dpr 倍，
-    // DPR>1（Windows 125/150%）時右/下被 canvas 裁掉。render 前歸零。
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    pageRenderTask = page.render({ canvasContext: ctx, viewport: curViewport, transform: [dpr, 0, 0, dpr, 0, 0] });
-    try { await pageRenderTask.promise; }
+    try { await renderPdfPageCropped(ctx, page, vs, scale * dpr, cssW * dpr, cssH * dpr); }
     catch (e) {
       if (token !== renderToken || /cancel/i.test(e.message || '')) return;
       status('頁面渲染失敗：' + e.message); return;
@@ -758,11 +789,10 @@ async function renderSecondPage() {
     const page = await sources[pg.src].doc.getPage(pg.srcIndex + 1);
     if (mySeq !== secondRenderSeq) return;
     if (scale !== scaleUsed) { renderSecondPage(); return; }
-    const vp = page.getViewport({ scale: scaleUsed, rotation: vs.rot });
     if (secondRenderTask) { try { secondRenderTask.cancel(); } catch (e) { /* ignore */ } }
-    ctx.setTransform(1, 0, 0, 1, 0, 0); // 同主頁：避免 DPR 雙重縮放裁切
-    secondRenderTask = page.render({ canvasContext: ctx, viewport: vp, transform: [dpr, 0, 0, dpr, 0, 0] });
-    try { await secondRenderTask.promise; } catch (e) { return; }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    try { await renderPdfPageCropped(ctx, page, vs, scaleUsed * dpr, cssW * dpr, cssH * dpr); }
+    catch (e) { return; }
     if (myToken !== renderToken) return;
   }
   $('#pnum2').textContent = viewMode === 'split'
@@ -1559,8 +1589,7 @@ async function renderPageToCanvas(pg, renderScale) {
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
   } else if (!pg.blank && sources[pg.src]) {
     const page = await sources[pg.src].doc.getPage(pg.srcIndex + 1);
-    const vp = page.getViewport({ scale: renderScale, rotation: vs.rot });
-    await page.render({ canvasContext: ctx, viewport: vp }).promise;
+    await renderPdfPageCropped(ctx, page, vs, renderScale, canvas.width, canvas.height);
   }
   return { canvas, vs };
 }
@@ -2467,8 +2496,7 @@ async function renderThumb(div) {
     } else if (!pg.blank && sources[pg.src]) {
       const page = await sources[pg.src].doc.getPage(pg.srcIndex + 1);
       if (seq !== div._thumbSeq) return;
-      const vp = page.getViewport({ scale: s, rotation: vs.rot });
-      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      await renderPdfPageCropped(ctx, page, vs, s, canvas.width, canvas.height);
       if (seq !== div._thumbSeq) return;
     }
     /* 縮圖要跟主畫面一致：底頁之上再畫註解層。舊版只畫底頁，
@@ -5047,8 +5075,7 @@ async function renderSplitContPage(holder) {
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
     } else if (!pg.blank && sources[pg.src]) {
       const page = await sources[pg.src].doc.getPage(pg.srcIndex + 1);
-      const vp = page.getViewport({ scale: scale * dpr, rotation: vs.rot });
-      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      await renderPdfPageCropped(ctx, page, vs, scale * dpr, canvas.width, canvas.height);
     }
   } catch (e) { holder.dataset.rendered = ''; }
   drawAnnsToCanvas(ann, idx, scale);
@@ -6930,8 +6957,12 @@ const actions = {
     const i = (idx == null || !pages[idx]) ? current : idx;
     const pg = pages[i], vs = pageViewSize(pg);
     const mm = v => (v * 25.4 / 72).toFixed(1);
+    /* 調整尺寸只存 targetSize、另存才寫入；屬性要顯示套用後的有效尺寸，
+       不能讀原始檔尺寸，否則 wang 看到 420.2×297 沒變以為沒套用。 */
+    const eff = (pg.targetSize && pg.targetSize.w > 0)
+      ? { w: pg.targetSize.w, h: pg.targetSize.h } : vs;
     const paper = [[210,297,'A4'],[297,420,'A3'],[148,210,'A5'],[216,279,'Letter'],[216,356,'Legal']]
-      .find(z => Math.abs(mm(vs.w)-z[0])<2 && Math.abs(mm(vs.h)-z[1])<2);
+      .find(z => Math.abs(mm(eff.w)-z[0])<2 && Math.abs(mm(eff.h)-z[1])<2);
     let boxes = null;
     try {
       if (!pg.blank && sources[pg.src]) {
@@ -6946,6 +6977,10 @@ const actions = {
       boxes = { MediaBox: b, CropBox: b, TrimBox: b, BleedBox: b, ArtBox: b };
     }
     if (pg.crop) boxes.CropBox = { x: pg.crop.x, y: pg.crop.y, width: pg.crop.w, height: pg.crop.h };
+    if (pg.targetSize && pg.targetSize.w > 0) {
+      const tb = { x: 0, y: 0, width: pg.targetSize.w, height: pg.targetSize.h };
+      boxes = { MediaBox: tb, CropBox: tb, TrimBox: tb, BleedBox: tb, ArtBox: tb };
+    }
     const boxRow = name => {
       const b = boxes[name], same = name !== 'CropBox' &&
         ['x','y','width','height'].every(k => Math.abs(b[k]-boxes.CropBox[k]) < 0.5);
@@ -6968,16 +7003,16 @@ const actions = {
     if (badge) badge.textContent = '頁面屬性 — 第 ' + (i + 1) + ' 頁';
     body.innerHTML =
       '<div class="props-sec">頁面</div>' +
-      '<div class="row"><label>頁面大小</label><span>' + mm(vs.w) + ' × ' + mm(vs.h) + ' mm' +
+      '<div class="row"><label>頁面大小</label><span>' + mm(eff.w) + ' × ' + mm(eff.h) + ' mm' +
         (paper ? '（' + paper[2] + '）' : '') + '</span></div>' +
-      '<div class="row"><label>點數尺寸</label><span>' + Math.round(vs.w) + ' × ' + Math.round(vs.h) + ' pt</span></div>' +
-      '<div class="row"><label>方向</label><span>' + (vs.w > vs.h ? '橫式' : '直式') + '</span></div>' +
+      '<div class="row"><label>點數尺寸</label><span>' + Math.round(eff.w) + ' × ' + Math.round(eff.h) + ' pt</span></div>' +
+      '<div class="row"><label>方向</label><span>' + (eff.w > eff.h ? '橫式' : '直式') + '</span></div>' +
       '<div class="row"><label>旋轉角度</label><select id="pp-rot">' + rotOpts + '</select></div>' +
       '<div class="row"><label>註解數量</label><span>' + (pg.anns || []).length + '</span></div>' +
       '<div class="row"><label>表單欄位</label><span>' + fieldCount + '</span></div>' +
       '<div class="props-sec">頁面框（mm）</div>' +
       ['MediaBox','CropBox','TrimBox','BleedBox','ArtBox'].map(boxRow).join('') +
-      (pg.crop || pg.margins ? '<p class="hint">含尚未另存的裁切設定，另存時生效。</p>' : '') +
+      ((pg.crop || pg.margins || pg.targetSize) ? '<p class="hint">含尚未另存的尺寸／裁切設定，另存時寫入 PDF。</p>' : '') +
       (preview ? '<div class="props-sec">真實頁面預覽</div><img alt="真實頁面預覽" src="' + preview + '" style="max-width:100%;border:1px solid #c9d3e0">' : '') +
       '<div class="row"><button id="pp-crop" type="button">裁切頁面…</button>' +
       '<button id="pp-resize" type="button">調整頁面尺寸…</button></div>';
@@ -7134,7 +7169,7 @@ const actions = {
                     (vert ? 'top:0;bottom:0;width:8px;margin-left:-4px;left:' + pos + '%;cursor:ew-resize'
                           : 'left:0;right:0;height:8px;margin-top:-4px;top:' + pos + '%;cursor:ns-resize');
                   hnd.addEventListener('pointerdown', e => {
-                    e.preventDefault(); hnd.setPointerCapture(e.pointerId);
+                    e.preventDefault();
                     const rect = wrap.getBoundingClientRect();
                     const move = ev => {
                       const fx = (ev.clientX - rect.left) / rect.width;
@@ -7153,11 +7188,11 @@ const actions = {
                       writeMg(); draw();
                     };
                     const up = () => {
-                      hnd.removeEventListener('pointermove', move);
-                      hnd.removeEventListener('pointerup', up);
+                      window.removeEventListener('pointermove', move);
+                      window.removeEventListener('pointerup', up);
                     };
-                    hnd.addEventListener('pointermove', move);
-                    hnd.addEventListener('pointerup', up);
+                    window.addEventListener('pointermove', move);
+                    window.addEventListener('pointerup', up);
                   });
                   overlay.appendChild(hnd);
                 });
@@ -7195,22 +7230,28 @@ const actions = {
                 });
                 el.addEventListener('pointerdown', e => {
                   if (e.button !== 0) return;
-                  e.preventDefault(); el.setPointerCapture(e.pointerId);
+                  e.preventDefault();
                   const rect = wrap.getBoundingClientRect();
+                  let cur = frac;
                   const move = ev => {
                     const f = axis === 'x'
                       ? (ev.clientX - rect.left) / rect.width
                       : (ev.clientY - rect.top) / rect.height;
-                    st[axis][idx] = Math.max(0.01, Math.min(0.99, f));
+                    const nf = Math.max(0.001, Math.min(0.999, f));
+                    let bi = 0, bd = 1e9;
+                    st[axis].forEach((v, vi) => {
+                      const d = Math.abs(v - cur); if (d < bd) { bd = d; bi = vi; }
+                    });
+                    st[axis][bi] = nf; cur = nf;
                     st[axis] = C.sortLines(st[axis]);
                     draw();
                   };
                   const up = () => {
-                    el.removeEventListener('pointermove', move);
-                    el.removeEventListener('pointerup', up);
+                    window.removeEventListener('pointermove', move);
+                    window.removeEventListener('pointerup', up);
                   };
-                  el.addEventListener('pointermove', move);
-                  el.addEventListener('pointerup', up);
+                  window.addEventListener('pointermove', move);
+                  window.addEventListener('pointerup', up);
                 });
                 overlay.appendChild(el);
               };
