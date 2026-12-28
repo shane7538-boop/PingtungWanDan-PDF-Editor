@@ -2331,3 +2331,16 @@ body.win-maximized .win-btn .win-ic-restore{display:block}
 /* 整合 #345+#342：AI 面板 4 頁籤一列排滿，英/俄長標籤在頁籤內換行不裁切、不掉到第二列 */
 #ai-dock .ai-tabs{flex-wrap:nowrap}
 #ai-dock .ai-tab{flex:1 1 0;min-width:0;white-space:normal;word-break:normal;overflow-wrap:break-word;line-height:1.15}
+
+/* ===== 收合時 hover 頁籤浮動展開（#357，wang 2026-12-28）=====
+   收合狀態滑鼠移到頁籤，該頁籤面板以 fixed 浮動覆蓋文件區上方，
+   不移除 ribbon-collapsed、不擠壓文件區、版面不跳動；離開頁籤與
+   展開區後由 shell.js 延遲關閉。top 由 JS 依頁籤列底邊設定，
+   窄視窗/英俄頁籤列高度不同也貼齊。深色沿用 --ribbon-panel。
+   注意：本段在檔尾，與「按鈕空白/頁籤收緊」樣式件同區，整合時
+   兩邊都保留、勿互相覆蓋。 */
+body.ribbon-collapsed.ribbon-hover-open .panel.active{
+  display:flex!important;position:fixed;left:0;right:0;
+  top:var(--ribbon-hover-top,64px);z-index:64;
+  border-bottom:1px solid var(--border);
+  box-shadow:0 14px 28px rgba(10,40,80,.28)}
