@@ -2279,3 +2279,38 @@ body.rb-fit-3 .rb-lg.office-convert-btn{min-width:80px}
 @media (max-width:900px){
   .panel .rb-lg.office-convert-btn .rb-label{max-width:76px}
 }
+
+/* ===== 頁籤收緊＋AI 結果面板浮動/釘選（#333，wang 2026-12-28）=====
+   wang 看全介面縮小版（#331）後說：「頁籤按鈕的文字周圍,不要那麼多
+   空白, 這樣按鈕還可再小一點. AI結果面板也把他做浮動性的, 可以
+   釘選固定,或浮動顯示.」
+   頁籤：左右內距 9→6px、上下 2/3→1/2px、頁籤間距 1→0、列左右
+   留白 9→6px；各窄視窗/英俄斷點同步收一階。不藏字、不裁切，
+   選取狀態（白底＋頂線）不變，sticky 尋找/搜尋規則不變。
+   AI 面板：釘選＝右側停靠佔版面（原行為）；取消釘選＝絕對定位
+   浮動覆蓋文件區、不擠壓 PDF，陰影/邊界清楚，窄視窗寬度以
+   vw 為上限不溢出。互動沿用左側欄固定針（shell.js）。 */
+#tabs{padding:1px 6px 0;gap:0}
+.tab{padding:1px 6px 2px}
+.tab-file{padding:1px 9px;margin-right:4px}
+.tab-tool{padding:1px 4px}
+@media (max-width:1500px){.tab{padding:1px 5px 2px}.tab-file{padding:1px 8px}}
+@media (max-width:1150px){.tab{padding:1px 4px 2px}
+  .tab-tool{padding:1px 3px}}
+@media (max-width:1000px){.tab{padding:1px 3px 2px}.tab-file{padding:1px 6px}}
+@media (max-width:1350px){
+  html[lang="en"] .tab{padding:1px 4px 2px}
+  html[lang="ru"] .tab{padding:1px 3px 2px}}
+/* AI 結果面板固定針（同左側欄 #pane-pin 樣式語言） */
+#ai-dock-pin{margin-left:auto;border:1px solid transparent;background:transparent;
+  border-radius:8px;padding:5px 7px;color:var(--muted);display:inline-flex}
+#ai-dock-pin:hover{background:var(--btn-hover)}
+#ai-dock-pin.active{color:var(--accent-dark);background:var(--btn-active)}
+#ai-dock-pin:not(.active) svg{transform:rotate(45deg);opacity:.65}
+/* 未釘選：浮動覆蓋文件區、不佔版面（同左窗格 pane-unpinned） */
+#ai-dock.ai-unpinned{position:absolute;top:0;right:0;bottom:0;z-index:66;
+  width:min(400px,94vw);min-width:min(320px,94vw);
+  border-left:1px solid var(--border);
+  box-shadow:-12px 0 32px rgba(10,40,80,.32)}
+@media (max-width:1100px){
+  #ai-dock.ai-unpinned{width:min(340px,94vw);min-width:min(290px,94vw)}}
