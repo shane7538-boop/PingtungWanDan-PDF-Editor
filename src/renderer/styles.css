@@ -2586,3 +2586,7 @@ body.rb-fit-3 .rb-lg.office-convert-btn{min-width:76px}
 #prop-font,.te-font,#ie-text-font{max-width:100%;min-width:0;text-overflow:ellipsis}
 .te-toolbar .te-font{flex:0 1 150px}
 #modal .v8-prefs .row select{min-width:0}
+
+.thumb canvas,.thumb .pnum{-webkit-user-drag:none;pointer-events:none}
+.thumb{touch-action:none;user-select:none}
+.thumb-drag-ghost{position:fixed;z-index:10000;pointer-events:none;background:var(--accent,#1565c0);color:#fff;padding:6px 12px;border-radius:6px;font-size:13px;box-shadow:0 4px 16px rgba(0,0,0,.3)}
