@@ -3695,7 +3695,7 @@ async function finishPoly() {
     }
   } else if (kind.startsWith('measure')) {
     const label = measureLabel(kind, points);
-    const ok = await showModal('測量結果', '<p style="font-size:18px">' + esc(label) + '</p>' +
+    const ok = await showModal('測量結果', '<p style="font-size:16px">' + esc(label) + '</p>' +
       '<p class="hint">按確定把測量標記留在頁面上（另存時一併寫入），取消則不留。</p>');
     if (ok) addAnn({ type: 'measure', points, closed: kind !== 'measureDist', text: label, color: o.color, lineWidth: o.lineWidth });
     else drawOverlay();
@@ -8355,13 +8355,13 @@ Object.assign(actions, {
   calculator: async () => {
     const ok = await showModal('計算機',
       '<div class="row"><label>算式</label><input id="calc-expr" type="text" placeholder="如 (1200+350)*1.05"></div>' +
-      '<div id="calc-out" style="font-size:20px"></div>', '計算');
+      '<div id="calc-out" style="font-size:18px"></div>', '計算');
     if (!ok) return;
     const expr = $('#calc-expr').value;
     if (!/^[0-9+\-*/().\s%]+$/.test(expr)) { status('算式只能包含數字和 + - * / ( )'); return; }
     try {
       const val = window.V8Core.evalArithmetic(expr);
-      await showModal('計算結果', '<p style="font-size:22px">' + esc(expr) + ' = ' + esc(String(val)) + '</p>');
+      await showModal('計算結果', '<p style="font-size:20px">' + esc(expr) + ' = ' + esc(String(val)) + '</p>');
     } catch (err) { status('計算錯誤：' + err.message); }
   },
   prefs: async () => {
