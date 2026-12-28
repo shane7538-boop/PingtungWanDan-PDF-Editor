@@ -618,6 +618,10 @@ ipcMain.handle('model-delete', async (_e, opts) => {
   });
   return { deleted };
 });
+ipcMain.handle('model-aux-compat', async (_e, opts) => {
+  opts = Object.assign({}, opts || {}); delete opts.apiBase;
+  return require('./model-manager.js').auxCompatCheck(opts);
+});
 ipcMain.handle('model-status', async (_e, opts) => {
   const MM = require('./model-manager.js');
   const status = await MM.defaultInference.fullStatus(Object.assign({}, opts || {},

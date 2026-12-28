@@ -1478,9 +1478,18 @@ body.ribbon-label-icon-only .zoom-fit{min-width:calc(var(--rb-icon-lg)*.9 + 14px
   color:var(--muted);font-size:13px;line-height:1.6}
 .aux-dl-foot{margin:18px 0 0;padding:13px 16px;border-radius:12px;background:var(--panel);
   color:var(--muted);font-size:13px;line-height:1.6}
+.aux-compat-badge{border:1px solid var(--border);border-radius:999px;
+  padding:2px 10px;font-size:12px;font-weight:700;white-space:normal;
+  text-align:center;line-height:1.35;max-width:100%;overflow-wrap:anywhere}
+.aux-compat-ok{border-color:#2e9e4f;color:#2e9e4f}
+.aux-compat-bad{border-color:#c62828;color:#c62828}
+.aux-compat-unknown{color:var(--muted)}
+.mm-aux-hint{overflow-wrap:anywhere}
 @media (max-width:560px){
-  .aux-dl-card{gap:10px;padding:11px 12px}
+  .aux-dl-card{gap:10px;padding:11px 12px;flex-wrap:wrap}
   .aux-dl-side{display:none}
+  .aux-dl-meta{flex-direction:row;flex-wrap:wrap;align-items:center;
+    justify-content:flex-end;margin-left:auto}
 }
 
 /* AI 面板模型狀態 GPU/CPU 三段選擇：窄面板內字級縮小不擠出 */

@@ -559,6 +559,7 @@
     modelStop: function () { return invoke('model_stop'); },
     modelDelete: function (opts) { return invoke('model_delete', { opts: opts || {} }); },
     modelStatus: function (opts) { return invoke('model_status', { opts: opts || {} }); },
+    modelAuxCompat: function (opts) { return invoke('model_aux_compat', { opts: opts || {} }); },
     modelRuntimeInstall: function (opts) {
       var onProgress = new Channel();
       onProgress.onmessage = function (p) {
