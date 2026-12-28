@@ -363,6 +363,7 @@ async function loadSource(name, bytes, path) {
    （新 id），插入目標文件；原文件保留不刪。存檔走既有 buildOutput，
    目標文件 sources 加入來源參照，頁面內容存檔後還在。書籤不跟著複製。 */
 let pageClipboard = null; // {name, items:[{page, source, formVals}]}
+let pageClipboardMarkerOk = false; /* 系統剪貼簿標記是否寫入成功（間歇性貼上真因之一） */
 function pageItemsFromDoc(d, indices) {
   return indices.filter(i => d.pages[i]).map(i => {
     const pg = JSON.parse(JSON.stringify(d.pages[i]));
@@ -456,13 +457,16 @@ function copyPagesToClipboard(indices) {
   pageClipboard = { name: d.name, items };
   /* 系統剪貼簿寫標記：Ctrl+V 時辨認是頁面剪貼簿；使用者之後複製
      外部圖片/文字標記就被蓋掉，不會誤貼頁面。 */
+  pageClipboardMarkerOk = false;
   if (window.api.clipboardText)
-    window.api.clipboardText('PWD-Editor頁面剪貼簿:' + items.length + '頁').catch(() => {});
+    window.api.clipboardText('PWD-Editor頁面剪貼簿:' + items.length + '頁')
+      .then(() => { pageClipboardMarkerOk = true; })
+      .catch(() => { pageClipboardMarkerOk = false; });
   status('已複製 ' + items.length + ' 頁（完整頁面含註解），切到其他 PDF 按 Ctrl+V 貼上');
   return items.length;
 }
 async function pastePagesFromClipboard(at) {
-  if (!pageClipboard) { status('尚未複製頁面：先在縮圖右鍵「複製所選頁面」'); return 0; }
+  if (!pageClipboard) { status('尚未複製頁面'); return 0; }
   return insertPageItems(pageClipboard.items, activeDoc,
     at == null ? current + 1 : at);
 }
@@ -2210,6 +2214,10 @@ function buildThumbs() {
       const sel = window.__thumbSel && window.__thumbSel.has(i)
         ? [...window.__thumbSel].sort((a, b) => a - b) : [i];
       const startX = e.clientX, startY = e.clientY;
+      /* 指標擷取：實機 WebView2 拖出縮圖範圍/原生拖曳介入時
+         pointermove/up 會遺失或 pointercancel，同文件重排就沒反應
+         （模擬事件測得過）。擷取後整個拖曳序列都收得到。 */
+      try { div.setPointerCapture(e.pointerId); } catch (err) {}
       let started = false, ghost = null, tabEl = null, thumbEl = null, after = false;
       const fromDoc = activeDoc; let hoverTab = -1, hoverTimer = null;
       const clearHi = () => {
@@ -2224,7 +2232,7 @@ function buildThumbs() {
           started = true;
           ghost = document.createElement('div');
           ghost.className = 'thumb-drag-ghost';
-          ghost.textContent = '複製 ' + sel.length + ' 頁到其他文件';
+          ghost.textContent = '拖曳 ' + sel.length + ' 頁';
           document.body.style.cursor = 'grabbing';
           document.body.appendChild(ghost);
           status('拖曳 ' + sel.length + ' 頁：放到其他文件分頁＝複製過去，放到縮圖之間＝改頁序');
@@ -2248,12 +2256,32 @@ function buildThumbs() {
           return;
         }
         hoverTab = -1; clearTimeout(hoverTimer);
+        /* 縮圖窗格邊緣自動捲動：拖到窗格上下緣可捲到遠處頁面 */
+        const pane = document.querySelector('#side-thumbs');
+        if (pane && under && under.closest && under.closest('#side-thumbs')) {
+          const pr = pane.getBoundingClientRect();
+          if (ev.clientY < pr.top + 40) pane.scrollTop -= 24;
+          else if (ev.clientY > pr.bottom - 40) pane.scrollTop += 24;
+        }
         thumbEl = under && under.closest ? under.closest('.thumb') : null;
-        if (thumbEl) {
+        if (!thumbEl && under && under.closest && under.closest('#side-thumbs')) {
+          /* 放在縮圖之間的空隙/最後一張下方也要能重排：以前只認
+             正好壓在縮圖上，空隙放開＝沒反應（實機回報真因之一）。
+             以最近縮圖中心判定插入位置。 */
+          const thumbs = [...document.querySelectorAll('.thumb')];
+          thumbEl = thumbs.find(t => {
+            const r = t.getBoundingClientRect();
+            return ev.clientY < r.top + r.height / 2;
+          }) || thumbs[thumbs.length - 1] || null;
+          if (thumbEl) {
+            const r = thumbEl.getBoundingClientRect();
+            after = ev.clientY > r.top + r.height / 2;
+          }
+        } else if (thumbEl) {
           const r = thumbEl.getBoundingClientRect();
           after = ev.clientY > r.top + r.height / 2;
-          thumbEl.classList.add(after ? 'drop-after' : 'drop-before');
         }
+        if (thumbEl) thumbEl.classList.add(after ? 'drop-after' : 'drop-before');
       };
       const onUp = async ev => {
         document.removeEventListener('pointermove', onMove, true);
@@ -6326,8 +6354,11 @@ async function copySelectedImage() {
 async function pasteClipboardAt(pageIdx, px, py) {
   if (!pages.length) { status('請先開啟 PDF'); return null; }
   const clip = await window.api.clipboardRead().catch(() => null);
-  /* #353 Ctrl+V 跨分頁貼頁面：標記在或系統剪貼簿空且有頁面剪貼簿 */
-  if (pageClipboard && (!clip || (!clip.imageDataUrl &&
+  /* #353 Ctrl+V 跨分頁貼頁面全域穩定：標記在、系統剪貼簿空、
+     或標記當初寫入失敗（系統剪貼簿留著舊文字會誤判成外部複製，
+     間歇性貼不到頁面）都貼頁面。標記寫入成功後系統剪貼簿變成
+     其他圖片/文字＝使用者後來複製了外部內容，貼那個。 */
+  if (pageClipboard && (!pageClipboardMarkerOk || !clip || (!clip.imageDataUrl &&
       (!(clip.text || '').trim() || (clip.text || '').startsWith('PWD-Editor頁面剪貼簿:'))))) {
     return pastePagesFromClipboard(current + 1);
   }
@@ -6720,6 +6751,80 @@ const actions = {
     metadata.subject = $('#prop-subject').value;
     metadata.keywords = $('#prop-kw').value;
     status('文件屬性已更新，另存新檔時生效');
+  },
+  /* 頁面屬性（右鍵縮圖）：尺寸/方向/旋轉/頁面框/註解與表單數/真實預覽。
+     旋轉可改；裁切與調整尺寸按鈕連到同批功能。視窗可拖拉縮放。 */
+  pageProperties: async (idx) => {
+    if (!needDoc()) return;
+    const i = (idx == null || !pages[idx]) ? current : idx;
+    const pg = pages[i], vs = pageViewSize(pg);
+    const mm = v => (v * 25.4 / 72).toFixed(1);
+    const paper = [[210,297,'A4'],[297,420,'A3'],[148,210,'A5'],[216,279,'Letter'],[216,356,'Legal']]
+      .find(z => Math.abs(mm(vs.w)-z[0])<2 && Math.abs(mm(vs.h)-z[1])<2);
+    let boxes = null;
+    try {
+      if (!pg.blank && sources[pg.src]) {
+        const doc = await PDFLib.PDFDocument.load(sources[pg.src].bytes.slice(), { ignoreEncryption: true });
+        const page = doc.getPage(pg.srcIndex);
+        boxes = { MediaBox: page.getMediaBox(), CropBox: page.getCropBox(),
+          TrimBox: page.getTrimBox(), BleedBox: page.getBleedBox(), ArtBox: page.getArtBox() };
+      }
+    } catch (e) { boxes = null; }
+    if (!boxes) {
+      const b = { x: vs.ox || 0, y: vs.oy || 0, width: vs.baseW, height: vs.baseH };
+      boxes = { MediaBox: b, CropBox: b, TrimBox: b, BleedBox: b, ArtBox: b };
+    }
+    if (pg.crop) boxes.CropBox = { x: pg.crop.x, y: pg.crop.y, width: pg.crop.w, height: pg.crop.h };
+    const boxRow = name => {
+      const b = boxes[name], same = name !== 'CropBox' &&
+        ['x','y','width','height'].every(k => Math.abs(b[k]-boxes.CropBox[k]) < 0.5);
+      return '<div class="row"><label>' + name + '</label><span>' +
+        (same ? '同 CropBox' : mm(b.x) + ', ' + mm(b.y) + ' — ' + mm(b.width) + ' × ' + mm(b.height) + ' mm') +
+        '</span></div>';
+    };
+    const fieldCount = (!pg.blank && sources[pg.src] ? (sources[pg.src].fields || []) : [])
+      .filter(fl => (fl.widgets || []).some(w => w.pageIndex === pg.srcIndex)).length;
+    let preview = '';
+    try {
+      const { canvas } = await renderPageToCanvas(pg, Math.min(0.5, 260 / vs.w));
+      preview = canvas.toDataURL('image/png');
+    } catch (e) { preview = ''; }
+    const rotOpts = [0,90,180,270].map(r =>
+      '<option value="' + r + '"' + (vs.rot === r ? ' selected' : '') + '>' + r + '°</option>').join('');
+    let jump = null;
+    const ok = await showModal('頁面屬性 — 第 ' + (i + 1) + ' 頁',
+      '<div style="display:flex;gap:18px;align-items:flex-start"><div style="flex:1;min-width:280px">' +
+      '<div class="row"><label>頁面大小</label><span>' + mm(vs.w) + ' × ' + mm(vs.h) + ' mm' +
+        (paper ? '（' + paper[2] + '）' : '') + '</span></div>' +
+      '<div class="row"><label>點數尺寸</label><span>' + Math.round(vs.w) + ' × ' + Math.round(vs.h) + ' pt</span></div>' +
+      '<div class="row"><label>方向</label><span>' + (vs.w > vs.h ? '橫式' : '直式') + '</span></div>' +
+      '<div class="row"><label>旋轉角度</label><select id="pp-rot">' + rotOpts + '</select></div>' +
+      '<div class="row"><label>註解數量</label><span>' + (pg.anns || []).length + '</span></div>' +
+      '<div class="row"><label>表單欄位</label><span>' + fieldCount + '</span></div>' +
+      '<p class="hint"><b>頁面框（mm）</b></p>' +
+      ['MediaBox','CropBox','TrimBox','BleedBox','ArtBox'].map(boxRow).join('') +
+      (pg.crop || pg.margins ? '<p class="hint">含尚未另存的裁切設定，另存時生效。</p>' : '') +
+      '<div class="row"><button id="pp-crop" type="button">裁切頁面…</button>' +
+      '<button id="pp-resize" type="button">調整頁面尺寸…</button></div>' +
+      '</div><div style="text-align:center">' +
+      (preview ? '<img alt="真實頁面預覽" src="' + preview + '" style="max-width:260px;max-height:420px;border:1px solid #c9d3e0">' : '') +
+      '<p class="hint">真實頁面預覽</p></div></div>', '確定',
+      { wide: true, resizable: { storageKey: 'pagePropsModalSize', minW: 720, minH: 520, defaultW: 860, defaultH: 640 },
+        onShow: () => {
+          const go = act => () => { jump = act; $('#modal-cancel').click(); };
+          const c = $('#pp-crop'), r = $('#pp-resize');
+          if (c) c.onclick = go('crop');
+          if (r) r.onclick = go('resize');
+        } });
+    if (jump === 'crop') { goPage(i); setTool('crop'); status('裁切框選：在頁面上拖曳框出要保留的範圍'); return; }
+    if (jump === 'resize') { goPage(i); if (actions.v6Normalize) actions.v6Normalize(); return; }
+    if (!ok) return;
+    const sel = parseInt(($('#pp-rot') || {}).value, 10);
+    if (!isNaN(sel) && sel !== vs.rot) {
+      const baseRot = ((vs.rot - (pg.rot || 0)) % 360 + 360) % 360;
+      pageOp(() => { pg.rot = ((sel - baseRot) % 360 + 360) % 360; },
+        '第 ' + (i + 1) + ' 頁旋轉角度已改為 ' + sel + '°');
+    }
   },
   createBlank: createBlankDocument,
   createImages: createFromImages,
@@ -7420,6 +7525,20 @@ Object.assign(actions, {
   copyPagesToDoc: (indices, toIdx, insertAt) =>
     copyPagesToDoc(activeDoc, indices && indices.length ? indices : [current], toIdx, insertAt),
   hasPageClipboard: () => !!pageClipboard,
+  /* 刪除多頁（縮圖多選＋右鍵/Delete鍵）：至少保留一頁，可 Ctrl+Z 復原 */
+  deletePages: (indices) => {
+    const sel = [...new Set(indices && indices.length ? indices : [current])]
+      .filter(i => pages[i]).sort((a, b) => a - b);
+    if (!sel.length) return 0;
+    if (sel.length >= pages.length) { status('不能刪除全部頁面，至少保留一頁'); return 0; }
+    pushHistory();
+    sel.slice().reverse().forEach(i => pages.splice(i, 1));
+    current = Math.max(0, Math.min(pages.length - 1, sel[0]));
+    selectedId = null; multiSel.clear(); selection = null;
+    markDirty(); refreshAll(); buildFormPanel(); buildAnnotList(); updateProps();
+    status('已刪除 ' + sel.length + ' 頁，目前共 ' + pages.length + ' 頁（可 Ctrl+Z 復原）');
+    return sel.length;
+  },
   delpage: () => {
     if (pages.length <= 1) { status('只剩一頁，不能再刪'); return; }
     pageOp(() => pages.splice(current, 1), '已刪除本頁');
