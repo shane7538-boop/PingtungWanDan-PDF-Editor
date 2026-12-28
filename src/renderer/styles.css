@@ -1045,6 +1045,9 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
 .ai-tr-field select,.ai-tr-controls input{width:100%;min-width:0;box-sizing:border-box;min-height:36px}
 .ai-tr-actions{display:flex;flex-wrap:wrap;gap:6px}
 .ai-tr-actions button{flex:1 1 auto;white-space:nowrap}
+/* #351 翻譯進度條與按鈕列/狀態文字留間距，不黏在一起（同全域/模型下載進度條） */
+#ai-tr-progress{margin:12px 0 8px}
+#ai-tr-progress[hidden]{display:none}
 @media (max-width:520px){.ai-tr-controls{grid-template-columns:1fr}}
 #ai-chat-log:empty::before{content:'尚無對話：在下方輸入問題，按「送出」。';
   color:var(--muted);font-size:var(--fs-sm)}
