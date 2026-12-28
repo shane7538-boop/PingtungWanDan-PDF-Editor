@@ -2214,6 +2214,10 @@ function buildThumbs() {
       const sel = window.__thumbSel && window.__thumbSel.has(i)
         ? [...window.__thumbSel].sort((a, b) => a - b) : [i];
       const startX = e.clientX, startY = e.clientY;
+      /* 指標擷取：實機 WebView2 拖出縮圖範圍/原生拖曳介入時
+         pointermove/up 會遺失或 pointercancel，同文件重排就沒反應
+         （模擬事件測得過）。擷取後整個拖曳序列都收得到。 */
+      try { div.setPointerCapture(e.pointerId); } catch (err) {}
       let started = false, ghost = null, tabEl = null, thumbEl = null, after = false;
       const fromDoc = activeDoc; let hoverTab = -1, hoverTimer = null;
       const clearHi = () => {
@@ -2228,7 +2232,7 @@ function buildThumbs() {
           started = true;
           ghost = document.createElement('div');
           ghost.className = 'thumb-drag-ghost';
-          ghost.textContent = '複製 ' + sel.length + ' 頁到其他文件';
+          ghost.textContent = '拖曳 ' + sel.length + ' 頁';
           document.body.style.cursor = 'grabbing';
           document.body.appendChild(ghost);
           status('拖曳 ' + sel.length + ' 頁：放到其他文件分頁＝複製過去，放到縮圖之間＝改頁序');
@@ -2252,12 +2256,32 @@ function buildThumbs() {
           return;
         }
         hoverTab = -1; clearTimeout(hoverTimer);
+        /* 縮圖窗格邊緣自動捲動：拖到窗格上下緣可捲到遠處頁面 */
+        const pane = document.querySelector('#side-thumbs');
+        if (pane && under && under.closest && under.closest('#side-thumbs')) {
+          const pr = pane.getBoundingClientRect();
+          if (ev.clientY < pr.top + 40) pane.scrollTop -= 24;
+          else if (ev.clientY > pr.bottom - 40) pane.scrollTop += 24;
+        }
         thumbEl = under && under.closest ? under.closest('.thumb') : null;
-        if (thumbEl) {
+        if (!thumbEl && under && under.closest && under.closest('#side-thumbs')) {
+          /* 放在縮圖之間的空隙/最後一張下方也要能重排：以前只認
+             正好壓在縮圖上，空隙放開＝沒反應（實機回報真因之一）。
+             以最近縮圖中心判定插入位置。 */
+          const thumbs = [...document.querySelectorAll('.thumb')];
+          thumbEl = thumbs.find(t => {
+            const r = t.getBoundingClientRect();
+            return ev.clientY < r.top + r.height / 2;
+          }) || thumbs[thumbs.length - 1] || null;
+          if (thumbEl) {
+            const r = thumbEl.getBoundingClientRect();
+            after = ev.clientY > r.top + r.height / 2;
+          }
+        } else if (thumbEl) {
           const r = thumbEl.getBoundingClientRect();
           after = ev.clientY > r.top + r.height / 2;
-          thumbEl.classList.add(after ? 'drop-after' : 'drop-before');
         }
+        if (thumbEl) thumbEl.classList.add(after ? 'drop-after' : 'drop-before');
       };
       const onUp = async ev => {
         document.removeEventListener('pointermove', onMove, true);

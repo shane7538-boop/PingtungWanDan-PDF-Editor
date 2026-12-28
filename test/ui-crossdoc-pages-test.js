@@ -222,6 +222,21 @@ app.whenReady().then(async () => {
   check('Ctrl+Z復原刪除多頁', await js('window.AppBridge.pages.length===' + aBefore),
     await js(`String(window.AppBridge.pages.length)`));
 
+  /* 同文件縮圖拖曳重排：第1頁拖到第3頁下半放開，順序變 2,3,1 */
+  const orderBefore = await js(`window.AppBridge.pages.map(p=>p.srcIndex).join(',')`);
+  await js(`(()=>{const t=document.querySelectorAll('.thumb');
+    const r0=t[0].getBoundingClientRect(), r2=t[2].getBoundingClientRect();
+    const x0=r0.left+r0.width/2, y0=r0.top+20, x1=r2.left+r2.width/2, y1=r2.top+r2.height*0.75;
+    t[0].dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,cancelable:true,button:0,clientX:x0,clientY:y0}));
+    for(let k=1;k<=5;k++) document.dispatchEvent(new PointerEvent('pointermove',
+      {bubbles:true,cancelable:true,button:0,clientX:x0+(x1-x0)*k/5,clientY:y0+(y1-y0)*k/5}));
+    document.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,cancelable:true,button:0,clientX:x1,clientY:y1}));})()`);
+  await sleep(700);
+  const orderAfter = await js(`window.AppBridge.pages.map(p=>p.srcIndex).join(',')`);
+  check('同文件拖曳重排', orderAfter.startsWith('1,2,0'), orderBefore + ' -> ' + orderAfter);
+  await js(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'z',ctrlKey:true,bubbles:true,cancelable:true}))`);
+  await sleep(700);
+
   /* Esc 取消多選、點縮圖區空白取消多選 */
   await js(`(()=>{const t=document.querySelectorAll('.thumb');
     t[0].dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,ctrlKey:true}));
