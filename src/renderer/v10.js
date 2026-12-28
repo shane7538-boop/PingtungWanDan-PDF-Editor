@@ -99,7 +99,7 @@ aiPane.className = 'side-pane';
 aiPane.innerHTML =
   '<div class="pad" id="ai-pane-body">' +
   /* wang 2026-12-25：模型狀態整塊改成頁籤，上方只留一行狀態條，
-     其餘頁籤（總結/對話/Agent/翻譯取代）拿回全高顯示面積。 */
+     其餘頁籤（總結/對話/翻譯取代）拿回全高顯示面積。 */
   '<div id="ai-status-strip">' +
   '<span class="mm-dot mm-dot-idle" id="ai-strip-dot" aria-hidden="true"></span>' +
   '<span id="ai-strip-text" title="目前模型：尚未啟動">目前模型：尚未啟動</span>' +
@@ -109,7 +109,6 @@ aiPane.innerHTML =
   '<button type="button" role="tab" id="ai-tabbtn-model" data-ai-tab="model" aria-selected="false" aria-controls="ai-tab-model" class="ai-tab" tabindex="-1">模型狀態</button>' +
   '<button type="button" role="tab" id="ai-tabbtn-summary" data-ai-tab="summary" aria-selected="true" aria-controls="ai-tab-summary" class="ai-tab active">總結／翻譯</button>' +
   '<button type="button" role="tab" id="ai-tabbtn-chat" data-ai-tab="chat" aria-selected="false" aria-controls="ai-tab-chat" class="ai-tab" tabindex="-1">AI 對話</button>' +
-  '<button type="button" role="tab" id="ai-tabbtn-agent" data-ai-tab="agent" aria-selected="false" aria-controls="ai-tab-agent" class="ai-tab" tabindex="-1">AI Agent</button>' +
   '<button type="button" role="tab" id="ai-tabbtn-translate" data-ai-tab="translate" aria-selected="false" aria-controls="ai-tab-translate" class="ai-tab" tabindex="-1">翻譯取代</button>' +
   '</div>' +
   '<section class="ai-tab-panel" role="tabpanel" id="ai-tab-model" aria-labelledby="ai-tabbtn-model" hidden>' +
@@ -196,7 +195,6 @@ aiPane.innerHTML =
   '<button id="ai-chat-clear">清除對話</button>' +
   '<button id="ai-chat-copy">複製回覆</button></div>' +
   '<p class="hint" id="ai-chat-status" role="status" aria-live="polite"></p></section>' +
-  '<section class="ai-tab-panel" role="tabpanel" id="ai-tab-agent" aria-labelledby="ai-tabbtn-agent" hidden></section>' +
   '<section class="ai-tab-panel" role="tabpanel" id="ai-tab-translate" aria-labelledby="ai-tabbtn-translate" hidden></section>' +
   '</div>';
 (document.getElementById('ai-dock-body') || sideBody).appendChild(aiPane);
@@ -205,11 +203,11 @@ if (aiDockClose) aiDockClose.addEventListener('click', () => {
   const dock = document.getElementById('ai-dock'); if (dock) dock.hidden = true;
   aiPane.classList.remove('active'); aiRailBtn.classList.remove('active');
 });
-/* AI 結果 5 頁籤（模型狀態＋原 4 頁籤，排兩行）：切換只隱藏面板，內容/捲動/歷史都保留 */
+/* AI 結果 4 頁籤（模型狀態＋總結/對話/翻譯取代，排兩行）：切換只隱藏面板，內容/捲動/歷史都保留 */
 let aiTabCurrent = 'summary';
 const aiTabScroll = {};
 function showAiTab(name) {
-  const tabs = ['model', 'summary', 'chat', 'agent', 'translate'];
+  const tabs = ['model', 'summary', 'chat', 'translate'];
   if (!tabs.includes(name)) name = 'summary';
   aiTabScroll[aiTabCurrent] = aiPane.scrollTop;
   aiTabCurrent = name;
@@ -230,10 +228,10 @@ document.querySelectorAll('[data-ai-tab]').forEach((btn, i, all) => {
   btn.addEventListener('keydown', e => {
     if (!['ArrowRight', 'ArrowLeft', 'ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
     e.preventDefault();
-    /* 兩行排版：第一行 3 個、第二行 2 個，上下鍵跳到另一行對應位置 */
+    /* 兩行排版：每行 2 個，上下鍵跳到另一行對應位置 */
     let n = e.key === 'Home' ? 0 : e.key === 'End' ? all.length - 1
-      : e.key === 'ArrowDown' ? Math.min(i + 3, all.length - 1)
-      : e.key === 'ArrowUp' ? Math.max(i - 3, 0)
+      : e.key === 'ArrowDown' ? Math.min(i + 2, all.length - 1)
+      : e.key === 'ArrowUp' ? Math.max(i - 2, 0)
       : (i + (e.key === 'ArrowRight' ? 1 : -1) + all.length) % all.length;
     showAiTab(all[n].dataset.aiTab);
     all[n].focus();
@@ -1087,20 +1085,15 @@ Object.assign(B.actions, {
   v10TranslatePage: () => runAi('translate', '第 ' + (B.current + 1) + ' 頁',
     (st) => pagesText(B.current, B.current, st)),
   v10TranslateDoc: () => {
-    if (window.AgentUI && window.AgentUI.translateWholeDocReplace)
-      return window.AgentUI.translateWholeDocReplace();
+    if (window.TranslateReplaceUI && window.TranslateReplaceUI.translateWholeDocReplace)
+      return window.TranslateReplaceUI.translateWholeDocReplace();
     openAiPane(); showAiTab('translate');
   },
   v10AiPanel: () => openAiPane(),
-  /* wang 2026-12-26：AI 面板 5 頁籤也加到上方功能列，點擊開面板並切該頁籤 */
+  /* wang 2026-12-26：AI 面板頁籤也加到上方功能列，點擊開面板並切該頁籤 */
   v10AiTabModel: () => { openAiPane(); showAiTab('model'); },
   v10AiTabSummary: () => { openAiPane(); showAiTab('summary'); },
   v10AiTabChat: () => { openAiPane(); showAiTab('chat'); },
-  v10AiTabAgent: () => {
-    openAiPane(); showAiTab('agent');
-    const input = document.getElementById('ai-agent-input');
-    if (input) { input.scrollIntoView(); input.focus(); }
-  },
   v10AiTabTranslate: () => { openAiPane(); showAiTab('translate'); },
   /* wang 2026-12-26：偏好設定紅框「模型管理」也加到 AI 面板，不必進偏好設定 */
   v10ModelManager: () => {

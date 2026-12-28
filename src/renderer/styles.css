@@ -1007,7 +1007,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
   button,.tab,.rb-lg,.rb-sm{forced-color-adjust:auto}
   :focus-visible{outline:2px solid Highlight}
 }
-/* AI 結果 5 頁籤（模型狀態＋總結/對話/Agent/翻譯取代，排兩行；
+/* AI 結果 4 頁籤（模型狀態＋總結/對話/翻譯取代，排兩行；
    wang 2026-12-25：模型狀態整塊改頁籤，不再固定佔上方） */
 #ai-status-strip{display:flex;align-items:center;gap:8px;padding:2px 2px 6px;
   font-size:var(--fs-sm);min-height:36px}
@@ -1027,14 +1027,13 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
 .ai-tabs{display:grid;grid-template-columns:repeat(6,1fr);gap:2px;
   border-bottom:2px solid var(--border);
   margin-bottom:var(--sp-3);position:sticky;top:0;background:var(--panel);z-index:2}
-.ai-tab{grid-column:span 2;border:1px solid transparent;border-bottom:none;background:transparent;
+.ai-tab{grid-column:span 3;border:1px solid transparent;border-bottom:none;background:transparent;
   padding:8px 2px;font-size:var(--fs-sm);border-radius:var(--radius-sm) var(--radius-sm) 0 0;
   color:var(--muted);white-space:normal;line-height:1.3;min-height:40px}
 .ai-tab:hover:not(:disabled){background:var(--btn-hover);color:var(--text)}
 .ai-tab.active{background:var(--card);color:var(--accent-dark);font-weight:700;
   border-color:var(--border);box-shadow:inset 0 2px 0 var(--accent)}
-/* 第二行 2 個頁籤各佔一半寬，兩行都排滿不留空位 */
-.ai-tabs .ai-tab:nth-child(4),.ai-tabs .ai-tab:nth-child(5){grid-column:span 3}
+/* 4 個頁籤兩行各 2 個、各佔一半寬，排滿不留空位 */
 .ai-tab-panel{padding-bottom:var(--sp-4)}
 .ai-tab-panel[hidden]{display:none!important}
 .ai-panel-title{font-size:var(--fs-lg);margin:var(--sp-2) 0}
@@ -1047,13 +1046,11 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
 @media (max-width:520px){.ai-tr-controls{grid-template-columns:1fr}}
 #ai-chat-log:empty::before{content:'尚無對話：在下方輸入問題，按「送出」。';
   color:var(--muted);font-size:var(--fs-sm)}
-#ai-agent-log:empty::before{content:'尚無紀錄：下指令產生動作清單後，執行紀錄會出現在這裡。';
-  color:var(--muted);font-size:var(--fs-sm)}
 #ai-result{border-radius:var(--radius-md);min-height:160px}
-#ai-chat-send,#ai-agent-plan,#ai-tr-plan,#ai-llama-start{
+#ai-chat-send,#ai-tr-plan,#ai-llama-start{
   background:var(--accent);color:var(--on-accent);border-color:var(--accent);
   font-weight:700;min-height:36px;padding:6px 16px}
-#ai-chat-send:hover:not(:disabled),#ai-agent-plan:hover:not(:disabled),
+#ai-chat-send:hover:not(:disabled),
 #ai-tr-plan:hover:not(:disabled),#ai-llama-start:hover:not(:disabled){
   background:var(--accent-dark)}
 /* 原地工具列：對齊圖示選定狀態、箭頭控制 */

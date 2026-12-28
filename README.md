@@ -88,7 +88,7 @@
 | **頁面組織** | 合併、分割、擷取、旋轉、裁切、浮水印、頁首頁尾／頁碼、書籤批次工具 |
 | **轉換** | OCR（繁中＋英文，開源 Tesseract）、匯出 DOCX／XLSX／PPTX／HTML／文字／圖片、文件比對、條碼／QR |
 | **保護** | AES-256／AES-128 加密與權限、遮蔽（真移除，未套用存檔會警告攔截）、數位簽章、時間戳記、文件清理 |
-| **AI** | 總結／翻譯／對話（OpenAI 相容 API、Ollama、內建 llama.cpp CPU＋GPU）；HuggingFace GGUF 模型搜尋／下載／續傳，依電腦規格推薦；視覺／加速輔助檔由使用者自行挑選、系統標註建議下載，電腦資訊只偵測一次；AI 智能書籤（大綱／+1／+2／+3 子層深度，先預覽再套用）；AI 上網搜尋附來源；AI Agent 操作 PDF 與翻譯取代原文 |
+| **AI** | 總結／翻譯／對話（OpenAI 相容 API、Ollama、內建 llama.cpp CPU＋GPU）；HuggingFace GGUF 模型搜尋／下載／續傳，依電腦規格推薦；視覺／加速輔助檔由使用者自行挑選、系統標註建議下載，電腦資訊只偵測一次；AI 智能書籤（大綱／+1／+2／+3 子層深度，先預覽再套用）；AI 上網搜尋附來源；翻譯取代原文 |
 | **列印與其他** | 程式內列印（選印表機／雙面／頁面範圍／縮放／小冊子／即時預覽）、偏好設定中心（介面語言繁中／英文／俄文、圖示與文字大小滑桿、預設檢視模式即時套用）、動作編輯器與批次套用、工作階段復原、多文件搜尋、自訂快捷鍵 |
 
 所有屬性隨選即時生效，不用按套用。功能逐項對照與誠實狀態見 [FEATURE_PARITY.md](FEATURE_PARITY.md) 與 [UI_PARITY.md](UI_PARITY.md)，使用說明見 [docs/使用說明.txt](docs/使用說明.txt)。
@@ -155,6 +155,6 @@ MIT，見 [LICENSE](LICENSE)。第三方套件授權見 [NOTICE.md](NOTICE.md)�
 
 <div align="center">
 
-關鍵字：屏東萬丹PDF編輯器 · PWD-Editor · PingtungWanDan PDF Editor · 免費開源 PDF 編輯器 · free open-source PDF editor · 繁體中文 Traditional Chinese · Tauri · Rust · LLM · AI Agent · Windows · 離線 offline
+關鍵字：屏東萬丹PDF編輯器 · PWD-Editor · PingtungWanDan PDF Editor · 免費開源 PDF 編輯器 · free open-source PDF editor · 繁體中文 Traditional Chinese · Tauri · Rust · LLM · Windows · 離線 offline
 
 </div>

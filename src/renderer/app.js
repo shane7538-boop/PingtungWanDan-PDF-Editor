@@ -5442,7 +5442,7 @@ async function ocrItemsForExport(pg) {
     return { str: w.text, confidence: w.confidence, width: (w.bbox.x1 - w.bbox.x0) / scale, height: h,
       transform: [h, 0, 0, h, w.bbox.x0 / scale, vs.baseH - w.bbox.y1 / scale] };
   });
-  /* 快取回頁面，AI Agent 搜尋/螢光、匯出共用，不重複 OCR */
+  /* 快取回頁面，匯出共用，不重複 OCR */
   pg.ocrWords = items.map(it => ({ text: it.str, confidence: it.confidence,
     x: it.transform[4], y: it.transform[5], w: it.width, h: it.height }));
   return items;
