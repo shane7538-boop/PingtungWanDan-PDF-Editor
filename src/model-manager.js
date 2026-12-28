@@ -445,6 +445,19 @@ function listActiveDownloads() {
   }));
 }
 
+/* 同名不覆寫（wang 規則）：暫存檔轉正時若同名完成檔已存在，
+   自動改名「名稱 (1).gguf」「名稱 (2).gguf」…，絕不覆寫使用者檔案。 */
+function uniqueDestPath(dest) {
+  if (!fs.existsSync(dest)) return dest;
+  const dir = path.dirname(dest);
+  const ext = path.extname(dest);
+  const stem = path.basename(dest, ext);
+  for (let i = 1; ; i++) {
+    const cand = path.join(dir, stem + ' (' + i + ')' + ext);
+    if (!fs.existsSync(cand)) return cand;
+  }
+}
+
 /* downloadModel({repoId, fileName, dir, token, apiBase, fetchImpl,
      onProgress, id}) -> {path, size, resumedFrom, alreadyComplete?}
    onProgress({id, received, total, percent, speedBps, resumedFrom})
@@ -508,10 +521,12 @@ async function downloadModel(opts) {
 
     if (res.status === 416 && resumedFrom > 0) {
       /* Range 超出檔案大小：.part 已是完整檔案，直接轉正。 */
-      fs.renameSync(part, dest);
+      const finalDest = uniqueDestPath(dest);
+      fs.renameSync(part, finalDest);
       state.received = resumedFrom; state.total = resumedFrom;
       emitProgress(true);
-      return { id, path: dest, size: resumedFrom, resumedFrom, alreadyComplete: true };
+      return { id, path: finalDest, size: resumedFrom, resumedFrom,
+        alreadyComplete: true, renamed: finalDest !== dest };
     }
     if (!res.ok) {
       let body = '';
@@ -565,10 +580,12 @@ async function downloadModel(opts) {
       throw new Error('下載大小不符（收到 ' + formatBytes(finalSize) + '，應為 ' +
         formatBytes(state.total) + '），已保留 .part 檔，請再按一次下載續傳。');
     }
-    fs.renameSync(part, dest);
+    const finalDest = uniqueDestPath(dest);
+    fs.renameSync(part, finalDest);
     state.received = finalSize;
     emitProgress(true);
-    return { id, path: dest, size: finalSize, resumedFrom };
+    return { id, path: finalDest, size: finalSize, resumedFrom,
+      renamed: finalDest !== dest };
   } finally {
     activeDownloads.delete(id);
   }
@@ -1810,7 +1827,7 @@ module.exports = {
   formatBytes, quantOf, licenseOf, parseSearchResults, parseModelFiles,
   buildSearchUrl, buildFilesUrl, buildResolveUrl,
   validRepoId, validFileName, localModelPath, destDirPath, decodeRepoFolder, redactToken,
-  hfSearch, hfFiles, downloadModel, cancelDownload, listActiveDownloads,
+  hfSearch, hfFiles, downloadModel, uniqueDestPath, cancelDownload, listActiveDownloads,
   listLocalModels, detectLlamaServer, probeOllama, ollamaPull,
   LLAMA_RUNTIME, LLAMA_RUNTIME_VULKAN, runtimeSpec, serverHasGpuBackend,
   parseGpuList, detectGpus, resolveDevice, GPU_DETECT_SCRIPT,

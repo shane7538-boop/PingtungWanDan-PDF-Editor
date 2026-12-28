@@ -1122,6 +1122,29 @@ fn cancelled_error() -> String {
 
 /// opts: {id, repoId, fileName, dir, token, apiBase}
 /// on_progress 收到 {kind:"download", id, received, total, percent, speedBps, resumedFrom}
+/// 同名不覆寫（wang 規則）：暫存檔轉正時若同名完成檔已存在，
+/// 自動改名「名稱 (1).gguf」「名稱 (2).gguf」…，絕不覆寫使用者檔案。
+fn unique_dest_path(dest: &Path) -> PathBuf {
+    if !dest.exists() {
+        return dest.to_path_buf();
+    }
+    let dir = dest.parent().map(|d| d.to_path_buf()).unwrap_or_default();
+    let stem = dest.file_stem().map(|v| v.to_string_lossy().to_string()).unwrap_or_default();
+    let ext = dest.extension().map(|v| v.to_string_lossy().to_string()).unwrap_or_default();
+    for i in 1.. {
+        let name = if ext.is_empty() {
+            format!("{} ({})", stem, i)
+        } else {
+            format!("{} ({}).{}", stem, i, ext)
+        };
+        let cand = dir.join(name);
+        if !cand.exists() {
+            return cand;
+        }
+    }
+    unreachable!()
+}
+
 pub fn download_model(
     opts: &Value,
     mut on_progress: impl FnMut(Value),
@@ -1210,15 +1233,17 @@ fn download_inner(
     let status = resp.status();
 
     if status == 416 && *resumed_from > 0 {
-        std::fs::rename(part, dest).map_err(|e| format!("模型檔轉正失敗：{}", e))?;
+        let final_dest = unique_dest_path(dest);
+        let renamed = final_dest != dest;
+        std::fs::rename(part, &final_dest).map_err(|e| format!("模型檔轉正失敗：{}", e))?;
         on_progress(json!({
             "kind": "download", "id": id, "repoId": repo_id, "fileName": file_name,
             "received": *resumed_from, "total": *resumed_from, "percent": 100.0,
             "speedBps": 0, "resumedFrom": *resumed_from
         }));
         return Ok(json!({
-            "id": id, "path": dest.to_string_lossy(), "size": *resumed_from,
-            "resumedFrom": *resumed_from, "alreadyComplete": true
+            "id": id, "path": final_dest.to_string_lossy(), "size": *resumed_from,
+            "resumedFrom": *resumed_from, "alreadyComplete": true, "renamed": renamed
         }));
     }
     if !(200..300).contains(&status) {
@@ -1301,15 +1326,17 @@ fn download_inner(
             ));
         }
     }
-    std::fs::rename(part, dest).map_err(|e| format!("模型檔轉正失敗：{}", e))?;
+    let final_dest = unique_dest_path(dest);
+    let renamed = final_dest != dest;
+    std::fs::rename(part, &final_dest).map_err(|e| format!("模型檔轉正失敗：{}", e))?;
     on_progress(json!({
         "kind": "download", "id": id, "repoId": repo_id, "fileName": file_name,
         "received": final_size, "total": total.or(Some(final_size)), "percent": 100.0,
         "speedBps": speed_bps, "resumedFrom": *resumed_from
     }));
     Ok(json!({
-        "id": id, "path": dest.to_string_lossy(), "size": final_size,
-        "resumedFrom": *resumed_from
+        "id": id, "path": final_dest.to_string_lossy(), "size": final_size,
+        "resumedFrom": *resumed_from, "renamed": renamed
     }))
 }
 
@@ -2932,6 +2959,22 @@ mod tests {
         assert!(recommended_json()[0]["label"].as_str().unwrap().contains("gemma-4-E2B"));
         assert!(!recommended_json().to_string().contains("Qwen"));
         assert!(!redact_token("hf_abcdefgh12345678", "").contains("abcdefgh"));
+    }
+
+    #[test]
+    fn unique_dest_path_never_overwrites() {
+        // #332：同名完成檔已存在時自動改名，不覆寫使用者檔案
+        let dir = std::env::temp_dir().join(format!("dl-unique-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("m-q4.gguf");
+        assert_eq!(unique_dest_path(&dest), dest);
+        std::fs::write(&dest, b"old").unwrap();
+        assert_eq!(unique_dest_path(&dest), dir.join("m-q4 (1).gguf"));
+        std::fs::write(dir.join("m-q4 (1).gguf"), b"old1").unwrap();
+        assert_eq!(unique_dest_path(&dest), dir.join("m-q4 (2).gguf"));
+        assert_eq!(std::fs::read(&dest).unwrap(), b"old");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

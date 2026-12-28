@@ -1529,6 +1529,74 @@ async function showFiles(result) {
 }
 
 /* ---------- 下載 ---------- */
+/* 下載模型確認框（wang 2026-12-28「沒有被選取的選項,就不要顯示了,
+   另外這個也要美化介面」）：檔案清單已先勾選輔助檔時，確認框只顯示
+   已選項目（沒選的完全不顯示），卡片式可取消勾選；沒先選過的入口
+   （推薦下載／續傳，known.auxFiles 不是陣列）仍列出全部輔助檔卡片
+   讓使用者自行挑選，建議只標註、不預勾、不自動配對/套用。
+   沿用補下載輔助檔的 aux-dl 卡片樣式與目前緊湊介面。 */
+function downloadConfirmHtml(opts) {
+  const auxPairs = opts.auxPairs || [];
+  const hasPreselection = !!opts.hasPreselection;
+  const visible = hasPreselection ? auxPairs.filter(x => x.chosen) : auxPairs;
+  const chosen = auxPairs.filter(x => x.chosen);
+  const total = (Number(opts.size) || 0) +
+    chosen.reduce((sum, x) => sum + (Number(x.file.size) || 0), 0);
+  const card = (x) => {
+    const i = auxPairs.indexOf(x);
+    const priority = auxPriorityNote(x.type, x.hasMtp);
+    const notes = [priority.startsWith(x.label) ? '' : x.label, priority,
+      x.recommended ? auxRecommendReason(x.file, opts.fileName, x.type) : '',
+      isTinyAux(x.file) ? '太小疑似不適用' : ''].filter(Boolean);
+    return '<label class="aux-dl-card' + (x.recommended ? ' aux-dl-rec' : '') +
+      (x.chosen ? ' aux-dl-on' : '') + '">' +
+      '<input type="checkbox" data-aux-dl="' + i + '"' +
+      (x.chosen ? ' checked' : '') + '>' +
+      '<span class="aux-dl-main"><b>' + esc(x.file.name) + '</b>' +
+      '<small>' + esc(notes.join('・')) + '</small></span>' +
+      '<span class="aux-dl-meta"><span class="aux-dl-size">' +
+      fmtBytes(x.file.size) + '</span>' +
+      (x.recommended ? '<span class="aux-dl-badge">★ 建議下載</span>' : '') +
+      '</span></label>';
+  };
+  let html = '<div class="dl-confirm aux-dl">' +
+    '<div class="dl-confirm-main">' +
+    '<div class="dl-confirm-head"><div class="dl-confirm-title">' +
+    '<b>' + esc(opts.fileName) + '</b>' +
+    '<small>' + esc(opts.repoId) + '</small></div>' +
+    '<span class="dl-confirm-size">' + (opts.exact ? '' : '約 ') +
+    fmtBytes(opts.size) + '</span></div>' +
+    '<div class="dl-confirm-meta">' +
+    '<span>大小</span><span>' + (opts.exact ? '' : '約 ') +
+    fmtBytes(opts.size) + '</span>' +
+    '<span>授權</span><span>' +
+    esc(opts.license || '未標示（請到模型頁確認）') + '</span>' +
+    '<span>存到</span><span class="dl-confirm-path">' +
+    esc(opts.saveTo || '預設模型資料夾') + '</span></div>' +
+    (opts.gated
+      ? '<p class="dl-confirm-warn">gated 模型：需已在 HuggingFace 同意授權且填 HF token，否則會下載失敗。</p>'
+      : '') +
+    '</div>';
+  if (visible.length) {
+    html += '<div class="aux-dl-group"><div class="aux-dl-head"><b>' +
+      (hasPreselection ? '已選輔助檔' : '輔助檔（自行勾選）') + '</b>' +
+      '<span class="aux-dl-tag">' +
+      (hasPreselection ? '只顯示已勾選的' : '自行勾選') + '</span></div>' +
+      '<p class="aux-dl-intro">' +
+      (hasPreselection
+        ? '只顯示你已勾選的輔助檔，沒勾選的不會下載；取消勾選就不下載這一項。'
+        : '自行挑選要下載的輔助檔（★ 為建議，不勾就不下載；mmproj 是視覺模型、MTP 是優先建議的加速、DFlash 是備選加速，MTP 與 DFlash 選一種就好；LoRA 下載後不會自動套用，要自行挑選）。') +
+      '</p>' + visible.map(card).join('') + '</div>';
+  } else {
+    html += '<p class="aux-dl-empty dl-confirm-none">未勾選輔助檔，只下載主模型。</p>';
+  }
+  html += '<p class="aux-dl-foot dl-confirm-foot">' +
+    '<span data-dl-confirm-summary>總大小：約 ' + fmtBytes(total) +
+    '（主模型＋已勾選輔助檔 ' + chosen.length + ' 個）</span><br>' +
+    '<span class="hint">下載可取消，取消後保留 .part 檔，下次下載自動續傳。</span>' +
+    '</p></div>';
+  return html;
+}
 async function downloadWithConfirm(repoId, fileName, known) {
   if (busy) { msg('已有下載/啟動進行中，請等它完成或先取消。'); return; }
   /* 下載前即時抓實際大小與授權顯示（抓不到用已知約略值並註明） */
@@ -1558,28 +1626,32 @@ async function downloadWithConfirm(repoId, fileName, known) {
         auxPairs.forEach(x => { if (x.file.name === rec.name) x.recommended = true; });
     }
   } catch (e) { /* 用約略值，確認框註明 */ }
+  /* 檔案清單入口會傳 auxFiles 陣列（已先勾選，含一個都沒勾）；
+     推薦下載／續傳沒有 auxFiles，確認框仍提供全部勾選卡片。 */
+  const hasPreselection = !!(known && Array.isArray(known.auxFiles));
   const ok = await B.showModal('下載模型確認',
-    '<p><b>' + esc(repoId) + '</b><br>' + esc(fileName) + '</p>' +
-    '<p>大小：' + (exact ? '' : '約 ') + fmtBytes(size) +
-    '<br>授權：' + esc(license || '未標示（請到模型頁確認）') +
-    (gated ? '<br>gated 模型：需已在 HuggingFace 同意授權且填 HF token，否則會下載失敗。' : '') +
-    '<br>存到：' + esc(prefs().modelDir || effectiveDir || '預設模型資料夾') +
-    (auxPairs.length ? '<br>自行挑選要下載的輔助檔（★ 為建議，不勾就不下載；' +
-      'mmproj 是視覺模型、MTP 是優先建議的加速、DFlash 是備選加速，MTP 與 DFlash 選一種就好；LoRA 下載後不會自動套用，要自行挑選）：<br>' +
-      auxPairs.map((x, i) => '<label><input type="checkbox" data-aux-dl="' + i + '"> ' +
-        (x.recommended ? '★ 建議下載・' : '') +
-        esc(x.label) + '：' + esc(x.file.name) + '（' + fmtBytes(x.file.size) + '，' +
-        esc(auxPriorityNote(x.type, x.hasMtp)) +
-        (x.recommended ? '，' + esc(auxRecommendReason(x.file, fileName, x.type)) : '') +
-        (isTinyAux(x.file) ? '，太小疑似不適用' : '') + '）</label><br>').join('') : '') + '</p>' +
-    '<p class="hint">下載可取消，取消後保留 .part 檔，下次下載自動續傳。</p>',
+    downloadConfirmHtml({ repoId, fileName, size, exact, license, gated,
+      saveTo: prefs().modelDir || effectiveDir || '預設模型資料夾',
+      auxPairs, hasPreselection }),
     '開始下載', () => {
+      const summary = document.querySelector('[data-dl-confirm-summary]');
+      const update = () => {
+        const chosen = auxPairs.filter(x => x.chosen);
+        const total = (Number(size) || 0) +
+          chosen.reduce((sum, x) => sum + (Number(x.file.size) || 0), 0);
+        if (summary) summary.textContent = '總大小：約 ' + fmtBytes(total) +
+          '（主模型＋已勾選輔助檔 ' + chosen.length + ' 個）';
+      };
       document.querySelectorAll('[data-aux-dl]').forEach(cb => {
         cb.checked = !!auxPairs[Number(cb.dataset.auxDl)].chosen;
+        cb.closest('.aux-dl-card').classList.toggle('aux-dl-on', cb.checked);
         cb.addEventListener('change', () => {
           auxPairs[Number(cb.dataset.auxDl)].chosen = cb.checked;
+          cb.closest('.aux-dl-card').classList.toggle('aux-dl-on', cb.checked);
+          update();
         });
       });
+      update();
     });
   if (!ok) return;
   auxPairs = auxPairs.filter(x => x.chosen);
@@ -1606,7 +1678,9 @@ async function runDownload(repoId, fileName, destDir) {
       id: activeId, repoId, fileName, destDir: destDir || '',
       dir: prefs().modelDir || '', token: prefs().hfToken || ''
     });
-    msg(r.alreadyComplete
+    msg(r.renamed
+      ? '同名檔案已存在，已自動改名存到：' + r.path
+      : r.alreadyComplete
       ? '模型已存在：' + r.path
       : '下載完成：' + fileName + '（' + fmtBytes(r.size) +
         (r.resumedFrom ? '，續傳自 ' + fmtBytes(r.resumedFrom) : '') +
@@ -1946,5 +2020,5 @@ if (typeof requestIdleCallback === 'function')
 else setTimeout(() => detectAiEnvironmentAtStartup(), 800);
 
 window.ModelManagerUI = { openPanel, refreshAll, detectAiEnvironmentAtStartup,
-  _test: { isVisionModel, pairedMmproj, pairedDflash, pairedMtp, pairedLora, hasBuiltinMtp, mmprojState, classifyModelFile, isAuxModelFile, quantInfo, modelFileNote, pickAuxPair, recommendedAux, recommendedAccel, auxPriorityNote, auxRecommendReason, isTinyAux, auxSelectHtml, auxDownloadHtml, errText, needsVcHelp, modelVerdict, specsSummary, deviceLabel,
+  _test: { isVisionModel, pairedMmproj, pairedDflash, pairedMtp, pairedLora, hasBuiltinMtp, mmprojState, classifyModelFile, isAuxModelFile, quantInfo, modelFileNote, pickAuxPair, recommendedAux, recommendedAccel, auxPriorityNote, auxRecommendReason, isTinyAux, auxSelectHtml, auxDownloadHtml, downloadConfirmHtml, errText, needsVcHelp, modelVerdict, specsSummary, deviceLabel,
     VC_REDIST_URL, showVcHelp, showErrorDetail, showModelLoadedToast } };

@@ -1482,6 +1482,35 @@ body.ribbon-label-icon-only .zoom-fit{min-width:calc(var(--rb-icon-lg)*.9 + 14px
   .aux-dl-card{gap:10px;padding:11px 12px}
   .aux-dl-side{display:none}
 }
+/* 下載模型確認框（wang 2026-12-28）：主模型資訊卡＋已選輔助檔卡片，
+   沿用上方 aux-dl 卡片樣式與緊湊字級；有預選時只顯示已選項目 */
+#modal:has(.dl-confirm){width:min(720px,94vw)}
+.dl-confirm-main{border:1px solid var(--border);border-radius:12px;
+  padding:13px 15px;background:var(--panel)}
+.dl-confirm-head{display:flex;align-items:flex-start;gap:12px}
+.dl-confirm-title{flex:1;min-width:0}
+.dl-confirm-title b{display:block;font-size:14.5px;line-height:1.4;word-break:break-all}
+.dl-confirm-title small{display:block;margin-top:2px;font-size:12px;
+  line-height:1.5;color:var(--muted);word-break:break-all}
+.dl-confirm-size{flex:none;background:var(--accent);color:var(--on-accent,#fff);
+  border-radius:999px;padding:3px 12px;font-size:12.5px;font-weight:700;white-space:nowrap}
+.dl-confirm-meta{display:grid;grid-template-columns:52px minmax(0,1fr);
+  gap:6px 12px;margin-top:11px;padding-top:10px;
+  border-top:1px solid var(--border);font-size:12.5px;line-height:1.55}
+.dl-confirm-meta>span:nth-child(odd){color:var(--muted);white-space:nowrap}
+.dl-confirm-meta>span{min-width:0;word-break:break-all}
+.dl-confirm-warn{margin:10px 0 0;padding:9px 12px;border-radius:10px;
+  background:var(--hover);font-size:12.5px;line-height:1.6}
+.dl-confirm-none{margin-top:14px}
+.dl-confirm-foot [data-dl-confirm-summary]{font-weight:700;color:var(--text)}
+.dl-confirm .aux-dl-group{margin-top:14px}
+@media (max-width:560px){
+  .dl-confirm-main{padding:11px 12px}
+  .dl-confirm-head{flex-wrap:wrap}
+  .dl-confirm-meta{grid-template-columns:44px minmax(0,1fr);gap:5px 9px}
+  .dl-confirm .aux-dl-head{flex-wrap:wrap}
+  .dl-confirm .aux-dl-meta{align-items:flex-end}
+}
 
 /* AI 面板模型狀態 GPU/CPU 三段選擇：窄面板內字級縮小不擠出 */
 #ai-device-seg button{font-size:12px;min-height:40px;padding:4px 2px;min-width:0;white-space:normal;line-height:1.25;overflow:hidden}
