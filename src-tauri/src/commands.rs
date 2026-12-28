@@ -497,7 +497,7 @@ pub fn list_printers() -> Result<Value, String> {
     {
         let out = no_window_command("powershell")
             .args(["-NoProfile", "-Command",
-                "Get-CimInstance Win32_Printer | ForEach-Object { \"$($_.Name)|$($_.Default)|$($_.PrinterStatus)\" }"])
+                "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-CimInstance Win32_Printer | ForEach-Object { \"$($_.Name)|$($_.Default)|$($_.PrinterStatus)\" }"])
             .output()
             .map_err(|e| format!("列印表機失敗：{}", e))?;
         let text = String::from_utf8_lossy(&out.stdout);
@@ -540,6 +540,21 @@ fn print_log(msg: &str) {
 }
 fn ps_quote(v: &str) -> String { format!("'{}'", v.replace('\'', "''")) }
 
+/// 列印錯誤白話化：PowerShell 失敗時 stderr 會倒出整份腳本與亂碼，
+/// 使用者只需要第一句原因。取第一行有意義文字、截到 300 字，
+/// 詳細內容已寫入 print.log 供追查。
+fn ps_error_detail(detail: &str) -> String {
+    for line in detail.lines() {
+        let t = line.trim().trim_start_matches('+').trim();
+        if t.is_empty() || t.starts_with('~') || t.starts_with("CategoryInfo")
+            || t.starts_with("FullyQualifiedErrorId") { continue; }
+        let clean: String = t.chars().filter(|c| *c != '\u{fffd}').collect();
+        if clean.trim().is_empty() { continue; }
+        return clean.chars().take(300).collect();
+    }
+    "列印程序無回應，請確認印表機已開機並重新選擇印表機".into()
+}
+
 /// 圖像直印（#58 修正）：前端把每張紙渲染成 PNG，Windows 以
 /// System.Drawing.Printing 直接送指定印表機，不依賴預設 PDF 程式
 /// 的 PrintTo 動詞（舊路徑在未註冊 printto 的機器上靜默無動作，
@@ -569,6 +584,8 @@ pub fn print_images(
             Some("long") => "Vertical", Some("short") => "Horizontal", _ => "Simplex",
         };
         let script = format!(r#"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
 $ErrorActionPreference = 'Stop'
 try {{
   Add-Type -AssemblyName System.Drawing
@@ -611,8 +628,13 @@ try {{
 "#, files = files, printer = ps_quote(&printer_name),
             copies = copies.unwrap_or(1).clamp(1, 99), duplex = duplex_ps,
             landscape = if landscape.unwrap_or(false) { "true" } else { "false" });
+        // Windows PowerShell 5.1 讀無 BOM 的 .ps1 會用系統 ANSI（Big5）
+        // 解讀，UTF-8 中文變亂碼且破壞引號造成 parse error（wang 實機
+        // 2026-12-28）。必須加 UTF-8 BOM，PowerShell 才正確讀中文。
+        let mut script_bytes = vec![0xEF, 0xBB, 0xBF];
+        script_bytes.extend_from_slice(script.as_bytes());
         let script_path = temp_file(&format!("print-{}.ps1", stamp),
-            &STANDARD.encode(script.as_bytes()))?;
+            &STANDARD.encode(&script_bytes))?;
         let out = no_window_command("powershell")
             .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                    &script_path.to_string_lossy()])
@@ -625,8 +647,8 @@ try {{
             printer_name, paths.len(), out.status, stdout, stderr));
         if !out.status.success() || !stdout.contains("PRINTED") {
             let detail = if !stderr.is_empty() { stderr } else { stdout };
-            return Err(format!("送印失敗：{}（記錄：%TEMP%\\pdf-editor-tw\\print.log）",
-                if detail.is_empty() { "列印程序無回應".into() } else { detail }));
+            return Err(format!("送印失敗：{}（詳細記錄：%TEMP%\\pdf-editor-tw\\print.log）",
+                ps_error_detail(&detail)));
         }
         return Ok(stdout);
     }
@@ -660,7 +682,7 @@ pub fn print_pdf(
     #[cfg(target_os = "windows")]
     if let Some(printer_name) = printer.as_deref().filter(|p| !p.is_empty()) {
         let script = format!(
-            "$ErrorActionPreference='Stop'; try {{ Start-Process -FilePath {} -Verb PrintTo -ArgumentList {} -ErrorAction Stop; 'PRINTED' }} catch {{ Write-Error $_.Exception.Message; exit 1 }}",
+            "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $ErrorActionPreference='Stop'; try {{ Start-Process -FilePath {} -Verb PrintTo -ArgumentList {} -ErrorAction Stop; 'PRINTED' }} catch {{ Write-Error $_.Exception.Message; exit 1 }}",
             ps_quote(&path.to_string_lossy()),
             ps_quote(&format!("\"{}\"", printer_name)));
         let out = no_window_command("powershell")
@@ -673,7 +695,7 @@ pub fn print_pdf(
             printer_name, out.status, stdout, stderr));
         if !out.status.success() || !stdout.contains("PRINTED") {
             return Err(format!("送印到「{}」失敗：{}（預設 PDF 程式可能不支援 PrintTo，請改用圖像列印）",
-                printer_name, if stderr.is_empty() { stdout } else { stderr }));
+                printer_name, ps_error_detail(if stderr.is_empty() { &stdout } else { &stderr })));
         }
         return Ok(format!("已送印到 {}", printer_name));
     }
