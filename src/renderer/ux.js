@@ -655,15 +655,18 @@
     if (e.target.id !== 'overlay') return;
     // 既有向量選取：控制點縮放 / 框內拖曳移動（編輯內容與形狀工具皆可）
     if (B.selectedVector && B.selectedVector.pageIdx === B.current &&
-        (B.tool === 'editobjects' || SHAPE_TOOLS.includes(B.tool))) {
+        (B.tool === 'editobjects' || B.tool === 'select' || SHAPE_TOOLS.includes(B.tool))) {
       const sv = B.selectedVector, pg = B.pages[sv.pageIdx], sh = sv.shape;
       const edit0 = B.vectorEditOf(pg, sh.index);
       const b = B.vectorBBox(sh, edit0);
       const p0 = pdfPoint(e);
       const tol = 8 / Math.max(B.scale, 0.5);
-      const dirs = [['nw',b.x,b.y+b.h],['n',b.x+b.w/2,b.y+b.h],['ne',b.x+b.w,b.y+b.h],
-        ['w',b.x,b.y+b.h/2],['e',b.x+b.w,b.y+b.h/2],
-        ['sw',b.x,b.y],['s',b.x+b.w/2,b.y],['se',b.x+b.w,b.y]];
+      /* #406 水平/垂直線的邊中點控制點與線本身重疊，拖線中段會被
+         誤判縮放而拖不動；該方向尺寸太小時不設邊中點控制點。 */
+      const dirs = [['nw',b.x,b.y+b.h],['ne',b.x+b.w,b.y+b.h],
+        ['sw',b.x,b.y],['se',b.x+b.w,b.y]];
+      if (b.h > 4) dirs.push(['n',b.x+b.w/2,b.y+b.h],['s',b.x+b.w/2,b.y]);
+      if (b.w > 4) dirs.push(['w',b.x,b.y+b.h/2],['e',b.x+b.w,b.y+b.h/2]);
       // 節點拖曳改端點（m/l 節點，橘色小圓點）
       const flatPts = [];
       (sh.segments || []).forEach(seg => (seg.pts || []).forEach(pt =>
@@ -695,7 +698,8 @@
         return;
       }
       const hitDir = dirs.find(d => Math.abs(p0.x-d[1])<=tol && Math.abs(p0.y-d[2])<=tol);
-      const inside = p0.x>=b.x-tol && p0.x<=b.x+b.w+tol && p0.y>=b.y-tol && p0.y<=b.y+b.h+tol;
+      const inside = B.vectorDragHit ? B.vectorDragHit(p0.x, p0.y)
+        : (p0.x>=b.x-tol && p0.x<=b.x+b.w+tol && p0.y>=b.y-tol && p0.y<=b.y+b.h+tol);
       if (hitDir || inside) {
         e.preventDefault(); e.stopPropagation();
         let pushed = false;
@@ -726,7 +730,7 @@
         };
         const up = () => { document.removeEventListener('pointermove',move);
           document.removeEventListener('pointerup',up); B.drawOverlay();
-          if (pushed) B.status('向量形狀已調整，存檔時真改寫內容串流'); };
+          if (pushed) B.status('向量線條已移動/調整（原處無殘留），存檔時真改寫內容串流'); };
         document.addEventListener('pointermove',move);
         document.addEventListener('pointerup',up);
         return;

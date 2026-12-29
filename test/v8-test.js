@@ -150,6 +150,34 @@ function pageContent(doc, pageIdx) {
     outShapes[0].bbox[0] === srcShapes[0].bbox[0] + 20,
     JSON.stringify(outShapes[0] && [outShapes[0].stroke, outShapes[0].bbox]));
 
+  /* ---- #406 CAD CTM 線條存檔重開：移動/改色/粗細/刪除無殘留 ---- */
+  const cadDoc = await L.PDFDocument.create();
+  const cadPage = cadDoc.addPage([595, 842]);
+  const cadStream = cadDoc.context.flateStream(
+    'q 0.2 0 0 0.2 0 0 cm 1 0 0 RG 5 w 500 3500 m 1500 3500 l S ' +
+    '0 0 1 RG 500 3000 m 1500 3000 l S Q');
+  cadPage.node.set(L.PDFName.of('Contents'),
+    cadDoc.context.register(cadStream));
+  const cadBytes = await cadDoc.save();
+  const cadOut = await ExportCore.buildPdf({
+    PDFLib: L, fontkit, fontBytes,
+    sources: [cadBytes], sourceFields: [[]],
+    pages: [{ src: 0, srcIndex: 0, w: 595, h: 842, anns: [],
+      vectorEdits: [
+        { index: 0, dx: 10, dy: -20, stroke: '#00aa00', lineWidth: 3 },
+        { index: 1, delete: true }
+      ] }],
+    formValues: {}, metadata: {}, flattenForms: true
+  });
+  const cadReopen = await L.PDFDocument.load(cadOut);
+  const cadShapes = V8.parseVectorPaths(pageContent(cadReopen, 0));
+  check('#406 存檔重開 CTM 線移動改色粗細', cadShapes.length === 1 &&
+    cadShapes[0].bbox.join() === '110,680,200,0' &&
+    Math.abs(cadShapes[0].stroke[1] - 170 / 255) < 0.02 &&
+    cadShapes[0].lineWidth === 3,
+    JSON.stringify(cadShapes.map(s => [s.bbox, s.stroke, s.lineWidth])));
+  check('#406 存檔重開刪除無殘留', !pageContent(cadReopen, 0).includes('1500 3000'));
+
   /* ---- 條碼/圖片欄位存檔重開 ---- */
   const fdoc = await L.PDFDocument.create();
   fdoc.registerFontkit(fontkit);

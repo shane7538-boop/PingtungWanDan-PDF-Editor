@@ -600,13 +600,27 @@
       m[0] * n2[4] + m[2] * n2[5] + m[4], m[1] * n2[4] + m[3] * n2[5] + m[5]];
   }
   var IDENT = [1, 0, 0, 1, 0, 0];
+  /* CTM 對線寬/虛線的縮放倍率（#406）：座標套了 CTM，線寬也要換算成
+     頁面 pt，否則 CAD 圖面（CTM 縮小、原始 w 很大）選取預覽變粗藍線。 */
+  function ctmScaleFactor(m) {
+    if (!m) return 1;
+    var sx = Math.hypot(m[0], m[1]), sy = Math.hypot(m[2], m[3]);
+    var s = Math.sqrt(Math.max(0, sx * sy)) || Math.max(sx, sy);
+    return s > 0 && Number.isFinite(s) ? s : 1;
+  }
+  function invertMat(m) {
+    var det = m[0] * m[3] - m[1] * m[2];
+    if (!det || !Number.isFinite(det)) return null;
+    return [m[3] / det, -m[1] / det, -m[2] / det, m[0] / det,
+      (m[2] * m[5] - m[3] * m[4]) / det, (m[1] * m[4] - m[0] * m[5]) / det];
+  }
   function parseVectorPaths(content) {
     var s = String(content || '');
     var toks = tokenizeContent(s);
     var shapes = [], operands = [];
     var ctm = IDENT.slice(), stack = [];
     var stroke = [0, 0, 0], fill = [0, 0, 0], lineWidth = 1, dash = null, cap = 0, join = 0;
-    var path = null; // {segments:[], start:Number, hasClip}
+    var path = null; // {segments:[], start:Number, hasClip, ctm}
     var xf = function (x, y) {
       return [ctm[0] * x + ctm[2] * y + ctm[4], ctm[1] * x + ctm[3] * y + ctm[5]];
     };
@@ -634,22 +648,22 @@
         case 'K': if (nums.length >= 4) { var k4 = last(4); stroke = [1 - Math.min(1, k4[0] + k4[3]), 1 - Math.min(1, k4[1] + k4[3]), 1 - Math.min(1, k4[2] + k4[3])]; } break;
         case 'k': if (nums.length >= 4) { var k5 = last(4); fill = [1 - Math.min(1, k5[0] + k5[3]), 1 - Math.min(1, k5[1] + k5[3]), 1 - Math.min(1, k5[2] + k5[3])]; } break;
         case 'm': case 'l': {
-          if (!path) path = { segments: [], start: opStart(t), hasClip: false };
+          if (!path) path = { segments: [], start: opStart(t), hasClip: false, ctm: ctm.slice() };
           if (nums.length >= 2) { var p = last(2); path.segments.push({ op: t.value, pts: [xf(p[0], p[1])] }); }
           break; }
         case 'c': {
-          if (!path) path = { segments: [], start: opStart(t), hasClip: false };
+          if (!path) path = { segments: [], start: opStart(t), hasClip: false, ctm: ctm.slice() };
           if (nums.length >= 6) { var p6 = last(6);
             path.segments.push({ op: 'c', pts: [xf(p6[0], p6[1]), xf(p6[2], p6[3]), xf(p6[4], p6[5])] }); }
           break; }
         case 'v': case 'y': {
-          if (!path) path = { segments: [], start: opStart(t), hasClip: false };
+          if (!path) path = { segments: [], start: opStart(t), hasClip: false, ctm: ctm.slice() };
           if (nums.length >= 4) { var p4 = last(4);
             path.segments.push({ op: t.value, pts: [xf(p4[0], p4[1]), xf(p4[2], p4[3])] }); }
           break; }
         case 'h': if (path) path.segments.push({ op: 'h', pts: [] }); break;
         case 're': {
-          if (!path) path = { segments: [], start: opStart(t), hasClip: false };
+          if (!path) path = { segments: [], start: opStart(t), hasClip: false, ctm: ctm.slice() };
           if (nums.length >= 4) { var r = last(4);
             path.segments.push({ op: 're', pts: [xf(r[0], r[1]), xf(r[0] + r[2], r[1]),
               xf(r[0] + r[2], r[1] + r[3]), xf(r[0], r[1] + r[3])] }); }
@@ -665,11 +679,16 @@
             var closed = path.segments.some(function (seg) { return seg.op === 'h' || seg.op === 're'; }) ||
               ['s', 'b', 'b*'].indexOf(t.value) >= 0;
             var kind = classifyPath(path.segments, closed);
+            var lwScale = ctmScaleFactor(ctm);
             shapes.push({
               index: shapes.length, kind: kind, segments: path.segments,
               points: pts, closed: closed, hasClip: !!path.hasClip,
               bbox: [minx, miny, Math.max.apply(null, xs) - minx, Math.max.apply(null, ys) - miny],
-              stroke: stroke.slice(), fill: fill.slice(), lineWidth: lineWidth, dash: dash, cap: cap, join: join,
+              stroke: stroke.slice(), fill: fill.slice(),
+              lineWidth: lineWidth * lwScale, rawLineWidth: lineWidth,
+              dash: dash ? { array: dash.array.map(function (v) { return v * lwScale; }),
+                phase: dash.phase * lwScale } : dash,
+              cap: cap, join: join, ctm: (path.ctm || ctm).slice(),
               paint: ['S', 's'].indexOf(t.value) >= 0 ? 'stroke'
                 : ['f', 'F', 'f*'].indexOf(t.value) >= 0 ? 'fill' : 'fillStroke',
               paintOp: t.value, start: path.start, end: t.end
@@ -694,6 +713,7 @@
     return 'path';
   }
   function fmtNum(v) { return Math.round(v * 100) / 100; }
+  function fmtPrecise(v) { return Math.round(v * 1e6) / 1e6; }
   function hexToRgbArr(hex) {
     var h = String(hex || '').replace('#', '');
     if (h.length !== 6) return null;
@@ -729,12 +749,19 @@
       return fmtNum(x + dx) + ' ' + fmtNum(y + dy);
     };
     var out = ['q'];
+    /* #406：重生座標是頁面絕對座標，必須先抵銷原 CTM，否則移動/改寬
+       存檔後會被原變換再縮放位移一次（原處殘留、新處跑掉）。 */
+    if (shape.ctm && shape.ctm.some(function (v, i) { return v !== IDENT[i]; })) {
+      var inv = invertMat(shape.ctm);
+      if (inv) out.push(inv.map(fmtPrecise).join(' ') + ' cm');
+    }
     if (shape.paint !== 'fill') out.push(stroke.map(fmtNum).join(' ') + ' RG');
     if (shape.paint !== 'stroke') out.push(fill.map(fmtNum).join(' ') + ' rg');
     out.push(fmtNum(lw) + ' w');
     if (shape.dash) out.push('[' + shape.dash.array.map(fmtNum).join(' ') + '] ' + fmtNum(shape.dash.phase) + ' d');
-    if (shape.cap) out.push(shape.cap + ' J');
-    if (shape.join) out.push(shape.join + ' j');
+    else out.push('[] 0 d');
+    out.push((shape.cap || 0) + ' J');
+    out.push((shape.join || 0) + ' j');
     shape.segments.forEach(function (seg) {
       if (seg.op === 'h') { out.push('h'); return; }
       if (seg.op === 're') {
