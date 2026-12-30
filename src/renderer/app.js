@@ -1244,6 +1244,26 @@ function applyVectorEdit(pageIdx, shape, patch) {
   markDirty();
   return next;
 }
+/* #436 編輯後形狀的顯示座標：命中判定必須跟畫面一致。
+   舊版 pickVectorNear 直接用內容串流的原始座標算距離，沒看
+   vectorEdits，線條移動後點新位置選不到、點舊空位置反而選得到，
+   刪除後還能把已刪線條選回來；選取中的 vectorDragHit 有反變換，
+   所以移動當下看不出來，取消選取後才爆。 */
+function editedVectorShape(sh, edit) {
+  const e = edit || {};
+  if (!e.dx && !e.dy && !e.points && e.scaleX == null && e.scaleY == null &&
+      !e.paint) return sh;
+  let flatIdx = 0;
+  const segments = (sh.segments || []).map(seg => ({ op: seg.op,
+    pts: (seg.pts || []).map(p => vectorDisplayPoint(sh, e, p, flatIdx++)) }));
+  const b = vectorBBox(sh, e);
+  return Object.assign({}, sh, { segments,
+    bbox: [b.x, b.y, b.w, b.h], paint: e.paint || sh.paint });
+}
+function editedShapeHitDistance(sh, edit, px, py) {
+  if (edit && edit.delete) return Infinity;
+  return shapeHitDistance(editedVectorShape(sh, edit), px, py);
+}
 const vectorShapeCache = new Map();
 async function pickVectorNear(idx, px, py, scaleVal) {
   const pg = pages[idx];
@@ -1264,7 +1284,10 @@ async function pickVectorNear(idx, px, py, scaleVal) {
   const tol = Math.max(3, 10 / Math.max(scaleVal || scale, 0.2));
   let best = null;
   for (const sh of shapes) {
-    const d = shapeHitDistance(sh, px, py);
+    /* #436 用編輯後顯示座標判定；已刪除形狀跳過，不再被選取 */
+    const edit = vectorEditOf(pg, sh.index);
+    if (edit.delete) continue;
+    const d = editedShapeHitDistance(sh, edit, px, py);
     if (d <= tol && (!best || d < best.dist)) best = { shape: sh, dist: d, tol };
   }
   return best;
@@ -5803,8 +5826,11 @@ async function deleteSelected() {
   if (selectedVector && pages[selectedVector.pageIdx]) {
     pushHistory();
     applyVectorEdit(selectedVector.pageIdx, selectedVector.shape, { delete: true });
+    /* #436 刪除後清除選取（比照註解刪除）：舊版選取還留在已刪形狀上，
+       點舊位置走拖曳判定又把它當選取中，畫面像刪不掉/選得回來。 */
+    selectedVector = null;
     status('向量線條已刪除（原處無殘留預覽），存檔時真移除；Ctrl+Z 可復原');
-    drawOverlay(); return;
+    drawOverlay(); updateProps(); return;
   }
   if (!pages.length || (selectedId == null && !multiSel.size)) { status('請先用「選取」點選一個註解'); return; }
   if (store.prefs && store.prefs.confirmDelete) {
@@ -10302,7 +10328,7 @@ window.AppBridge = {
   get selectedId() { return selectedId; },
   get selectedVector() { return selectedVector; },
   set selectedVector(v) { selectedVector = v; },
-  vectorEditOf, vectorBBox, applyVectorEdit, pickVectorAt, pickVectorNear, selectVector, vectorDragHit, vectorHandles, vectorDisplayPoint,
+  vectorEditOf, vectorBBox, applyVectorEdit, pickVectorAt, pickVectorNear, selectVector, vectorDragHit, vectorHandles, vectorDisplayPoint, editedVectorShape, editedShapeHitDistance,
   set selectedId(v) { selectedId = v; },
   get multiSel() { return multiSel; },
   get undoStack() { return undoStack; },
