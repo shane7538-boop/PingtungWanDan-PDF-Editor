@@ -654,10 +654,18 @@ fn rewrite_vector_shapes(content: &str, line: &str) -> (String, usize) {
                     inv[0], inv[1], inv[2], inv[3], inv[4], inv[5]));
             }
         }
-        if sh.paint != "fill" {
+        // #406 與 JS 版同規格：paint 覆寫（填充開關）＋不透明度 ExtGState 名稱
+        let paint = json_string_field(obj, "paint").unwrap_or_else(|| sh.paint.clone());
+        if let Some(op) = json_number_field(obj, "opacity") {
+            if op < 0.999 {
+                out.push(format!("/PWDV{} gs",
+                    (op.clamp(0.0, 1.0) * 100.0).round() as i64));
+            }
+        }
+        if paint != "fill" {
             out.push(format!("{} {} {} RG", fmt(stroke[0]), fmt(stroke[1]), fmt(stroke[2])));
         }
-        if sh.paint != "stroke" {
+        if paint != "stroke" {
             out.push(format!("{} {} {} rg", fmt(fill[0]), fmt(fill[1]), fmt(fill[2])));
         }
         out.push(format!("{} w", fmt(lw)));
@@ -668,21 +676,34 @@ fn rewrite_vector_shapes(content: &str, line: &str) -> (String, usize) {
         }
         out.push(format!("{} J", sh.cap as i64));
         out.push(format!("{} j", sh.join as i64));
+        let scale_x = json_number_field(obj, "scaleX").unwrap_or(1.0);
+        let scale_y = json_number_field(obj, "scaleY").unwrap_or(1.0);
+        let (mut ox, mut oy) = (f64::MAX, f64::MAX);
+        for seg in &sh.segments { for p in &seg.pts {
+            ox = ox.min(p.0); oy = oy.min(p.1);
+        } }
+        if !ox.is_finite() { ox = 0.0; oy = 0.0; }
+        let xf = |p: &(f64, f64)| (ox + (p.0 - ox) * scale_x + dx,
+                                    oy + (p.1 - oy) * scale_y + dy);
         for seg in &sh.segments {
             if seg.op == "h" { out.push("h".into()); continue; }
             if seg.op == "re" {
                 for (j, p) in seg.pts.iter().enumerate() {
-                    out.push(format!("{} {} {}", fmt(p.0 + dx), fmt(p.1 + dy),
+                    let q = xf(p);
+                    out.push(format!("{} {} {}", fmt(q.0), fmt(q.1),
                         if j == 0 { "m" } else { "l" }));
                 }
                 out.push("h".into());
                 continue;
             }
             let pts: Vec<String> = seg.pts.iter()
-                .map(|p| format!("{} {}", fmt(p.0 + dx), fmt(p.1 + dy))).collect();
+                .map(|p| { let q = xf(p); format!("{} {}", fmt(q.0), fmt(q.1)) }).collect();
             out.push(format!("{} {}", pts.join(" "), seg.op));
         }
-        out.push(sh.paint_op.clone());
+        out.push(if paint == sh.paint { sh.paint_op.clone() }
+            else if paint == "stroke" { if sh.closed { "s".into() } else { "S".into() } }
+            else if paint == "fill" { "f".into() }
+            else if sh.closed { "b".into() } else { "B".into() });
         out.push("Q".into());
         ranges.push((sh.start, sh.end, out.join("\n")));
     }

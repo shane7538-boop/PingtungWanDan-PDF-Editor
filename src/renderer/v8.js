@@ -676,13 +676,15 @@ function renderShapeEditor(pg, sh) {
     '<button type="button" id="v8-sh-delete">刪除此形狀</button>' +
     '<button type="button" id="v8-sh-clear">取消編輯</button></div>' +
      '<p class="hint">改色/線寬/移動隨選即時預覽；存檔寫入內容串流，原圖形真改寫，不是疊加註解。限制：Form XObject 內圖形、裁切路徑、圖層/混色效果不支援編輯。</p>';
+  let histPushed = false;
   const setEdit = (edit, keepPane) => {
-    B.pushHistory();
+    if (!histPushed) { B.pushHistory(); histPushed = true; }
     const prev = (pg.vectorEdits || []).find(e => e.index === sh.index) || {};
     pg.vectorEdits = (pg.vectorEdits || []).filter(e => e.index !== sh.index);
     if (edit) pg.vectorEdits.push(Object.assign({}, prev, edit, { index: sh.index }));
     B.markDirty();
     if (B.selectVector) B.selectVector(B.pages.indexOf(pg), sh);
+    if (B.updateProps) B.updateProps();
     if (!keepPane) buildContentTreePane(B.pages.indexOf(pg));
     else if (B.drawOverlay) B.drawOverlay();
   };
@@ -706,10 +708,14 @@ function renderShapeEditor(pg, sh) {
     setEdit(edit, true);
     B.status('向量線條 ' + (sh.index + 1) + ' 已即時預覽（原處無殘留），存檔時真改寫');
   };
+  /* #406 即時同步：input 就套用（不必等失焦），右側面板同步更新 */
   ['#v8-sh-stroke','#v8-sh-fill','#v8-sh-lw','#v8-sh-dx','#v8-sh-dy']
-    .forEach(sel => { const el = $(sel); if (el) el.addEventListener('change', applyNow); });
+    .forEach(sel => { const el = $(sel); if (el) {
+      el.addEventListener('input', applyNow);
+      el.addEventListener('change', applyNow); } });
   document.querySelectorAll('.v8-sh-px,.v8-sh-py')
-    .forEach(el => el.addEventListener('change', applyNow));
+    .forEach(el => { el.addEventListener('input', applyNow);
+      el.addEventListener('change', applyNow); });
   $('#v8-sh-delete').addEventListener('click', () => {
     setEdit({ delete: true });
     B.status('向量線條 ' + (sh.index + 1) + ' 已刪除（原處無殘留），存檔時真移除；Ctrl+Z 可復原');

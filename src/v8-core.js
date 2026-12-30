@@ -619,7 +619,7 @@
     var toks = tokenizeContent(s);
     var shapes = [], operands = [];
     var ctm = IDENT.slice(), stack = [];
-    var stroke = [0, 0, 0], fill = [0, 0, 0], lineWidth = 1, dash = null, cap = 0, join = 0;
+    var stroke = [0, 0, 0], fill = [0, 0, 0], lineWidth = 1, dash = null, cap = 0, join = 0, opacity = 1;
     var path = null; // {segments:[], start:Number, hasClip, ctm}
     var xf = function (x, y) {
       return [ctm[0] * x + ctm[2] * y + ctm[4], ctm[1] * x + ctm[3] * y + ctm[5]];
@@ -634,8 +634,11 @@
       var nums = numsOf();
       var last = function (k) { return nums.slice(nums.length - k); };
       switch (t.value) {
-        case 'q': stack.push([ctm.slice(), stroke.slice(), fill.slice(), lineWidth, dash, cap, join]); break;
-        case 'Q': { var st = stack.pop(); if (st) { ctm = st[0]; stroke = st[1]; fill = st[2]; lineWidth = st[3]; dash = st[4]; cap = st[5]; join = st[6]; } break; }
+        case 'q': stack.push([ctm.slice(), stroke.slice(), fill.slice(), lineWidth, dash, cap, join, opacity]); break;
+        case 'Q': { var st = stack.pop(); if (st) { ctm = st[0]; stroke = st[1]; fill = st[2]; lineWidth = st[3]; dash = st[4]; cap = st[5]; join = st[6]; opacity = st[7] == null ? 1 : st[7]; } break; }
+        case 'gs': { var nm = operands.filter(function (o) { return o.type === 'name'; })[0];
+          var mm = nm && /^PWDV(\d{1,3})$/.exec(nm.value);
+          if (mm) opacity = Math.max(0, Math.min(100, parseInt(mm[1], 10))) / 100; break; }
         case 'cm': if (nums.length >= 6) ctm = mulMat(ctm, last(6)); break;
         case 'w': if (nums.length) lineWidth = nums[nums.length - 1]; break;
         case 'd': dash = nums.length ? { array: nums.slice(0, -1), phase: nums[nums.length - 1] } : null; break;
@@ -688,7 +691,7 @@
               lineWidth: lineWidth * lwScale, rawLineWidth: lineWidth,
               dash: dash ? { array: dash.array.map(function (v) { return v * lwScale; }),
                 phase: dash.phase * lwScale } : dash,
-              cap: cap, join: join, ctm: (path.ctm || ctm).slice(),
+              cap: cap, join: join, opacity: opacity, ctm: (path.ctm || ctm).slice(),
               paint: ['S', 's'].indexOf(t.value) >= 0 ? 'stroke'
                 : ['f', 'F', 'f*'].indexOf(t.value) >= 0 ? 'fill' : 'fillStroke',
               paintOp: t.value, start: path.start, end: t.end
@@ -755,8 +758,14 @@
       var inv = invertMat(shape.ctm);
       if (inv) out.push(inv.map(fmtPrecise).join(' ') + ' cm');
     }
-    if (shape.paint !== 'fill') out.push(stroke.map(fmtNum).join(' ') + ' RG');
-    if (shape.paint !== 'stroke') out.push(fill.map(fmtNum).join(' ') + ' rg');
+    var paint = edit.paint || shape.paint;
+    /* #406 不透明度：以 ExtGState 名稱 PWDVnn 寫入，匯出端補資源字典；
+       重開解析 gs 名稱即可還原面板數值。 */
+    var op = edit.opacity != null ? edit.opacity
+      : (shape.opacity != null ? shape.opacity : 1);
+    if (op < 0.999) out.push('/PWDV' + Math.round(Math.max(0, Math.min(1, op)) * 100) + ' gs');
+    if (paint !== 'fill') out.push(stroke.map(fmtNum).join(' ') + ' RG');
+    if (paint !== 'stroke') out.push(fill.map(fmtNum).join(' ') + ' rg');
     out.push(fmtNum(lw) + ' w');
     if (shape.dash) out.push('[' + shape.dash.array.map(fmtNum).join(' ') + '] ' + fmtNum(shape.dash.phase) + ' d');
     else out.push('[] 0 d');
@@ -775,7 +784,9 @@
       }
       out.push(seg.pts.map(pt).join(' ') + ' ' + seg.op);
     });
-    out.push(shape.paintOp);
+    out.push(paint === shape.paint ? shape.paintOp
+      : paint === 'stroke' ? (shape.closed ? 's' : 'S')
+      : paint === 'fill' ? 'f' : (shape.closed ? 'b' : 'B'));
     out.push('Q');
     return out.join('\n');
   }

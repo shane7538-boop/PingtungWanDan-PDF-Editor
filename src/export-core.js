@@ -1559,6 +1559,35 @@
         ' 個向量形狀編輯無法套用到內容串流（可能在表單物件內），已略過。');
     }
     result.vectorApplied = vectorApplied;
+    /* #406 向量不透明度 /PWDVnn gs 需要頁面 ExtGState 資源，
+       否則閱讀器找不到名稱會忽略（存檔看似沒改）。 */
+    var opNames = {};
+    vectorEdits.forEach(function (e) {
+      if (e.opacity != null && e.opacity < 0.999)
+        opNames['PWDV' + Math.round(Math.max(0, Math.min(1, e.opacity)) * 100)] =
+          Math.max(0, Math.min(1, e.opacity));
+    });
+    if (Object.keys(opNames).length) {
+      try {
+        var res = page.node.Resources();
+        if (!res) {
+          res = out.context.obj({});
+          page.node.set(PDFLib.PDFName.of('Resources'), res);
+        }
+        var egs = res.lookup(PDFLib.PDFName.of('ExtGState'));
+        if (!egs || !egs.set) {
+          egs = out.context.obj({});
+          res.set(PDFLib.PDFName.of('ExtGState'), egs);
+        }
+        Object.keys(opNames).forEach(function (name) {
+          egs.set(PDFLib.PDFName.of(name), out.context.obj({
+            Type: 'ExtGState', CA: opNames[name], ca: opNames[name]
+          }));
+        });
+      } catch (e) {
+        if (onWarning) onWarning('向量不透明度資源寫入失敗：' + e.message);
+      }
+    }
     var xobjects = null;
     try {
       var resources = page.node.Resources();

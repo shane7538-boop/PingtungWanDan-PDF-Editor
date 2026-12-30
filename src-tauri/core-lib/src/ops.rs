@@ -670,10 +670,18 @@ fn rewrite_vector_shapes(content: &str, line: &str) -> (String, usize) {
                     inv[0], inv[1], inv[2], inv[3], inv[4], inv[5]));
             }
         }
-        if sh.paint != "fill" {
+        // #406 與 JS 版同規格：paint 覆寫（填充開關）＋不透明度 ExtGState 名稱
+        let paint = json_string_field(obj, "paint").unwrap_or_else(|| sh.paint.clone());
+        if let Some(op) = json_number_field(obj, "opacity") {
+            if op < 0.999 {
+                out.push(format!("/PWDV{} gs",
+                    (op.clamp(0.0, 1.0) * 100.0).round() as i64));
+            }
+        }
+        if paint != "fill" {
             out.push(format!("{} {} {} RG", fmt(stroke[0]), fmt(stroke[1]), fmt(stroke[2])));
         }
-        if sh.paint != "stroke" {
+        if paint != "stroke" {
             out.push(format!("{} {} {} rg", fmt(fill[0]), fmt(fill[1]), fmt(fill[2])));
         }
         out.push(format!("{} w", fmt(lw)));
@@ -686,15 +694,22 @@ fn rewrite_vector_shapes(content: &str, line: &str) -> (String, usize) {
         out.push(format!("{} j", sh.join as i64));
         // v10：edit.points 依序取代各段端點（與 JS regenerateShape 同規格）
         let edit_points = json_points_field(obj);
+        let scale_x = json_number_field(obj, "scaleX").unwrap_or(1.0);
+        let scale_y = json_number_field(obj, "scaleY").unwrap_or(1.0);
+        let (mut ox, mut oy) = (f64::MAX, f64::MAX);
+        for seg in &sh.segments { for p in &seg.pts {
+            ox = ox.min(p.0); oy = oy.min(p.1);
+        } }
+        if !ox.is_finite() { ox = 0.0; oy = 0.0; }
         let mut point_idx = 0usize;
         let mut pt = |p: &(f64, f64), point_idx: &mut usize| -> String {
-            let q = if *point_idx < edit_points.len() {
+            let (qx, qy) = if *point_idx < edit_points.len() {
                 edit_points[*point_idx]
             } else {
-                *p
+                (ox + (p.0 - ox) * scale_x, oy + (p.1 - oy) * scale_y)
             };
             *point_idx += 1;
-            format!("{} {}", fmt(q.0 + dx), fmt(q.1 + dy))
+            format!("{} {}", fmt(qx + dx), fmt(qy + dy))
         };
         for seg in &sh.segments {
             if seg.op == "h" { out.push("h".into()); continue; }
@@ -710,7 +725,10 @@ fn rewrite_vector_shapes(content: &str, line: &str) -> (String, usize) {
                 .map(|p| pt(p, &mut point_idx)).collect();
             out.push(format!("{} {}", pts.join(" "), seg.op));
         }
-        out.push(sh.paint_op.clone());
+        out.push(if paint == sh.paint { sh.paint_op.clone() }
+            else if paint == "stroke" { if sh.closed { "s".into() } else { "S".into() } }
+            else if paint == "fill" { "f".into() }
+            else if sh.closed { "b".into() } else { "B".into() });
         out.push("Q".into());
         ranges.push((sh.start, sh.end, out.join("\n")));
     }

@@ -178,6 +178,35 @@ function pageContent(doc, pageIdx) {
     JSON.stringify(cadShapes.map(s => [s.bbox, s.stroke, s.lineWidth])));
   check('#406 存檔重開刪除無殘留', !pageContent(cadReopen, 0).includes('1500 3000'));
 
+  /* ---- #406 圓形填充/不透明度/端點存檔重開一致 ---- */
+  const circDoc = await L.PDFDocument.create();
+  const circPage = circDoc.addPage([595, 842]);
+  const circStream = circDoc.context.flateStream(
+    '0 0 0 RG 1 w 200 500 m 200 555 245 600 300 600 c ' +
+    '355 600 400 555 400 500 c 400 445 355 400 300 400 c ' +
+    '245 400 200 445 200 500 c h S');
+  circPage.node.set(L.PDFName.of('Contents'),
+    circDoc.context.register(circStream));
+  const circBytes = await circDoc.save();
+  const circOut = await ExportCore.buildPdf({
+    PDFLib: L, fontkit, fontBytes,
+    sources: [circBytes], sourceFields: [[]],
+    pages: [{ src: 0, srcIndex: 0, w: 595, h: 842, anns: [],
+      vectorEdits: [{ index: 0, stroke: '#ff0000', fill: '#ffee58',
+        paint: 'fillStroke', lineWidth: 4, opacity: 0.5, dx: 10, dy: 5 }] }],
+    formValues: {}, metadata: {}, flattenForms: true
+  });
+  const circReopen = await L.PDFDocument.load(circOut);
+  const circShapes = V8.parseVectorPaths(pageContent(circReopen, 0));
+  const circRes = circReopen.getPage(0).node.Resources();
+  const circEgs = circRes && circRes.lookup(L.PDFName.of('ExtGState'));
+  check('#406 圓形存檔重開填充/不透明度/寬度一致',
+    circShapes.length === 1 && circShapes[0].paint === 'fillStroke' &&
+    Math.abs(circShapes[0].opacity - 0.5) < 0.01 &&
+    circShapes[0].lineWidth === 4 && circShapes[0].bbox[0] === 210 &&
+    !!(circEgs && circEgs.lookup(L.PDFName.of('PWDV50'))),
+    JSON.stringify(circShapes.map(x => [x.paint, x.opacity, x.lineWidth, x.bbox])));
+
   /* ---- 條碼/圖片欄位存檔重開 ---- */
   const fdoc = await L.PDFDocument.create();
   fdoc.registerFontkit(fontkit);

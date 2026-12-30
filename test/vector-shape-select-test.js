@@ -23,7 +23,11 @@ check('形狀工具點選既有',ux.includes('點一下既有線條'));
 check('#378 距離判定', app.includes('shapeHitDistance') && app.includes('10 / Math.max'));
 check('#378 不截斷內容串流', !app.slice(app.indexOf('pickVectorNear'), app.indexOf('function selectVector')).includes('slice(0, limit)'));
 check('#378 選取工具點線', ux.includes("B.tool === 'select'") && ux.includes('點一下既有線條'));
-check('#378 節點拖曳', ux.includes('節點拖曳改端點') && app.includes('拖節點改端點'));
+check('#378 節點拖曳', ux.includes('端點/中點控制點') && app.includes('vectorHandles'));
+check('#406 右側屬性面板', app.includes('updateVectorProps') &&
+  app.includes('vprop-stroke') && app.includes('vprop-opacity'));
+check('#406 不透明度改寫', V8.rewriteVectorShapes(content,
+  [{index:0,opacity:0.5}]).content.includes('/PWDV50 gs'));
 const nodeRw=V8.rewriteVectorShapes(content,[{index:0,points:[[100,100],[350,260]]}]);
 check('#378 節點改寫', V8.parseVectorPaths(nodeRw.content)[0].bbox.join()==='100,100,250,160');
 /* #406 CAD CTM：座標縮小、原始線寬很大，有效粗細須換算成 pt */

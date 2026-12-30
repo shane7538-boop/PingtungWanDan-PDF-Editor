@@ -643,14 +643,15 @@ function pageViewSize(pg) {
   const d = srcDims || { w: pg.w || 595, h: pg.h || 842, rot: 0 };
   const rot = (((d.rot + (pg.rot || 0)) % 360) + 360) % 360;
   const swap = rot === 90 || rot === 270;
-  /* 真分割：crop 套用到 MediaBox（分割塊）或頁面大小配合裁切時，
-     檢視尺寸就是該塊尺寸。以前只存 crop、渲染沒看，每頁都完整原圖。 */
-  const effCrop = (pg.crop && pg.crop.w > 0 && pg.crop.h > 0 &&
-    ((pg.cropBoxes || []).includes('MediaBox') || pg.cropFitSize)) ? pg.crop : null;
+  /* 裁切／真分割：只要有 crop，檢視尺寸就是框內尺寸，含預設套用
+     CropBox（#402 wang：以前只認 MediaBox/配合裁切，CropBox 只畫
+     虛線框整頁照顯示，看起來裁切沒用）。檢視器應尊重 CropBox。 */
+  const effCrop = (pg.crop && pg.crop.w > 0 && pg.crop.h > 0) ? pg.crop : null;
   if (effCrop) return { w: swap ? effCrop.h : effCrop.w,
     h: swap ? effCrop.w : effCrop.h, rot, baseW: effCrop.w, baseH: effCrop.h,
     ox: effCrop.x, oy: effCrop.y, fullW: d.w, fullH: d.h,
-    fullOx: d.ox || 0, fullOy: d.oy || 0, cropRect: effCrop };
+    fullOx: d.ox || 0, fullOy: d.oy || 0, fullBaseW: d.w, fullBaseH: d.h,
+    cropRect: effCrop };
   return { w: swap ? d.h : d.w, h: swap ? d.w : d.h, rot, baseW: d.w, baseH: d.h,
     ox: d.ox || 0, oy: d.oy || 0, fullW: d.w, fullH: d.h };
 }
@@ -1136,6 +1137,7 @@ function ensureVectorShapes(pg) {
 function vectorEditActive(edit) {
   if (!edit) return false;
   return !!(edit.delete || edit.stroke || edit.fill || edit.lineWidth != null ||
+    edit.paint || (edit.opacity != null && edit.opacity < 0.999) ||
     edit.dx || edit.dy || edit.points ||
     (edit.scaleX != null && edit.scaleX !== 1) ||
     (edit.scaleY != null && edit.scaleY !== 1));
@@ -1167,6 +1169,53 @@ function vectorDragHit(px, py) {
         ({ op: i ? 'l' : 'm', pts: [p] })) })
     : sh;
   return shapeHitDistance(probe, qx, qy) <= tol;
+}
+
+/* #406 控制點（比照 wang 參考影片）：端點小圓點拖曳改形狀、
+   中點小圓點拖曳移動（開放線條）或調整該邊（封閉形狀/圓形）。
+   不畫大外框方塊，只留細高亮＋端點/中點。 */
+function vectorDisplayPoint(sh, edit, raw, flatIdx) {
+  const e = edit || {};
+  if (e.points && flatIdx < e.points.length)
+    return [e.points[flatIdx][0] + (e.dx || 0), e.points[flatIdx][1] + (e.dy || 0)];
+  const sx = e.scaleX != null ? e.scaleX : 1, sy = e.scaleY != null ? e.scaleY : 1;
+  return [sh.bbox[0] + (raw[0] - sh.bbox[0]) * sx + (e.dx || 0),
+          sh.bbox[1] + (raw[1] - sh.bbox[1]) * sy + (e.dy || 0)];
+}
+function vectorHandles(sh, edit) {
+  const e = edit || {}, handles = [];
+  let flatIdx = 0, prev = null;
+  for (const seg of (sh.segments || [])) {
+    const pts = seg.pts || [];
+    pts.forEach((raw, pi) => {
+      const q = vectorDisplayPoint(sh, e, raw, flatIdx);
+      const isEnd = seg.op === 'm' || seg.op === 'l' || seg.op === 're' ||
+        ((seg.op === 'c' || seg.op === 'v' || seg.op === 'y') && pi === pts.length - 1);
+      if (isEnd) handles.push({ x: q[0], y: q[1], kind: 'endpoint',
+        nodeIdx: flatIdx, curve: !(seg.op === 'm' || seg.op === 'l' || seg.op === 're') });
+      if (!sh.closed && seg.op === 'l' && prev)
+        handles.push({ x: (prev[0] + q[0]) / 2, y: (prev[1] + q[1]) / 2, kind: 'midpoint' });
+      if (isEnd) prev = q;
+      flatIdx++;
+    });
+    if (seg.op === 'h') prev = null;
+  }
+  if (sh.closed) {
+    const b = vectorBBox(sh, e);
+    if (b.w > 4) {
+      handles.push({ x: b.x + b.w / 2, y: b.y + b.h, kind: 'midpoint', dir: 'n' });
+      handles.push({ x: b.x + b.w / 2, y: b.y, kind: 'midpoint', dir: 's' });
+    }
+    if (b.h > 4) {
+      handles.push({ x: b.x, y: b.y + b.h / 2, kind: 'midpoint', dir: 'w' });
+      handles.push({ x: b.x + b.w, y: b.y + b.h / 2, kind: 'midpoint', dir: 'e' });
+    }
+  }
+  // 端點與中點重疊時只留端點（圓形四邊中點即曲線端點，拖曳走調整該邊）
+  return handles.filter((h, i) => !handles.some((o, j) => j !== i &&
+    Math.hypot(o.x - h.x, o.y - h.y) < 2 &&
+    ((h.kind === 'endpoint' && o.kind === 'midpoint' && o.dir) ||
+     (j < i && o.kind === h.kind))));
 }
 function applyVectorEdit(pageIdx, shape, patch) {
   const pg = pages[pageIdx]; if (!pg || !shape) return null;
@@ -1211,6 +1260,7 @@ function selectVector(pageIdx, shape) {
   selectedVector = shape ? { pageIdx, shape } : null;
   if (shape) { selectedId = null; multiSel.clear(); registerVectorShape(pages[pageIdx], shape); }
   drawOverlay();
+  if (typeof updateProps === 'function') updateProps();
 }
 function rgbArrHex(c) {
   if (!c) return '#000000';
@@ -1258,14 +1308,17 @@ function drawVectorEditPreview(ctx, sh, edit) {
   ctx.stroke();
   if (!edit.delete) {
     traceVectorPath(ctx, sh, edit);
+    ctx.globalAlpha = edit.opacity != null ? edit.opacity
+      : (sh.opacity != null ? sh.opacity : 1);
     ctx.fillStyle = edit.fill || rgbArrHex(sh.fill);
     ctx.strokeStyle = edit.stroke || rgbArrHex(sh.stroke);
     ctx.lineWidth = Math.max(0.5,
       (edit.lineWidth != null ? edit.lineWidth : (sh.lineWidth || 1)) * scale);
     if (sh.dash && sh.dash.array && sh.dash.array.length)
       ctx.setLineDash(sh.dash.array.map(v => v * scale));
-    if (sh.paint !== 'stroke') ctx.fill();
-    if (sh.paint !== 'fill') ctx.stroke();
+    const paint = edit.paint || sh.paint;
+    if (paint !== 'stroke') ctx.fill();
+    if (paint !== 'fill') ctx.stroke();
   }
   ctx.restore();
 }
@@ -1284,44 +1337,27 @@ function drawVectorSelection(ctx) {
   if (!selectedVector || selectedVector.pageIdx !== current) return;
   const pg = curPage(), sh = selectedVector.shape;
   const edit = vectorEditOf(pg, sh.index);
-  const b = vectorBBox(sh, edit);
   ctx.save();
-  /* #406 未編輯只畫細藍高亮（固定 2px），不以原始線寬畫粗藍線蓋住原圖；
-     已編輯的路徑由 drawVectorEditsPreview 以實際顏色/粗細呈現。 */
-  if (!vectorEditActive(edit)) {
-    traceVectorPath(ctx, sh, edit);
-    ctx.strokeStyle = '#1565c0';
-    ctx.fillStyle = 'rgba(21,101,192,.14)';
-    ctx.lineWidth = 2;
-    ctx.setLineDash([]);
-    if (sh.paint !== 'stroke') ctx.fill();
-    ctx.stroke();
-  }
-  const tl = pdfToView(b.x, b.y + b.h), br = pdfToView(b.x + b.w, b.y);
-  const rx = Math.min(tl[0], br[0]), ry = Math.min(tl[1], br[1]);
-  const rw = Math.abs(br[0] - tl[0]), rh = Math.abs(br[1] - tl[1]);
-  ctx.strokeStyle = edit.delete ? '#d32f2f' : '#1565c0'; ctx.lineWidth = 1.5;
+  /* #406 比照參考影片：只畫細高亮（固定 2px 半透明藍）＋端點/中點
+     小圓點，不畫大外框、不以原始線寬畫粗藍線蓋住原圖；已編輯路徑
+     由 drawVectorEditsPreview 以實際顏色/粗細呈現，高亮仍疊在其上。 */
+  traceVectorPath(ctx, sh, edit);
+  ctx.strokeStyle = edit.delete ? 'rgba(211,47,47,.85)' : 'rgba(21,101,192,.75)';
+  ctx.fillStyle = 'rgba(21,101,192,.10)';
+  ctx.lineWidth = 2;
   ctx.setLineDash(edit.delete ? [6, 4] : []);
-  ctx.strokeRect(rx, ry, rw, rh);
+  if ((edit.paint || sh.paint) !== 'stroke') ctx.fill();
+  ctx.stroke();
   ctx.setLineDash([]);
-  const cx = rx + rw / 2, cy = ry + rh / 2;
-  [[rx, ry], [cx, ry], [rx + rw, ry], [rx, cy], [rx + rw, cy],
-   [rx, ry + rh], [cx, ry + rh], [rx + rw, ry + rh]].forEach(([x, y]) => {
-    ctx.fillStyle = '#fff'; ctx.strokeStyle = '#1565c0'; ctx.lineWidth = 1.5;
-    ctx.fillRect(x - 5, y - 5, 10, 10); ctx.strokeRect(x - 5, y - 5, 10, 10);
-  });
-  // 節點（m/l 端點）小圓點：可拖曳改端點
-  let nIdx = 0;
-  for (const seg of (sh.segments || [])) {
-    for (const p of (seg.pts || [])) {
-      const q = (edit.points && nIdx < edit.points.length) ? edit.points[nIdx] : p;
-      const isNode = seg.op === 'm' || seg.op === 'l';
-      nIdx++;
-      if (!isNode) continue;
-      const v = pdfToView(q[0] + (edit.dx || 0), q[1] + (edit.dy || 0));
-      ctx.fillStyle = '#fff'; ctx.strokeStyle = '#e65100'; ctx.lineWidth = 1.5;
-      ctx.beginPath(); ctx.arc(v[0], v[1], 4, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  for (const h of vectorHandles(sh, edit)) {
+    const v = pdfToView(h.x, h.y);
+    ctx.beginPath(); ctx.arc(v[0], v[1], 4.5, 0, Math.PI * 2);
+    if (h.kind === 'endpoint') {
+      ctx.fillStyle = '#fff'; ctx.strokeStyle = '#e65100'; ctx.lineWidth = 1.8;
+    } else {
+      ctx.fillStyle = '#1565c0'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5;
     }
+    ctx.fill(); ctx.stroke();
   }
   ctx.restore();
 }
@@ -1354,7 +1390,7 @@ async function smartEditObjectAt(idx, px, py, ctx) {
       window.V8Layer.renderShapeEditor(pg, hitShape);
       drawOverlay();
       status('已選取向量線條／形狀 #' + (hitShape.index + 1) +
-        '：拖曳移動、拉控制點縮放、拖節點改端點、Delete 刪除，左側改色/線寬即時生效');
+        '：拖曳移動、拉控制點縮放、拖節點改端點、Delete 刪除，右側屬性面板改色/邊框寬度即時生效');
       return { kind: 'vector', shape: hitShape };
     }
   }
@@ -1387,7 +1423,7 @@ async function smartEditObjectAt(idx, px, py, ctx) {
         window.V8Layer.renderShapeEditor(pg, hitShape);
         drawOverlay();
         status('已選取向量線條／形狀 #' + (hitShape.index + 1) +
-          '：拖曳移動、拉控制點縮放、Delete 刪除，左側改色/線寬即時生效，存檔真改寫');
+          '：拖曳移動、拉控制點縮放、Delete 刪除，右側屬性面板改色/邊框寬度即時生效，存檔真改寫');
         return { kind: 'vector', shape: hitShape };
       }
     } catch (e) { /* 解析失敗則退回圖片偵測 */ }
@@ -1587,7 +1623,7 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
     if (d.tool === 'crop') {
       pushHistory();
       pages[d.idx].crop = { x: r.x, y: r.y, w: r.w, h: r.h };
-      status('已設定第 ' + (d.idx + 1) + ' 頁裁切框，另存時生效');
+      status('已裁切第 ' + (d.idx + 1) + ' 頁，另存時寫入 CropBox'); refreshAll();
       redrawFn();
       return;
     }
@@ -1694,8 +1730,17 @@ function loadImage(dataUrl) {
     imgCache.set(dataUrl, img);
   });
 }
-async function renderPageToCanvas(pg, renderScale) {
-  const vs = pageViewSize(pg);
+async function renderPageToCanvas(pg, renderScale, opts) {
+  let vs = pageViewSize(pg);
+  if (opts && opts.fullPage && vs.cropRect) {
+    /* 裁切對話框重開要用完整原頁預覽，否則二次裁切（#402）。 */
+    const swap = vs.rot === 90 || vs.rot === 270;
+    vs = { w: swap ? vs.fullBaseH : vs.fullBaseW,
+      h: swap ? vs.fullBaseW : vs.fullBaseH, rot: vs.rot,
+      baseW: vs.fullBaseW, baseH: vs.fullBaseH,
+      ox: vs.fullOx || 0, oy: vs.fullOy || 0,
+      fullW: vs.fullW, fullH: vs.fullH, fullOx: vs.fullOx, fullOy: vs.fullOy };
+  }
   const canvas = document.createElement('canvas');
   canvas.width = Math.round(vs.w * renderScale);
   canvas.height = Math.round(vs.h * renderScale);
@@ -1772,14 +1817,7 @@ function drawOverlay() {
   });
   drawVectorEditsPreview(ctx);
   drawVectorSelection(ctx);
-  if (curPage().crop) {
-    const c = curPage().crop;
-    const p1 = pdfToView(c.x, c.y + c.h), p2 = pdfToView(c.x + c.w, c.y);
-    ctx.save();
-    ctx.strokeStyle = '#e65100'; ctx.setLineDash([8, 5]); ctx.lineWidth = 2;
-    ctx.strokeRect(Math.min(p1[0], p2[0]), Math.min(p1[1], p2[1]), Math.abs(p2[0] - p1[0]), Math.abs(p2[1] - p1[1]));
-    ctx.restore();
-  }
+  /* crop 已是檢視範圍本身（#402），不再疊虛線框假裝裁切。 */
 }
 
 function drawGrid(ctx) { // #64 showGrid 偏好：36pt 格線
@@ -3215,10 +3253,125 @@ function selectedAnn() {
   }
   return null;
 }
+
+/* #406 右側屬性面板（比照參考影片）：選既有線條/圓形即在右側即時改
+   填充色彩、不透明度、邊框色彩、邊框寬度、位置尺寸；隨選即時預覽，
+   取消選取不回復，存檔真改寫內容串流。左側內容編輯器同步同一份值。 */
+function updateVectorProps() {
+  const panel = $('#props');
+  if (!selectedVector || selectedVector.pageIdx !== current) return false;
+  const pg = pages[selectedVector.pageIdx], sh = selectedVector.shape;
+  if (!pg || !sh) return false;
+  const edit = vectorEditOf(pg, sh.index);
+  const paint = edit.paint || sh.paint;
+  const b = vectorBBox(sh, edit);
+  panel.hidden = false;
+  const badge = document.querySelector('.props-badge');
+  if (badge) badge.textContent = '既有向量線條／形狀 #' + (sh.index + 1);
+  const sec = t => '<div class="props-sec">' + t + '</div>';
+  const prow = (label, inner) =>
+    '<div class="row"><label>' + label + '</label><div class="props-ctl">' + inner + '</div></div>';
+  const two = (x, y) => '<div class="props-two">' + x + y + '</div>';
+  const lw = edit.lineWidth != null ? edit.lineWidth : (sh.lineWidth || 1);
+  const op = Math.round((edit.opacity != null ? edit.opacity
+    : (sh.opacity != null ? sh.opacity : 1)) * 100);
+  $('#props-body').innerHTML =
+    sec('型態') +
+    prow('填充', '<div class="props-two props-fill">' +
+      '<label class="props-chk"><input id="vprop-fill-on" type="checkbox" ' +
+      (paint !== 'stroke' ? 'checked' : '') + '>填滿</label>' +
+      '<input id="vprop-fill" type="color" value="' +
+      (edit.fill || rgbArrHex(sh.fill)) + '" title="填充色彩"></div>') +
+    prow('不透明度', two(
+      '<input id="vprop-opacity" type="range" min="10" max="100" value="' + op + '">',
+      '<input id="vprop-opacity-num" type="number" min="10" max="100" value="' + op + '" title="不透明度 %">')) +
+    prow('邊框色彩', '<input id="vprop-stroke" type="color" value="' +
+      (edit.stroke || rgbArrHex(sh.stroke)) + '">') +
+    prow('邊框寬度', two(
+      '<input id="vprop-lw-range" type="range" min="0.25" max="20" step="0.25" value="' + lw + '">',
+      '<input id="vprop-lw" type="number" min="0.1" max="60" step="0.25" value="' +
+      Math.round(lw * 100) / 100 + '" title="邊框寬度 pt">')) +
+    sec('位置與尺寸') +
+    prow('位置 X / Y', two(
+      '<input id="vprop-geo-x" type="number" step="1" value="' + Math.round(b.x) + '">',
+      '<input id="vprop-geo-y" type="number" step="1" value="' + Math.round(b.y) + '">')) +
+    prow('寬 / 高', two(
+      '<input id="vprop-geo-w" type="number" step="1" min="1" value="' + Math.round(b.w) + '">',
+      '<input id="vprop-geo-h" type="number" step="1" min="1" value="' + Math.round(b.h) + '">')) +
+    '<p class="hint">拖端點改形狀、拖中點或線身移動；改色/寬度即時生效，' +
+    '取消選取不回復，存檔真改寫，Ctrl+Z 可復原。</p>' +
+    '<div class="props-foot"><button id="vprop-clear">取消編輯</button>' +
+    '<button id="vprop-delete">刪除</button></div>';
+  let pushed = false;
+  const syncLeft = () => {
+    const cur = vectorEditOf(pg, sh.index);
+    const set = (sel, v) => { const el = $(sel); if (el) el.value = v; };
+    set('#v8-sh-stroke', cur.stroke || rgbArrHex(sh.stroke));
+    set('#v8-sh-fill', cur.fill || rgbArrHex(sh.fill));
+    set('#v8-sh-lw', cur.lineWidth != null ? cur.lineWidth : (sh.lineWidth || 1));
+    set('#v8-sh-dx', cur.dx || 0); set('#v8-sh-dy', cur.dy || 0);
+  };
+  const apply = (e) => {
+    if (!pushed) { pushHistory(); pushed = true; }
+    const cur = vectorEditOf(pg, sh.index);
+    const patch = {};
+    const id = e && e.target && e.target.id;
+    if (id === 'vprop-fill-on' || id === 'vprop-fill') {
+      const on = $('#vprop-fill-on').checked;
+      patch.fill = $('#vprop-fill').value;
+      patch.paint = on ? (paint === 'fill' ? 'fill' : 'fillStroke') : 'stroke';
+      if (id === 'vprop-fill' && !on) { $('#vprop-fill-on').checked = true; patch.paint = 'fillStroke'; }
+    } else if (id === 'vprop-stroke') patch.stroke = $('#vprop-stroke').value;
+    else if (id === 'vprop-lw' || id === 'vprop-lw-range') {
+      const src = id === 'vprop-lw-range' ? $('#vprop-lw-range') : $('#vprop-lw');
+      patch.lineWidth = Math.max(0.1, Math.min(60, parseFloat(src.value) || lw));
+      $('#vprop-lw').value = patch.lineWidth;
+      $('#vprop-lw-range').value = patch.lineWidth;
+    } else if (id === 'vprop-opacity' || id === 'vprop-opacity-num') {
+      const src = id === 'vprop-opacity' ? $('#vprop-opacity') : $('#vprop-opacity-num');
+      const v = Math.max(10, Math.min(100, parseInt(src.value, 10) || 100));
+      patch.opacity = v / 100;
+      $('#vprop-opacity').value = v; $('#vprop-opacity-num').value = v;
+    } else if (/^vprop-geo-/.test(id || '')) {
+      const bb = vectorBBox(sh, cur);
+      const nx = parseFloat($('#vprop-geo-x').value), ny = parseFloat($('#vprop-geo-y').value);
+      const nw = Math.max(1, parseFloat($('#vprop-geo-w').value) || bb.w);
+      const nh = Math.max(1, parseFloat($('#vprop-geo-h').value) || bb.h);
+      const kx = bb.w > 0.1 ? nw / bb.w : 1, ky = bb.h > 0.1 ? nh / bb.h : 1;
+      if (cur.points) {
+        patch.points = cur.points.map(q => [
+          (isFinite(nx) ? nx : bb.x) + (q[0] + (cur.dx || 0) - bb.x) * kx - (cur.dx || 0),
+          (isFinite(ny) ? ny : bb.y) + (q[1] + (cur.dy || 0) - bb.y) * ky - (cur.dy || 0)]);
+      } else {
+        patch.scaleX = (cur.scaleX != null ? cur.scaleX : 1) * kx;
+        patch.scaleY = (cur.scaleY != null ? cur.scaleY : 1) * ky;
+        /* vectorBBox x = bbox.x + dx（縮放以 bbox 原點為軸，左緣不動），
+           故位置修正只需 dx += nx - bb.x。 */
+        patch.dx = (cur.dx || 0) + ((isFinite(nx) ? nx : bb.x) - bb.x);
+        patch.dy = (cur.dy || 0) + ((isFinite(ny) ? ny : bb.y) - bb.y);
+      }
+    } else return;
+    applyVectorEdit(selectedVector.pageIdx, sh, patch);
+    drawOverlay(); syncLeft();
+    status('向量線條 #' + (sh.index + 1) + ' 已即時更新（原處無殘留），存檔時真改寫');
+  };
+  $('#props-body').querySelectorAll('input').forEach(el => {
+    el.addEventListener('input', apply);
+    el.addEventListener('change', apply);
+  });
+  $('#vprop-delete').addEventListener('click', deleteSelected);
+  $('#vprop-clear').addEventListener('click', () => {
+    pushHistory();
+    pg.vectorEdits = (pg.vectorEdits || []).filter(x => x.index !== sh.index);
+    markDirty(); drawOverlay(); updateProps();
+    status('已取消向量形狀 ' + (sh.index + 1) + ' 的編輯');
+  });
+  return true;
+}
 function updateProps() {
   const panel = $('#props');
   const a = selectedAnn();
-  if (!a) { panel.hidden = true; return; }
+  if (!a) { if (updateVectorProps()) return; panel.hidden = true; return; }
   panel.hidden = false;
   const body = $('#props-body');
   const isField = a.type === 'formfield';
@@ -3622,7 +3775,11 @@ function showModalNow(title, bodyHTML, okText, opts) {
     let cleanupResize = null;
     if (opts && opts.wide) modal.classList.add('modal-wide');
     if (opts && opts.resizable)
-      cleanupResize = setupModalResize(modal, opts.resizable);
+      /* #401：onResize 在 opts 最外層，必須跟著傳進拉伸機制，
+         否則拖曳拉伸從不重畫預覽。 */
+      cleanupResize = setupModalResize(modal,
+        Object.assign({}, opts.resizable,
+          { onResize: opts.onResize || opts.resizable.onResize }));
     $('#modal-title').textContent = title;
     modal.querySelectorAll('.modal-win-btn').forEach(b => b.remove());
     modal.classList.remove('modal-maximized');
@@ -3637,7 +3794,7 @@ function showModalNow(title, bodyHTML, okText, opts) {
       mk('modal-win-max', '⧉', '還原／最大化', b => {
         const max = modal.classList.toggle('modal-maximized');
         b.textContent = max ? '🗗' : '⧉';
-        if (opts.onResize) opts.onResize();
+        if (opts.onResize) requestAnimationFrame(() => opts.onResize());
       });
       mk('modal-win-close', '✕', '關閉', () => $('#modal-cancel').click());
     }
@@ -4585,7 +4742,7 @@ function bindOverlay() {
       pushHistory();
       curPage().crop = { x: ann.x, y: ann.y, w: ann.w, h: ann.h };
       drawOverlay();
-      status('已設定本頁裁切框，另存時生效（可用「裁切套用範圍」套到多頁）');
+      status('已裁切本頁，另存時寫入 CropBox（可用「裁切套用範圍」套到多頁）'); refreshAll();
       return;
     }
     if (tool.startsWith('field')) {
@@ -7160,17 +7317,42 @@ const actions = {
     if (!needDoc()) return;
     const C = window.CropSplitCore;
     if (!C) { status('裁切／分割核心未載入'); return; }
-    const pg = curPage(), vs = pageViewSize(pg);
+    const pg = curPage();
     const mmOf = pt => pt * 25.4 / 72, ptOf = mm => mm * 72 / 25.4;
+    /* 裁切分頁用完整原頁（重開還原既有邊距、不二次裁切 #402）；
+       分割分頁用目前檢視範圍（已裁切就切框內）。 */
+    const fullVsOf = q => {
+      const v = pageViewSize(q);
+      if (!v.cropRect) return v;
+      const swap = v.rot === 90 || v.rot === 270;
+      return { w: swap ? v.fullBaseH : v.fullBaseW,
+        h: swap ? v.fullBaseW : v.fullBaseH, rot: v.rot,
+        baseW: v.fullBaseW, baseH: v.fullBaseH,
+        ox: v.fullOx || 0, oy: v.fullOy || 0 };
+    };
+    let vs = startTab === 'split' ? pageViewSize(pg) : fullVsOf(pg);
     let preview = '', scanCanvas = null;
+    const previews = {};
     try {
-      const r = await renderPageToCanvas(pg, Math.min(3, 1600 / Math.max(vs.w, vs.h)));
-      scanCanvas = r.canvas;
-      preview = scanCanvas.toDataURL('image/png');
+      const rf = await renderPageToCanvas(pg,
+        Math.min(3, 1600 / Math.max(fullVsOf(pg).w, fullVsOf(pg).h)),
+        { fullPage: true });
+      previews.crop = rf.canvas.toDataURL('image/png');
+      if (pg.crop) {
+        const rv = await renderPageToCanvas(pg,
+          Math.min(3, 1600 / Math.max(pageViewSize(pg).w, pageViewSize(pg).h)));
+        previews.split = rv.canvas.toDataURL('image/png');
+        scanCanvas = startTab === 'split' ? rv.canvas : rf.canvas;
+      } else { previews.split = previews.crop; scanCanvas = rf.canvas; }
+      preview = startTab === 'split' ? previews.split : previews.crop;
     } catch (e) { preview = ''; }
+    const initMg = pg.crop
+      ? (() => { const m = C.cropToMargins(pg.crop, fullVsOf(pg));
+          return { left: mmOf(m.left), right: mmOf(m.right),
+            top: mmOf(m.top), bottom: mmOf(m.bottom) }; })()
+      : { left: 10, right: 10, top: 10, bottom: 10 };
     const st = { tab: startTab === 'split' ? 'split' : 'crop',
-      mg: { left: 10, right: 10, top: 10, bottom: 10 },
-      x: [0.5], y: [0.5] };
+      mg: initMg, x: [0.5], y: [0.5] };
     const num = (id, label, v) =>
       '<div class="row"><label>' + label + '</label>' +
       '<input id="' + id + '" type="number" min="0" step="0.5" value="' + v + '" style="width:80px"> mm</div>';
@@ -7186,8 +7368,8 @@ const actions = {
       '<div id="cs-pane-crop">' +
       '<div class="row"><label>裁切方式</label><select id="cs-mode">' +
       '<option value="manual">手動邊距</option><option value="white">去白邊</option></select></div>' +
-      num('cs-mg-l', '左邊距', 10) + num('cs-mg-r', '右邊距', 10) +
-      num('cs-mg-t', '上邊距', 10) + num('cs-mg-b', '下邊距', 10) +
+      num('cs-mg-l', '左邊距', initMg.left.toFixed(1)) + num('cs-mg-r', '右邊距', initMg.right.toFixed(1)) +
+      num('cs-mg-t', '上邊距', initMg.top.toFixed(1)) + num('cs-mg-b', '下邊距', initMg.bottom.toFixed(1)) +
       '<div class="row"><label>套用到框</label><select id="cs-box">' +
       ['CropBox', 'MediaBox', 'TrimBox', 'BleedBox', 'ArtBox']
         .map(b => '<option value="' + b + '">' + b + '</option>').join('') + '</select></div>' +
@@ -7200,7 +7382,7 @@ const actions = {
       '<button id="cs-mg-zero" type="button">邊距歸零</button>' +
       '<button id="cs-mg-restore" type="button">還原</button>' +
       '<button id="cs-mg-white" type="button">設為白邊</button></div>' +
-      '<p class="hint">預覽框可拖拉四邊調整；移除框外內容為視覺蓋除，機密內容請用遮蔽。</p>' +
+      '<p class="hint">拖拉方框四邊／四角調整裁切範圍，框內可拖移整框；移除框外內容為視覺蓋除，機密內容請用遮蔽。</p>' +
       '</div>' +
       '<div id="cs-pane-split" hidden>' +
       '<p><b>快速切塊</b></p><div class="row" id="cs-quick">' +
@@ -7237,11 +7419,12 @@ const actions = {
         '" draggable="false">' : '') +
       '<div id="cs-overlay" style="position:absolute;inset:0"></div></div>' +
       '<p class="hint" id="cs-preview-hint"></p></div></div>';
-    let maximized = false;
+    let drawRef = null;
     const ok = await showModal('裁切／分割頁面', body, '確定',
-      { wide: true,
+      { wide: true, windowControls: true,
         resizable: { storageKey: 'cropSplitModalSize', minW: 820, minH: 560,
-          defaultW: 1040, defaultH: 720 },
+          defaultW: 1180, defaultH: 760 },
+        onResize: () => { if (drawRef) drawRef(); },
         onShow: () => {
           const $id = id => document.getElementById(id);
           const overlay = $id('cs-overlay'), wrap = $id('cs-preview');
@@ -7256,6 +7439,15 @@ const actions = {
             $id('cs-mg-b').value = st.mg.bottom.toFixed(1);
           };
           const draw = () => {
+            /* 右邊預覽跟著視窗縮放：依預覽窗可用寬高等比塞滿置中（#401） */
+            const pane = wrap.parentElement;
+            if (pane && pane.clientWidth > 0) {
+              const availW = pane.clientWidth - 4;
+              const availH = Math.max(160, pane.clientHeight - 76);
+              const wpx = Math.max(120, Math.min(availW, availH * vs.w / vs.h));
+              wrap.style.width = wpx + 'px';
+              wrap.style.height = (wpx * vs.h / vs.w) + 'px';
+            }
             overlay.innerHTML = '';
             document.querySelectorAll('#cs-tabs button').forEach(b =>
               b.classList.toggle('on', b.dataset.tab === st.tab));
@@ -7265,9 +7457,23 @@ const actions = {
               readMg();
               const l = ptOf(st.mg.left) / vs.w * 100, r = ptOf(st.mg.right) / vs.w * 100;
               const t = ptOf(st.mg.top) / vs.h * 100, b = ptOf(st.mg.bottom) / vs.h * 100;
+              /* 真正的裁切方框（#402 wang）：框外變暗、框線在框邊、
+                 拖把只在四邊/四角，不再是貫穿全圖的粗線。 */
+              const shade = css => {
+                const d = document.createElement('div');
+                d.style.cssText = 'position:absolute;background:rgba(30,35,45,.45);' +
+                  'pointer-events:none;' + css;
+                overlay.appendChild(d);
+              };
+              shade('left:0;right:0;top:0;height:' + t + '%');
+              shade('left:0;right:0;bottom:0;height:' + b + '%');
+              shade('left:0;width:' + l + '%;top:' + t + '%;bottom:' + b + '%');
+              shade('right:0;width:' + r + '%;top:' + t + '%;bottom:' + b + '%');
               const frame = document.createElement('div');
+              frame.id = 'cs-crop-frame';
+              frame.title = '拖移整框調整裁切位置';
               frame.style.cssText = 'position:absolute;border:2px solid #e65100;' +
-                'background:rgba(230,81,0,.08);left:' + l + '%;right:' + r +
+                'box-sizing:border-box;cursor:move;left:' + l + '%;right:' + r +
                 '%;top:' + t + '%;bottom:' + b + '%';
               overlay.appendChild(frame);
               if ($id('cs-showboxes').checked) {
@@ -7282,43 +7488,82 @@ const actions = {
                   overlay.appendChild(bx);
                 });
               }
-              [['left', l], ['right', 100 - r], ['top', t], ['bottom', 100 - b]]
-                .forEach(([side, pos]) => {
+              const dragMg = (sides, e) => {
+                e.preventDefault(); e.stopPropagation();
+                const rect = wrap.getBoundingClientRect();
+                const startMg = Object.assign({}, st.mg);
+                const sx = e.clientX, sy = e.clientY;
+                const move = ev => {
+                  const fx = (ev.clientX - rect.left) / rect.width;
+                  const fy = (ev.clientY - rect.top) / rect.height;
+                  if (sides.includes('move')) {
+                    const dx = mmOf((ev.clientX - sx) / rect.width * vs.w);
+                    const dy = mmOf((ev.clientY - sy) / rect.height * vs.h);
+                    const wMm = mmOf(vs.w) - startMg.left - startMg.right;
+                    const hMm = mmOf(vs.h) - startMg.top - startMg.bottom;
+                    st.mg.left = Math.max(0, Math.min(mmOf(vs.w) - wMm, startMg.left + dx));
+                    st.mg.right = mmOf(vs.w) - wMm - st.mg.left;
+                    st.mg.top = Math.max(0, Math.min(mmOf(vs.h) - hMm, startMg.top + dy));
+                    st.mg.bottom = mmOf(vs.h) - hMm - st.mg.top;
+                  } else {
+                    if (sides.includes('left')) st.mg.left = Math.max(0, mmOf(fx * vs.w));
+                    if (sides.includes('right')) st.mg.right = Math.max(0, mmOf((1 - fx) * vs.w));
+                    if (sides.includes('top')) st.mg.top = Math.max(0, mmOf(fy * vs.h));
+                    if (sides.includes('bottom')) st.mg.bottom = Math.max(0, mmOf((1 - fy) * vs.h));
+                    if ($id('cs-ratio').checked && sides.length === 1 &&
+                        startMg[sides[0]] > 0) {
+                      const k = st.mg[sides[0]] / startMg[sides[0]];
+                      ['left', 'right', 'top', 'bottom'].forEach(s2 => {
+                        if (s2 !== sides[0]) st.mg[s2] = startMg[s2] * k;
+                      });
+                    }
+                  }
+                  writeMg(); draw();
+                };
+                const up = () => {
+                  window.removeEventListener('pointermove', move);
+                  window.removeEventListener('pointerup', up);
+                };
+                window.addEventListener('pointermove', move);
+                window.addEventListener('pointerup', up);
+              };
+              frame.addEventListener('pointerdown', e => dragMg(['move'], e));
+              /* 四邊拖把：只佔框邊那一段（透明熱區＋中點小方塊） */
+              [['left', 'left:' + l + '%;top:' + t + '%;bottom:' + b +
+                  '%;width:12px;margin-left:-6px;cursor:ew-resize'],
+               ['right', 'left:' + (100 - r) + '%;top:' + t + '%;bottom:' + b +
+                  '%;width:12px;margin-left:-6px;cursor:ew-resize'],
+               ['top', 'top:' + t + '%;left:' + l + '%;right:' + r +
+                  '%;height:12px;margin-top:-6px;cursor:ns-resize'],
+               ['bottom', 'top:' + (100 - b) + '%;left:' + l + '%;right:' + r +
+                  '%;height:12px;margin-top:-6px;cursor:ns-resize']]
+                .forEach(([side, css]) => {
                   const hnd = document.createElement('div');
-                  const vert = side === 'left' || side === 'right';
-                  hnd.title = '拖拉調整邊距';
-                  hnd.style.cssText = 'position:absolute;background:#e65100;z-index:3;' +
-                    (vert ? 'top:0;bottom:0;width:8px;margin-left:-4px;left:' + pos + '%;cursor:ew-resize'
-                          : 'left:0;right:0;height:8px;margin-top:-4px;top:' + pos + '%;cursor:ns-resize');
-                  hnd.addEventListener('pointerdown', e => {
-                    e.preventDefault();
-                    const rect = wrap.getBoundingClientRect();
-                    const move = ev => {
-                      const fx = (ev.clientX - rect.left) / rect.width;
-                      const fy = (ev.clientY - rect.top) / rect.height;
-                      const old = Object.assign({}, st.mg);
-                      if (side === 'left') st.mg.left = Math.max(0, mmOf(fx * vs.w));
-                      if (side === 'right') st.mg.right = Math.max(0, mmOf((1 - fx) * vs.w));
-                      if (side === 'top') st.mg.top = Math.max(0, mmOf(fy * vs.h));
-                      if (side === 'bottom') st.mg.bottom = Math.max(0, mmOf((1 - fy) * vs.h));
-                      if ($id('cs-ratio').checked && old[side] > 0) {
-                        const k = st.mg[side] / old[side];
-                        ['left', 'right', 'top', 'bottom'].forEach(s2 => {
-                          if (s2 !== side) st.mg[s2] = old[s2] * k;
-                        });
-                      }
-                      writeMg(); draw();
-                    };
-                    const up = () => {
-                      window.removeEventListener('pointermove', move);
-                      window.removeEventListener('pointerup', up);
-                    };
-                    window.addEventListener('pointermove', move);
-                    window.addEventListener('pointerup', up);
-                  });
+                  hnd.className = 'cs-frame-edge';
+                  hnd.dataset.side = side;
+                  hnd.title = '拖拉方框' + side + '邊調整裁切範圍';
+                  hnd.style.cssText = 'position:absolute;z-index:3;' + css;
+                  hnd.addEventListener('pointerdown', e => dragMg([side], e));
                   overlay.appendChild(hnd);
                 });
-              $id('cs-preview-hint').textContent = '拖拉橘框四邊調整裁切範圍';
+              /* 四角拖把 */
+              [['left,top', l, t, 'nwse-resize'], ['right,top', 100 - r, t, 'nesw-resize'],
+               ['left,bottom', l, 100 - b, 'nesw-resize'],
+               ['right,bottom', 100 - r, 100 - b, 'nwse-resize']]
+                .forEach(([sides, px, py, cur]) => {
+                  const hnd = document.createElement('div');
+                  hnd.className = 'cs-frame-corner';
+                  hnd.dataset.side = sides;
+                  hnd.title = '拖拉方框角調整裁切範圍';
+                  hnd.style.cssText = 'position:absolute;z-index:4;width:12px;height:12px;' +
+                    'background:#fff;border:2px solid #e65100;box-sizing:border-box;' +
+                    'margin:-6px 0 0 -6px;left:' + px + '%;top:' + py +
+                    '%;cursor:' + cur;
+                  hnd.addEventListener('pointerdown',
+                    e => dragMg(sides.split(','), e));
+                  overlay.appendChild(hnd);
+                });
+              $id('cs-preview-hint').textContent = '拖拉方框四邊／四角調整裁切範圍，框內可拖移整框';
             } else {
               const cs = C.cells(st.x, st.y);
               cs.forEach(cell => {
@@ -7387,7 +7632,13 @@ const actions = {
             }
           };
           document.querySelectorAll('#cs-tabs button').forEach(b =>
-            b.onclick = () => { st.tab = b.dataset.tab; draw(); });
+            b.onclick = () => {
+              st.tab = b.dataset.tab;
+              vs = st.tab === 'split' ? pageViewSize(pg) : fullVsOf(pg);
+              const img = $id('cs-img');
+              if (img && previews[st.tab]) img.src = previews[st.tab];
+              draw();
+            });
           ['cs-mg-l', 'cs-mg-r', 'cs-mg-t', 'cs-mg-b', 'cs-showboxes']
             .forEach(id => $id(id).addEventListener('input', draw));
           const setWhite = () => {
@@ -7432,12 +7683,10 @@ const actions = {
           $id('cs-clear').onclick = () => { st.x = []; st.y = []; draw(); };
           $id('cs-close').onclick = () => $('#modal-cancel').click();
           $id('cs-max').onclick = () => {
-            const modal = $('#modal');
-            maximized = !maximized;
-            modal.style.width = maximized ? '98vw' : '';
-            modal.style.height = maximized ? '96vh' : '';
-            draw();
+            $('#modal').classList.toggle('modal-maximized');
+            requestAnimationFrame(draw);
           };
+          drawRef = draw;
           draw();
         } });
     if (!ok) return;
@@ -7453,7 +7702,7 @@ const actions = {
       pushHistory();
       idx.forEach(i => {
         const p = pages[i];
-        p.crop = C.marginsToCrop(mgPt, pageViewSize(p));
+        p.crop = C.marginsToCrop(mgPt, fullVsOf(p));
         p.cropBoxes = [box];
         p.cropRemoveOutside = $id('cs-remove').checked;
         p.cropFitSize = $id('cs-fitsize').checked;
@@ -7461,7 +7710,7 @@ const actions = {
         delete p.margins;
       });
       refreshAll();
-      status('裁切已套用到 ' + idx.length + ' 頁（' + box + '），另存時生效');
+      status('已裁切 ' + idx.length + ' 頁（' + box + '），畫面即時顯示框內，另存時寫入 PDF');
       return;
     }
     const cs = C.cells(st.x, st.y);
@@ -9615,7 +9864,7 @@ Object.assign(actions, {
     /* wang 2026-12-28：關於框加上 GitHub repo 網址（#335）。
        點選走既有 openExternal 用系統瀏覽器開啟，不在 WebView 內導航。 */
     const repoUrl = 'https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor';
-    await showModal('關於 PWD-Editor v12.10.40',
+    await showModal('關於 PWD-Editor v12.10.41',
       '<p>PWD-Editor（PingtungWanDan PDF Editor），原創開發的離線 PDF 編輯器，繁體中文介面。</p>' +
       '<p>GitHub 專案網址：<a href="#" id="about-repo-link" class="about-repo-link">' + repoUrl + '</a></p>' +
       '<p class="hint">完整功能對照表請看 ZIP 裡的「功能對照表.txt」，逐項標示已完成／部分完成／未完成。' +
@@ -9907,7 +10156,7 @@ window.AppBridge = {
   get selectedId() { return selectedId; },
   get selectedVector() { return selectedVector; },
   set selectedVector(v) { selectedVector = v; },
-  vectorEditOf, vectorBBox, applyVectorEdit, pickVectorAt, pickVectorNear, selectVector, vectorDragHit,
+  vectorEditOf, vectorBBox, applyVectorEdit, pickVectorAt, pickVectorNear, selectVector, vectorDragHit, vectorHandles, vectorDisplayPoint,
   set selectedId(v) { selectedId = v; },
   get multiSel() { return multiSel; },
   get undoStack() { return undoStack; },
