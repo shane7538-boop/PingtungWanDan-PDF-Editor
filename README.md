@@ -120,7 +120,7 @@
 
 ## 架構
 
-- **介面**：Tauri（Rust 後端）為主、Electron 為 fallback，共用 `src/renderer/` 前端；PDF 渲染用 pdfjs-dist，讀寫用 pdf-lib 系列
+- **介面**：Tauri（Rust 後端）為正式版、唯一對外發版；Electron 僅開發/測試備援、未對外發版（見 [SECURITY.md](SECURITY.md)），共用 `src/renderer/` 前端；PDF 渲染用 pdfjs-dist，讀寫用 pdf-lib 系列
 - **底層引擎**：Rust 核心（`src-tauri/core-lib/`）負責條碼、向量解析改寫、LLM 等深水區功能，選型說明見 [ENGINE.md](ENGINE.md)
 - **離線**：不需登入、無遙測；只有使用者主動啟用的 LLM API 與 AI 上網搜尋會連網
 
@@ -136,7 +136,7 @@ node scripts/fetch-llama-server.js     # 取得內建 llama.cpp（repo 不含二
 npm start                              # 啟動 Electron 開發版
 npm test                               # Node 核心測試
 npm run test:ui                        # UI 模擬真實輸入測試（Linux 加 xvfb-run）
-npm run build:win                      # 打包 Windows x64 ZIP
+npm run build:win:electron-dev         # Electron 開發備援打包（未對外發版，勿散布）
 ```
 
 ## 已知限制

@@ -897,6 +897,10 @@ const v3actions = {
     if (!ok) return;
     const url = $('#update-url').value.trim();
     if (!url) { B.status('請輸入更新網址'); return; }
+    if (!Core3.validateUpdateUrl(url)) {
+      await B.showModal('檢查更新失敗', '<p>更新網址必須是 https（本機測試可用 http://localhost），避免下載連結被竄改。</p>');
+      return;
+    }
     await syncPref('updateUrl', url); // 同步 prefs.updateUrl，自動檢查用同一網址
     try {
       const info = await window.api.checkUpdate(url);
@@ -907,7 +911,14 @@ const v3actions = {
       const result = Core3.evaluateUpdate(currentVersion, info);
       const go = await B.showModal('檢查更新結果',
         '<p>' + esc(result.message) + '</p>' +
-        (result.notes ? '<p class="hint">' + esc(result.notes) + '</p>' : ''),
+        (result.notes ? '<p class="hint">' + esc(result.notes) + '</p>' : '') +
+        (result.hasUpdate && result.downloadUrl
+          ? '<p class="hint">下載主機：' + esc(result.downloadHost) +
+            '。程式不會自動安裝，下載後請自行核對來源' +
+            (result.sha256 ? '與 SHA-256：' + esc(result.sha256) : '（更新資訊未附 SHA-256）') +
+            '。</p>' : '') +
+        (result.hasUpdate && !result.downloadUrl
+          ? '<p class="hint">更新資訊未提供 https 下載連結，已拒絕開啟。</p>' : ''),
         result.hasUpdate && result.downloadUrl ? '前往下載' : '確定');
       if (go && result.hasUpdate && result.downloadUrl) window.api.openExternal(result.downloadUrl);
     } catch (err) {

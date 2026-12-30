@@ -2271,6 +2271,18 @@ fn detect_llama_server_inner(
     bundled_dir: Option<&str>,
 ) -> Value {
     if !explicit_path.is_empty() {
+        // 只接受 llama-server 執行檔（與 JS detectLlamaServerInner 一致）：
+        // 自訂路徑來自偏好設定/renderer，不得啟動任意 exe
+        let base = Path::new(explicit_path)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        if base != "llama-server" && base != "llama-server.exe" {
+            return json!({
+                "found": false, "path": explicit_path,
+                "source": "使用者指定（檔名不是 llama-server）"
+            });
+        }
         let found = Path::new(explicit_path).exists();
         return json!({
             "found": found, "path": explicit_path,

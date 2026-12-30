@@ -7,6 +7,13 @@
   var LOCALES = ['zh-Hant', 'en', 'ru'];
   var DICT = {
     "en": {
+      "目前執行的是 Electron 開發/測試備援版（未對外發版）；正式版為 Tauri 版，請從 GitHub Releases 下載。": "You are running the Electron development/test fallback build (not publicly released); the official build is the Tauri version from GitHub Releases.",
+      "更新網址必須是 https（本機測試可用 http://localhost），避免下載連結被竄改。": "The update URL must use https (http://localhost is allowed for local testing) so the download link cannot be tampered with.",
+      "下載主機：": "Download host: ",
+      "。程式不會自動安裝，下載後請自行核對來源": ". The app will not install it automatically; verify the source after downloading",
+      "與 SHA-256：": " and SHA-256: ",
+      "（更新資訊未附 SHA-256）": "(no SHA-256 provided in the update info)",
+      "更新資訊未提供 https 下載連結，已拒絕開啟。": "The update info provides no https download link; opening it was refused.",
       "型態": "Type",
       "填充": "Fill",
       "填充色彩": "Fill colour",
@@ -5785,6 +5792,13 @@
       "黑白": "Black and White",
     },
     "ru": {
+      "目前執行的是 Electron 開發/測試備援版（未對外發版）；正式版為 Tauri 版，請從 GitHub Releases 下載。": "Вы используете резервную сборку Electron для разработки и тестирования (не публикуется); официальная версия — Tauri из GitHub Releases.",
+      "更新網址必須是 https（本機測試可用 http://localhost），避免下載連結被竄改。": "URL обновления должен использовать https (http://localhost допустим для локального тестирования), чтобы ссылку загрузки нельзя было подменить.",
+      "下載主機：": "Хост загрузки: ",
+      "。程式不會自動安裝，下載後請自行核對來源": ". Программа не установит его автоматически; после загрузки проверьте источник",
+      "與 SHA-256：": " и SHA-256: ",
+      "（更新資訊未附 SHA-256）": "(SHA-256 в информации об обновлении не указан)",
+      "更新資訊未提供 https 下載連結，已拒絕開啟。": "В информации об обновлении нет ссылки загрузки https; открытие отклонено.",
       "型態": "Тип",
       "填充": "Заливка",
       "填充色彩": "Цвет заливки",

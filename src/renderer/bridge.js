@@ -1,6 +1,6 @@
 /* 繁中 PDF 編輯器：執行環境 bridge。
    同一份 renderer 介面跑在兩種殼層：
-     Electron（fallback 版）：window.api 由 preload.js 提供，本檔不介入。
+     Electron（開發/測試備援，未對外發版）：window.api 由 preload.js 提供。
      Tauri（Rust 後端）：偵測 window.__TAURI__，把 window.api 介面
        對映到 Tauri invoke / dialog / opener plugin，介面操作方式不變。
    v12 全功能支援：Office/網頁轉 PDF、OCR、加密、簽章、簽章驗證、
@@ -684,6 +684,10 @@
     readFont: function () { return readAsset('NotoSansTC-Regular.otf'); },
     readIcc: function () { return readAsset('sRGB.icc'); },
     openExternal: function (url) {
+      // 只允許 http/https/mailto（與 Electron 版一致）：PDF 連結
+      // 註解或被攻陷的 renderer 不得用 file:/自訂 protocol 喚起本機程式
+      if (!/^(https?|mailto):/i.test(String(url || '')))
+        return Promise.reject(new Error('不允許開啟此連結類型'));
       return invoke('plugin:opener|open_url', { url: url, with: null });
     },
     emailDocument: function (opts) {

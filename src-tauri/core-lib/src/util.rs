@@ -346,9 +346,75 @@ pub fn string_to_utf16le_bytes(text: &str) -> Vec<u8> {
     out
 }
 
+/* ---------- renderer 檔案指令守衛 ----------
+   Tauri 自訂 command 不受 capabilities 限制：renderer 任何 JS 都能
+   invoke。正常流程是使用者在對話框選路徑後寫文件，但被攻陷的
+   renderer 可直接指定任意路徑。故寫入拒絕可執行/腳本副檔名與
+   本程式設定檔（覆寫 store 可植入 CAD 路徑/端點，繞過匯入清理），
+   讀取拒絕設定檔（內含加密金鑰與全部偏好）；一般文件/圖片/
+   試算表等輸出不受影響。ADS（file.pdf:evil）一併拒絕。 */
+const BLOCKED_WRITE_EXTS: [&str; 24] = [
+    "exe", "dll", "com", "scr", "msi", "msp", "bat", "cmd", "ps1", "psm1",
+    "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "lnk", "url", "reg",
+    "inf", "sys", "ocx", "cpl",
+];
+
+fn final_component(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+pub fn guard_renderer_write_path(path: &str) -> Result<(), String> {
+    let name = final_component(path.trim());
+    if name.is_empty() || name.contains(':') {
+        return Err("不允許的檔案路徑".into());
+    }
+    if name.eq_ignore_ascii_case("pdf-editor-tw-store.json") {
+        return Err("不允許直接覆寫程式設定檔".into());
+    }
+    // 雙副檔名（a.pdf.exe）與尾隨點/空白（Windows 會剝除）都要擋
+    let trimmed = name.trim_end_matches(['.', ' ']);
+    if let Some(ext) = trimmed.rsplit('.').next() {
+        if trimmed.contains('.')
+            && BLOCKED_WRITE_EXTS
+                .iter()
+                .any(|e| ext.eq_ignore_ascii_case(e))
+        {
+            return Err(format!(
+                "不允許寫入可執行/腳本檔案（.{}）",
+                ext.to_lowercase()
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn guard_renderer_read_path(path: &str) -> Result<(), String> {
+    let name = final_component(path.trim());
+    if name.eq_ignore_ascii_case("pdf-editor-tw-store.json") {
+        return Err("不允許直接讀取程式設定檔".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renderer_path_guards() {
+        for ok in ["C:\\docs\\a.pdf", "/tmp/a.xlsx", "D:\\圖\\b (1).png", "a.dxf"] {
+            assert!(guard_renderer_write_path(ok).is_ok(), "{}", ok);
+        }
+        for bad in [
+            "C:\\Users\\x\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\evil.exe",
+            "a.pdf.exe", "a.BAT", "a.ps1 ", "a.lnk", "doc.pdf:evil",
+            "C:\\data\\pdf-editor-tw-store.json", "PDF-EDITOR-TW-STORE.JSON",
+        ] {
+            assert!(guard_renderer_write_path(bad).is_err(), "{}", bad);
+        }
+        assert!(guard_renderer_read_path("C:\\data\\pdf-editor-tw-store.json").is_err());
+        assert!(guard_renderer_read_path("C:\\docs\\a.pdf").is_ok());
+    }
 
     #[test]
     fn base64_roundtrip() {
