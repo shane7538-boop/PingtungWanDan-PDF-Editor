@@ -1800,7 +1800,10 @@ html[lang="ru"] .rb-sm .rb-label {
    改為同位置（右側全高）浮動覆蓋，不佔版面、不擠壓頁面；
    圖片編輯器右側面板同理浮動，舞台不被擠壓。 */
 #main{position:relative}
-#props{position:absolute;top:0;right:0;bottom:0;z-index:60;flex:none;
+/* wang 2026-12-30：屬性窗格是選取物件時才出現的暫時面板，層級須高於
+   未釘選浮動 AI 面板（z66），否則 AI 面板開著時屬性視窗被整片蓋住、
+   看起來像消失。仍低於編輯文字浮動工具列（z80）與對話框。 */
+#props{position:absolute;top:0;right:0;bottom:0;z-index:70;flex:none;
   box-shadow:-10px 0 28px rgba(10,40,80,.28)}
 body.dark #props{background:var(--panel)}
 #ie-main{position:relative}

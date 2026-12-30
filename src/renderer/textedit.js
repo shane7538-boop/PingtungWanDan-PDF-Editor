@@ -148,6 +148,17 @@ function hideHover() { if (hoverBox) { hoverBox.remove(); hoverBox = null; } }
 function normText(t) {
   return String(t || '').replace(/\u00a0/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
 }
+/* wang 2026-12-30：編輯文字的屬性視窗不見了——編輯既有文字區塊時
+   沒有把該區塊設為選取，右側屬性窗格不出現（或留著上一個物件的
+   舊資料）；編輯完成後新產生的文字區塊也沒被選取，下一次
+   updateProps 就把屬性窗格藏起來。編輯中與完成後都選取該區塊
+   並刷新屬性窗格；刪除時清選取。 */
+function showPropsFor(ann) {
+  if (!ann) return;
+  B.selectedId = ann.id;
+  if (B.multiSel) { B.multiSel.clear(); B.multiSel.add(ann.id); }
+  if (B.updateProps) B.updateProps();
+}
 function commitEditor(save) {
   if (!editor) return;
   const ed = editor;
@@ -167,6 +178,7 @@ function commitEditor(save) {
   if (text === ed.origText && !rectMoved &&
       JSON.stringify(ed.style) === ed.origStyle) {
     B.drawOverlay();
+    if (ed.ann) showPropsFor(ed.ann);
     return;
   }
   if (!ed.ann && !text && !ed.cover) { B.drawOverlay(); return; } // 新增文字沒打字：什麼都不做
@@ -204,23 +216,32 @@ function commitEditor(save) {
     data.arrowSize = ed.style.arrowSize;
     data.leaderStyle = ed.style.leaderStyle;
   }
+  let resultAnn = null;
   if (ed.ann) {
     if (!text && ed.cover === false) {
       // 自己新增的文字框清空 = 刪掉它
       pg.anns = pg.anns.filter(a => a.id !== ed.ann.id);
+      if (B.selectedId === ed.ann.id) {
+        B.selectedId = null;
+        if (B.multiSel) B.multiSel.delete(ed.ann.id);
+        if (B.updateProps) B.updateProps();
+      }
       B.status('文字區塊已刪除');
     } else {
       // 覆蓋原文的區塊清空 = 原文被遮掉（刪除生效），保留空區塊
       Object.assign(ed.ann, data);
+      resultAnn = ed.ann;
       B.status(text ? '文字已更新（另存時舊字真移除）' : '原文區塊已刪除（另存時舊字真移除）');
     }
   } else if (text || ed.cover) {
     // 原文區塊被清空也要建立空的遮蓋區塊，否則「刪掉這段字」毫無作用
-    pg.anns.push(Object.assign({ id: B.newId() }, data));
+    resultAnn = Object.assign({ id: B.newId() }, data);
+    pg.anns.push(resultAnn);
     B.status(text ? '文字區塊已編輯（另存時舊字真移除）' : '原文區塊已刪除（另存時舊字真移除）');
   }
   B.buildAnnotList();
   B.drawOverlay();
+  if (resultAnn) showPropsFor(resultAnn);
   if (ed.onCommit) ed.onCommit(ed.pageIdx);
 }
 
@@ -592,6 +613,10 @@ function openEditor(block, opts) {
   }
   scrollKeep.forEach(({ elm, l, t }) => { elm.scrollLeft = l; elm.scrollTop = t; });
   B.status('原地編輯中：直接打字修改，文字自動換行；Esc 或點外面完成');
+  /* 編輯既有文字區塊：右側屬性窗格同步顯示該區塊（字型/字級/顏色/
+     背景/邊框），不留上一個物件的舊資料。原文區塊尚無註解物件，
+     屬性以浮動工具列為準，完成後產生的區塊會被選取並顯示屬性。 */
+  if (block.ann) showPropsFor(block.ann);
   void pg;
 }
 

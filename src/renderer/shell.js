@@ -482,7 +482,15 @@
     new MutationObserver(() => { if (!aiDock.hidden) cancelAiHide(); })
       .observe(aiDock, { attributes: true, attributeFilter: ['hidden'] });
   }
-  $('#viewer-wrap').addEventListener('mousedown', hideAiDockAuto);
+  /* wang 2026-12-30：編輯文字屬性視窗不見了——未釘選 AI 面板浮在右側
+     蓋住屬性窗格（z66 > 60），且點文件區本應自動收合 AI 面板，但頁面
+     overlay 的 pointerdown preventDefault 會取消相容 mousedown，
+     mousedown 監聽永遠收不到。改 document 捕獲階段 pointerdown，
+     在 overlay stopPropagation 之前判斷是否點在文件區。 */
+  document.addEventListener('pointerdown', (e) => {
+    if (e.target.closest && e.target.closest('#viewer-wrap,#scroll-view,#split-scroll'))
+      hideAiDockAuto();
+  }, true);
   /* 滑過左欄 AI 入口，浮動面板再浮出（不用點）；剛用點的開/關不要被滑過立刻重開 */
   $('#side-tabs').addEventListener('click', (e) => {
     if (e.isTrusted && e.target.closest('button[data-side="ai"]')) aiDockClickAt = Date.now();
@@ -519,7 +527,12 @@
   });
   window.__aiDockPin = { isPinned: () => aiDockPinned,
     setPinned: (v) => { aiDockPinned = !!v; cancelAiHide(); applyAiDockPin(); } };
-  $('#viewer-wrap').addEventListener('mousedown', collapsePaneAuto);
+  /* 同上：左窗格未釘選點文件區收合也改捕獲 pointerdown，
+     mousedown 會被 overlay pointerdown preventDefault 取消。 */
+  document.addEventListener('pointerdown', (e) => {
+    if (e.target.closest && e.target.closest('#viewer-wrap,#scroll-view,#split-scroll'))
+      collapsePaneAuto();
+  }, true);
   /* 未釘選：滑鼠移開左欄＋浮動窗格就自動收合；正在窗格裡打字（搜尋等）不收合，
      焦點離開窗格才收合。滑過左欄圖示，浮動窗格再浮出（不用點）。 */
   sidebar.addEventListener('mouseenter', () => {
