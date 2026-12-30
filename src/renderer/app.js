@@ -1417,6 +1417,10 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
     } else if (drag.kind === 'move') {
       const dx = px - drag.last[0], dy = py - drag.last[1];
       if (dx || dy) {
+        /* #415 選取新建的未編輯圖片沒寫歷史，真的拖動才寫 */
+        if (!drag.moved && drag.ownsHistory === false) {
+          pushHistory(); drag.ownsHistory = true;
+        }
         translateAnn(drag.ann, dx, dy);
         drag.last = [px, py]; drag.moved = true;
         redrawFn();
@@ -2180,6 +2184,9 @@ function drawAnn(ctx, a) {
       drawImageAnn(ctx, a, rotRad);
       break;
     case 'imageedit':
+      /* #415 未編輯：什麼都不畫，原頁面（透明底＋底下標誌/標題）直接
+         透出；先填白框再疊透明圖會變一大塊白底蓋住背景。 */
+      if (window.ImageCore && window.ImageCore.isUneditedImageEdit(a)) break;
       if (a.orig) { ctx.fillStyle = '#fff'; const v0 = pdfToView(a.orig.x, a.orig.y + a.orig.h); ctx.fillRect(v0[0], v0[1], a.orig.w * scale, a.orig.h * scale); }
       if (a.dataUrl) drawImageAnn(ctx, a, rotRad);
       break;
@@ -4282,7 +4289,13 @@ function bindOverlay() {
         if (leaderAnn) {
           selectedId = leaderAnn.id; pushHistory();
           drag = { kind: 'callout-leader', ann: leaderAnn, moved: false };
-        } else if (hit) { pushHistory(); drag = { kind: 'move', ann: hit, last: [px, py], moved: false }; }
+        } else if (hit) {
+          /* #415 點選未編輯既有圖片不寫歷史不標 dirty，真的拖動才寫 */
+          const pristine = window.ImageCore && window.ImageCore.isUneditedImageEdit(hit);
+          if (!pristine) pushHistory();
+          drag = { kind: 'move', ann: hit, last: [px, py], moved: false,
+            ownsHistory: !pristine };
+        }
         else if (tool === 'select') startTextDrag(px, py, 'select', clickCount);
         drawOverlay(); updateProps();
         break;
@@ -4393,6 +4406,9 @@ function bindOverlay() {
     } else if (drag.kind === 'move') {
       const dx = px - drag.last[0], dy = py - drag.last[1];
       if (dx || dy) {
+        if (!drag.moved && drag.ownsHistory === false) {
+          pushHistory(); drag.ownsHistory = true;
+        }
         const targets = multiSel.size && multiSel.has(drag.ann.id)
           ? curPage().anns.filter(a => multiSel.has(a.id)) : [drag.ann];
         targets.forEach(a => translateAnn(a, dx, dy));

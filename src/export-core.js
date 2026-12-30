@@ -12,6 +12,15 @@
     (typeof require !== 'undefined' ? require('./v8-core.js') : null);
   var V9Core = global.V9Core ||
     (typeof require !== 'undefined' ? require('./v9-core.js') : null);
+  /* image-core 在瀏覽器載入順序可能晚於本檔，呼叫時才取 */
+  function imageCore() {
+    return global.ImageCore ||
+      (typeof require !== 'undefined' ? require('./image-core.js') : null);
+  }
+  function isUneditedImageEdit(ann) {
+    var ic = imageCore();
+    return !!(ic && ic.isUneditedImageEdit && ic.isUneditedImageEdit(ann));
+  }
 
   function hexToRgb(PDFLib, hex) {
     if (!/^#?[0-9a-f]{3}([0-9a-f]{3})?$/i.test(String(hex || ''))) return PDFLib.rgb(1, 1, 1);
@@ -1479,7 +1488,8 @@
     var eraseAnns = anns.filter(function (a) {
       return (a.type === 'textblock' && a.cover !== false) || a.type === 'cover';
     });
-    var imageAnns = anns.filter(function (a) { return a.type === 'imageedit' && a.orig && a.dataUrl; });
+    /* #415 未編輯不底層替換 */
+    var imageAnns = anns.filter(function (a) { return a.type === 'imageedit' && a.orig && a.dataUrl && !isUneditedImageEdit(a); });
     var vectorEdits = pg.vectorEdits || [];
     if (!eraseAnns.length && !imageAnns.length && !vectorEdits.length) return result;
     /* Contents 可能是 ref、ref 陣列，或直接串流物件（#151：直接
@@ -1649,7 +1659,7 @@
       var pg0 = opts.pages[idx];
       if (pg0.blank || pg0.imageDataUrl) return;
       var hasImageEdit = (pg0.anns || []).some(function (a) {
-        return a.type === 'imageedit' && a.orig && a.dataUrl;
+        return a.type === 'imageedit' && a.orig && a.dataUrl && !isUneditedImageEdit(a);
       });
       if (hasImageEdit) return;
       if ((pg0.vectorEdits || []).length) return; // 向量改寫改內容串流，不可共享
@@ -1734,6 +1744,7 @@
         }
         if (ann.type === 'link') { if (!opts.flattenAll) linkAnns.push({ ann: ann, page: page }); continue; }
         if (rewrite.replacedAnns.has(ann)) continue;
+        if (isUneditedImageEdit(ann)) continue; // #415 未編輯：不畫白框不疊圖
         try { await drawAnnotation(out, page, ann, { PDFLib: PDFLib, font: font, erased: rewrite.erasedAnns.has(ann) }); }
         catch (e) { skippedAnns++; if (opts.onWarning) opts.onWarning('有註解無法寫入已略過：' + e.message); }
       }

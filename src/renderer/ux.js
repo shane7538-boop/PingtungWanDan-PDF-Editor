@@ -1012,12 +1012,15 @@
       return null;
     }
     const dataUrl = await extractImageDataUrl(hit.page, hit.name);
-    B.pushHistory();
+    /* #415 只是選取既有圖片不算編輯：不 pushHistory（snapshot 會標
+       dirty），記原圖指紋供未編輯判定；真的拖曳移動時才寫歷史。 */
     const ann = {
       id: Date.now() + Math.random(), type: 'imageedit',
       x: hit.x, y: hit.y, w: hit.w, h: hit.h,
       orig: { x: hit.x, y: hit.y, w: hit.w, h: hit.h },
-      dataUrl, opacity: 1, rotation: 0
+      dataUrl, opacity: 1, rotation: 0,
+      origDataHash: dataUrl && window.ImageCore
+        ? window.ImageCore.dataUrlHash(dataUrl) : null
     };
     page.anns.push(ann);
     B.selectedId = ann.id; B.multiSel.clear(); B.multiSel.add(ann.id);
@@ -1030,7 +1033,7 @@
       window.ImageEditor.open(ann, opts.onCommit);
       return { ann, created: true };
     }
-    armDrag(ann, true);
+    armDrag(ann, false);
     return { ann, created: true };
   }
   async function editObjectAt(e, pending, openEditor) {
