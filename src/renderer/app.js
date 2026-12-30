@@ -16,7 +16,13 @@ let sources = [], pages = [], current = 0, formValues = {}, metadata = { title: 
 let extras = freshExtras();
 let undoStack = [], redoStack = [];
 let scale = 1.2, tool = 'select', selectedId = null, multiSel = new Set();
-let selectedVector = null; // {pageIdx, shape} 既有向量線條選取（頁面控制點）
+let selectedVector = null; // {pageIdx, shape} 主要選取（控制點/屬性面板）
+let selectedVectors = []; // #430 多選：[{pageIdx, shape}]，含線條與箭頭等既有向量
+function vectorSelectionList() { return selectedVectors.slice(); }
+function setVectorSelection(list) {
+  selectedVectors = (list || []).filter(x => x && x.shape);
+  selectedVector = selectedVectors.length ? selectedVectors[selectedVectors.length - 1] : null;
+}
 let calloutStyleName = '紅色'; // #60 標註樣式庫目前選取
 let calloutArrowStyle = 'solid'; // #94 標註箭頭樣式預設（樣式庫/屬性同步）
 let calloutArrowSize = 1;
@@ -1139,14 +1145,18 @@ function registeredVectorShape(pg, index) {
   return m ? m.get(index) : null;
 }
 const vectorShapeLoading = new WeakSet();
+const vectorShapesLoaded = new WeakSet();
 function ensureVectorShapes(pg) {
   if (!pg || pg.blank || pg.imageDataUrl || !window.V8Layer || !window.V8Core) return;
   if (!(pg.vectorEdits || []).length || vectorShapeLoading.has(pg)) return;
-  if ((pg.vectorEdits || []).every(e => registeredVectorShape(pg, e.index))) return;
+  /* #430 需要整頁形狀才能在遮罩後重繪交叉線/箭頭，只登記已編輯的
+     形狀不夠；整頁載入過一次就不再重載。 */
+  if (vectorShapesLoaded.has(pg)) return;
   vectorShapeLoading.add(pg);
   window.V8Layer.pageContentString(pg).then(content => {
     (window.V8Core.buildContentTree(content).shapes || [])
       .forEach(sh => registerVectorShape(pg, sh));
+    vectorShapesLoaded.add(pg);
     vectorShapeLoading.delete(pg);
     drawOverlay();
   }).catch(() => vectorShapeLoading.delete(pg));
@@ -1159,10 +1169,14 @@ function vectorEditActive(edit) {
     (edit.scaleX != null && edit.scaleX !== 1) ||
     (edit.scaleY != null && edit.scaleY !== 1));
 }
-function vectorDragHit(px, py) {
-  if (!selectedVector || selectedVector.pageIdx !== current) return false;
-  const pg = curPage(); if (!pg) return false;
-  const sh = selectedVector.shape, edit = vectorEditOf(pg, sh.index);
+function vectorDragHit(px, py, onlyShape) {
+  const list = onlyShape ? [{ pageIdx: current, shape: onlyShape }]
+    : selectedVectors.filter(x => x.pageIdx === current);
+  return list.some(x => vectorDragHitShape(px, py, x.shape));
+}
+function vectorDragHitShape(px, py, sh) {
+  const pg = curPage(); if (!pg || !sh) return false;
+  const edit = vectorEditOf(pg, sh.index);
   const b = vectorBBox(sh, edit);
   const tol = 10 / Math.max(scale, 0.5);
   if (px < b.x - tol || px > b.x + b.w + tol ||
@@ -1254,10 +1268,13 @@ async function pickVectorNear(idx, px, py, scaleVal) {
      改解析完整串流並快取，避免每次點擊重解析。 */
   const key = pg.src + ':' + pg.srcIndex + ':' + content.length;
   let shapes = vectorShapeCache.get(key);
+  if (shapes) { shapes.forEach(sh => registerVectorShape(pg, sh)); vectorShapesLoaded.add(pg); }
   if (!shapes) {
     shapes = window.V8Core.buildContentTree(content).shapes || [];
     if (vectorShapeCache.size > 8) vectorShapeCache.clear();
     vectorShapeCache.set(key, shapes);
+    shapes.forEach(sh => registerVectorShape(pg, sh));
+    vectorShapesLoaded.add(pg);
   }
   /* 細線容差放大到螢幕 10px，且取距離最近的一條：
      舊版 5px 且取最上層，CAD 細線/箭頭很容易點偏或被長線搶走。 */
@@ -1273,11 +1290,24 @@ async function pickVectorAt(idx, px, py, scaleVal) {
   const hit = await pickVectorNear(idx, px, py, scaleVal);
   return hit ? hit.shape : null;
 }
-function selectVector(pageIdx, shape) {
-  selectedVector = shape ? { pageIdx, shape } : null;
-  if (shape) { selectedId = null; multiSel.clear(); registerVectorShape(pages[pageIdx], shape); }
+function selectVector(pageIdx, shape, opts) {
+  opts = opts || {};
+  if (!shape) { setVectorSelection([]); }
+  else if (opts.additive) {
+    /* #430 Shift/Ctrl 點選加入/取消多選，線與箭頭一起移動 */
+    const exists = selectedVectors.some(x => x.pageIdx === pageIdx && x.shape.index === shape.index);
+    setVectorSelection(exists
+      ? selectedVectors.filter(x => !(x.pageIdx === pageIdx && x.shape.index === shape.index))
+      : selectedVectors.filter(x => x.pageIdx === pageIdx).concat([{ pageIdx, shape }]));
+    registerVectorShape(pages[pageIdx], shape);
+  } else {
+    setVectorSelection([{ pageIdx, shape }]);
+    selectedId = null; multiSel.clear();
+    registerVectorShape(pages[pageIdx], shape);
+  }
   drawOverlay();
   if (typeof updateProps === 'function') updateProps();
+  return selectedVectors.length;
 }
 function rgbArrHex(c) {
   if (!c) return '#000000';
@@ -1311,50 +1341,85 @@ function traceVectorPath(ctx, sh, edit) {
     else if (seg.op === 'v' || seg.op === 'y') ctx.lineTo(pts[pts.length - 1][0], pts[pts.length - 1][1]);
   }
 }
-/* #406 編輯預覽：先以頁面底色遮住原路徑（移走/刪除背景無殘留），
-   再以實際顏色與粗細畫編輯後路徑；存檔真改寫內容串流，遮罩只是預覽，
-   與原線交叉的其他線條在預覽中可能暫被遮住，存檔後仍在。 */
-function drawVectorEditPreview(ctx, sh, edit) {
-  ctx.save();
-  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+/* #406/#430 編輯預覽：遮住原路徑後，必須重繪與原路徑相交的
+   其他既有向量（交叉線、箭頭），否則白色遮罩會把它們切出缺口，
+   看起來像斷掉。順序：先遮全部已編輯原路徑 → 重繪未編輯的相交
+   形狀 → 畫全部編輯後路徑。存檔真改寫內容串流，遮罩只是預覽。 */
+function drawVectorShapeAppearance(ctx, sh, edit) {
+  const e = edit || {};
+  if (e.delete) return;
+  traceVectorPath(ctx, sh, e);
+  ctx.globalAlpha = e.opacity != null ? e.opacity
+    : (sh.opacity != null ? sh.opacity : 1);
+  ctx.fillStyle = e.fill || rgbArrHex(sh.fill);
+  ctx.strokeStyle = e.stroke || rgbArrHex(sh.stroke);
+  ctx.lineWidth = Math.max(0.5,
+    (e.lineWidth != null ? e.lineWidth : (sh.lineWidth || 1)) * scale);
+  if (sh.dash && sh.dash.array && sh.dash.array.length)
+    ctx.setLineDash(sh.dash.array.map(v => v * scale));
+  else ctx.setLineDash([]);
+  const paint = e.paint || sh.paint;
+  if (paint !== 'stroke') ctx.fill();
+  if (paint !== 'fill') ctx.stroke();
+  ctx.globalAlpha = 1;
+}
+function maskVectorOriginal(ctx, sh) {
   traceVectorPath(ctx, sh, null);
   ctx.fillStyle = '#ffffff'; ctx.strokeStyle = '#ffffff';
-  ctx.lineWidth = Math.max(3, (sh.lineWidth || 1) * scale + 3);
+  /* 精確寬度＋1px 抗鋸齒即可；舊版至少 3px 且再 +3px，
+     細交叉線被切掉的缺口比原線還寬。 */
+  ctx.lineWidth = Math.max(1, (sh.lineWidth || 1) * scale + 1);
   ctx.setLineDash([]);
   if (sh.paint !== 'stroke') ctx.fill();
   ctx.stroke();
-  if (!edit.delete) {
-    traceVectorPath(ctx, sh, edit);
-    ctx.globalAlpha = edit.opacity != null ? edit.opacity
-      : (sh.opacity != null ? sh.opacity : 1);
-    ctx.fillStyle = edit.fill || rgbArrHex(sh.fill);
-    ctx.strokeStyle = edit.stroke || rgbArrHex(sh.stroke);
-    ctx.lineWidth = Math.max(0.5,
-      (edit.lineWidth != null ? edit.lineWidth : (sh.lineWidth || 1)) * scale);
-    if (sh.dash && sh.dash.array && sh.dash.array.length)
-      ctx.setLineDash(sh.dash.array.map(v => v * scale));
-    const paint = edit.paint || sh.paint;
-    if (paint !== 'stroke') ctx.fill();
-    if (paint !== 'fill') ctx.stroke();
-  }
+}
+function drawVectorEditPreview(ctx, sh, edit) {
+  ctx.save();
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  maskVectorOriginal(ctx, sh);
+  drawVectorShapeAppearance(ctx, sh, edit);
   ctx.restore();
 }
 function drawVectorEditsPreview(ctx) {
   const pg = curPage(); if (!pg) return;
   ensureVectorShapes(pg);
+  const items = [];
   for (const edit of (pg.vectorEdits || [])) {
     if (!vectorEditActive(edit)) continue;
     const sh = registeredVectorShape(pg, edit.index) ||
       (selectedVector && selectedVector.pageIdx === current &&
         selectedVector.shape.index === edit.index ? selectedVector.shape : null);
-    if (sh) drawVectorEditPreview(ctx, sh, edit);
+    if (sh) items.push({ sh, edit });
   }
+  if (!items.length) return;
+  ctx.save();
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  items.forEach(it => maskVectorOriginal(ctx, it.sh));
+  const editedIdx = new Set(items.map(it => it.sh.index));
+  const reg = vectorShapeRegistry.get(pg);
+  if (reg) {
+    for (const other of reg.values()) {
+      if (editedIdx.has(other.index) || !other.bbox) continue;
+      const hit = items.some(it => {
+        const a = it.sh.bbox || [0, 0, 0, 0], b = other.bbox;
+        const pad = Math.max(it.sh.lineWidth || 1, other.lineWidth || 1) + 2;
+        return b[0] <= a[0] + a[2] + pad && b[0] + b[2] >= a[0] - pad &&
+               b[1] <= a[1] + a[3] + pad && b[1] + b[3] >= a[1] - pad;
+      });
+      if (hit) drawVectorShapeAppearance(ctx, other, null);
+    }
+  }
+  items.forEach(it => drawVectorShapeAppearance(ctx, it.sh, it.edit));
+  ctx.restore();
 }
 function drawVectorSelection(ctx) {
-  if (!selectedVector || selectedVector.pageIdx !== current) return;
-  const pg = curPage(), sh = selectedVector.shape;
-  const edit = vectorEditOf(pg, sh.index);
+  const list = selectedVectors.filter(x => x.pageIdx === current);
+  if (!list.length) return;
+  const pg = curPage();
   ctx.save();
+  for (const item of list) {
+  const sh = item.shape;
+  const edit = vectorEditOf(pg, sh.index);
   /* #406 比照參考影片：只畫細高亮（固定 2px 半透明藍）＋端點/中點
      小圓點，不畫大外框、不以原始線寬畫粗藍線蓋住原圖；已編輯路徑
      由 drawVectorEditsPreview 以實際顏色/粗細呈現，高亮仍疊在其上。 */
@@ -1365,7 +1430,9 @@ function drawVectorSelection(ctx) {
   ctx.setLineDash(edit.delete ? [6, 4] : []);
   if ((edit.paint || sh.paint) !== 'stroke') ctx.fill();
   ctx.stroke();
+  }
   ctx.setLineDash([]);
+  const sh = selectedVector.shape, edit = vectorEditOf(pg, sh.index);
   for (const h of vectorHandles(sh, edit)) {
     const v = pdfToView(h.x, h.y);
     ctx.beginPath(); ctx.arc(v[0], v[1], 4.5, 0, Math.PI * 2);
@@ -1385,7 +1452,13 @@ async function smartEditObjectAt(idx, px, py, ctx) {
   // 1. 優先偵測既有註解（圖片註解亦在此，維持拖曳）
   const annHit = hitTestPage(idx, px, py);
   if (annHit) {
-    selectedVector = null;
+    if (ctx.additive) {
+      if (multiSel.has(annHit.id)) multiSel.delete(annHit.id); else multiSel.add(annHit.id);
+      selectedId = annHit.id;
+      status('已多選 ' + (selectedVectors.length + multiSel.size) + ' 個物件，拖曳任一個一起移動');
+      return { kind: 'ann', ann: annHit, created: false, additive: true };
+    }
+    setVectorSelection([]);
     selectedId = annHit.id; multiSel.clear(); multiSel.add(annHit.id);
     status('已選取既有物件（' + (ANN_LABEL[annHit.type] || annHit.type) + '），可按住拖曳移動');
     return { kind: 'ann', ann: annHit, created: false };
@@ -1401,13 +1474,13 @@ async function smartEditObjectAt(idx, px, py, ctx) {
         status('這條路徑含裁切效果，目前只能看不能改（避免改寫後裁切消失）');
         return { kind: 'vector-clip', shape: hitShape };
       }
-      selectVector(idx, hitShape);
+      selectVector(idx, hitShape, { additive: !!ctx.additive });
       showSide('content');
       await window.V8Layer.buildContentTreePane(idx);
       window.V8Layer.renderShapeEditor(pg, hitShape);
       drawOverlay();
       status('已選取向量線條／形狀 #' + (hitShape.index + 1) +
-        '：拖曳移動、拉控制點縮放、拖節點改端點、Delete 刪除，右側屬性面板改色/邊框寬度即時生效');
+        '：拖曳移動、拉控制點縮放、拖節點改端點、Delete 刪除，Shift/Ctrl 點選多條線/箭頭一起移動，右側屬性面板改色/邊框寬度即時生效');
       return { kind: 'vector', shape: hitShape };
     }
   }
@@ -1434,7 +1507,7 @@ async function smartEditObjectAt(idx, px, py, ctx) {
           status('這條路徑含裁切效果，目前只能看不能改（避免改寫後裁切消失）');
           return { kind: 'vector-clip', shape: hitShape };
         }
-        selectVector(idx, hitShape);
+        selectVector(idx, hitShape, { additive: !!ctx.additive });
         showSide('content');
         await window.V8Layer.buildContentTreePane(idx);
         window.V8Layer.renderShapeEditor(pg, hitShape);
@@ -1485,6 +1558,7 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
       document.addEventListener('pointerup', onUp);
       const res = wasTool === 'editobjects'
         ? await smartEditObjectAt(idx, px, py, {
+            additive: !!(e.shiftKey || e.ctrlKey || e.metaKey),
             holder: holderFn(), scaleVal: scale,
             clientX: e.clientX, clientY: e.clientY, onCommit: () => redrawFn()
           })
@@ -1493,7 +1567,7 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
                 { openEditor: true, onCommit: () => redrawFn() })
             : null);
       redrawFn(); updateProps();
-      if (res && res.ann && wasTool === 'editobjects' && down) {
+      if (res && res.ann && !res.additive && wasTool === 'editobjects' && down) {
         if (!res.created) pushHistory();
         drag = { kind: 'move', ann: res.ann, last: [px, py], moved: false, idx,
           ownsHistory: !res.created };
@@ -3368,7 +3442,9 @@ function updateVectorProps() {
   const b = vectorBBox(sh, edit);
   panel.hidden = false;
   const badge = document.querySelector('.props-badge');
-  if (badge) badge.textContent = '既有向量線條／形狀 #' + (sh.index + 1);
+  if (badge) badge.textContent = selectedVectors.length > 1
+    ? '已多選 ' + selectedVectors.length + ' 個線條／箭頭（主要 #' + (sh.index + 1) + '）'
+    : '既有向量線條／形狀 #' + (sh.index + 1);
   const sec = t => '<div class="props-sec">' + t + '</div>';
   const prow = (label, inner) =>
     '<div class="row"><label>' + label + '</label><div class="props-ctl">' + inner + '</div></div>';
@@ -3400,7 +3476,7 @@ function updateVectorProps() {
       '<input id="vprop-geo-w" type="number" step="1" min="1" value="' + Math.round(b.w) + '">',
       '<input id="vprop-geo-h" type="number" step="1" min="1" value="' + Math.round(b.h) + '">')) +
     '<p class="hint">拖端點改形狀、拖中點或線身移動；改色/寬度即時生效，' +
-    '取消選取不回復，存檔真改寫，Ctrl+Z 可復原。</p>' +
+    'Shift/Ctrl 點選可多選線條與箭頭一起拖移；取消選取不回復，存檔真改寫，Ctrl+Z 可復原。</p>' +
     '<div class="props-foot"><button id="vprop-clear">取消編輯</button>' +
     '<button id="vprop-delete">刪除</button></div>';
   let pushed = false;
@@ -3452,7 +3528,10 @@ function updateVectorProps() {
         patch.dy = (cur.dy || 0) + ((isFinite(ny) ? ny : bb.y) - bb.y);
       }
     } else return;
-    applyVectorEdit(selectedVector.pageIdx, sh, patch);
+    const styleKeys = ['stroke', 'fill', 'paint', 'lineWidth', 'opacity'];
+    if (selectedVectors.length > 1 && Object.keys(patch).every(k => styleKeys.includes(k))) {
+      selectedVectors.forEach(x => applyVectorEdit(x.pageIdx, x.shape, patch));
+    } else applyVectorEdit(selectedVector.pageIdx, sh, patch);
     drawOverlay(); syncLeft();
     status('向量線條 #' + (sh.index + 1) + ' 已即時更新（原處無殘留），存檔時真改寫');
   };
@@ -4656,7 +4735,7 @@ function bindOverlay() {
         'polygon', 'polyline'].includes(tool) && vectorDragHit(px, py)) return;
     switch (tool) {
       case 'select': case 'editannot': {
-        if (tool === 'select' && !e.shiftKey) selectedVector = null;
+        if (tool === 'select' && !e.shiftKey && !e.ctrlKey && !e.metaKey) setVectorSelection([]);
         const hit = hitTest(px, py);
         if (e.shiftKey && hit) {
           if (multiSel.has(hit.id)) multiSel.delete(hit.id); else multiSel.add(hit.id);
@@ -5800,11 +5879,21 @@ async function deleteSelected() {
     window.TextEdit.deleteEditing();
     return;
   }
-  if (selectedVector && pages[selectedVector.pageIdx]) {
+  if (selectedVectors.length || multiSel.size) {
     pushHistory();
-    applyVectorEdit(selectedVector.pageIdx, selectedVector.shape, { delete: true });
-    status('向量線條已刪除（原處無殘留預覽），存檔時真移除；Ctrl+Z 可復原');
-    drawOverlay(); return;
+    const nVec = selectedVectors.length;
+    selectedVectors.forEach(x => {
+      if (pages[x.pageIdx]) applyVectorEdit(x.pageIdx, x.shape, { delete: true });
+    });
+    if (multiSel.size) {
+      const ids = new Set(multiSel);
+      pages.forEach(pg => { pg.anns = pg.anns.filter(a => !ids.has(a.id)); });
+      selectedId = null; multiSel.clear(); buildAnnotList(); buildFormPanel();
+    }
+    setVectorSelection([]);
+    status('已刪除 ' + nVec + ' 個向量線條／箭頭' + (multiSel.size ? '' : '') +
+      '（原處無殘留預覽），存檔時真移除；Ctrl+Z 可復原');
+    drawOverlay(); updateProps(); return;
   }
   if (!pages.length || (selectedId == null && !multiSel.size)) { status('請先用「選取」點選一個註解'); return; }
   if (store.prefs && store.prefs.confirmDelete) {
@@ -10188,7 +10277,7 @@ function bindUI() {
     else if (e.key === '-') setScale(scale / 1.2);
     else if (e.key === 'Delete' || e.key === 'Backspace') deleteSelected();
     else if (e.key === 'Escape') {
-      pendingPlace = null; selectedId = null; multiSel.clear(); selectedVector = null;
+      pendingPlace = null; selectedId = null; multiSel.clear(); setVectorSelection([]);
       polyPoints = null; draftAnn = null;
       clearTextSelection();
       drawOverlay(); updateProps();
@@ -10301,8 +10390,9 @@ window.AppBridge = {
   get tool() { return tool; },
   get selectedId() { return selectedId; },
   get selectedVector() { return selectedVector; },
-  set selectedVector(v) { selectedVector = v; },
-  vectorEditOf, vectorBBox, applyVectorEdit, pickVectorAt, pickVectorNear, selectVector, vectorDragHit, vectorHandles, vectorDisplayPoint,
+  set selectedVector(v) { setVectorSelection(v ? [v] : []); },
+  get selectedVectors() { return vectorSelectionList(); },
+  vectorEditOf, vectorBBox, applyVectorEdit, pickVectorAt, pickVectorNear, selectVector, vectorDragHit, vectorHandles, vectorDisplayPoint, translateAnn,
   set selectedId(v) { selectedId = v; },
   get multiSel() { return multiSel; },
   get undoStack() { return undoStack; },

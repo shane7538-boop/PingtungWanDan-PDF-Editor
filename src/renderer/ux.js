@@ -607,16 +607,23 @@
       if (copyItem) copyItem.fn();
       return;
     }
-    if (B.selectedVector && e.key.startsWith('Arrow')) {
+    if ((B.selectedVectors || []).length && e.key.startsWith('Arrow')) {
       e.preventDefault();
       const step = e.shiftKey ? 10 : 1;
-      const sv = B.selectedVector, pg = B.pages[sv.pageIdx];
-      const cur = B.vectorEditOf(pg, sv.shape.index);
+      const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+      const dy = e.key === 'ArrowUp' ? step : e.key === 'ArrowDown' ? -step : 0;
       B.pushHistory();
-      B.applyVectorEdit(sv.pageIdx, sv.shape, {
-        dx: (cur.dx || 0) + (e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0),
-        dy: (cur.dy || 0) + (e.key === 'ArrowUp' ? step : e.key === 'ArrowDown' ? -step : 0) });
-      B.drawOverlay(); return;
+      /* #430 方向鍵一次移動整組多選（線+箭頭+已多選註解） */
+      B.selectedVectors.forEach(sv => {
+        const cur = B.vectorEditOf(B.pages[sv.pageIdx], sv.shape.index);
+        B.applyVectorEdit(sv.pageIdx, sv.shape, {
+          dx: (cur.dx || 0) + dx, dy: (cur.dy || 0) + dy });
+      });
+      const page = B.pages && B.pages[B.current];
+      if (page && B.multiSel.size)
+        (page.anns || []).filter(x => B.multiSel.has(x.id))
+          .forEach(x => translate(x, dx, dy));
+      B.drawOverlay(); drawHandles(); return;
     }
     if (a && e.key.startsWith('Arrow')) {
       e.preventDefault();
@@ -703,6 +710,16 @@
         : (p0.x>=b.x-tol && p0.x<=b.x+b.w+tol && p0.y>=b.y-tol && p0.y<=b.y+b.h+tol);
       if (hitDir || inside) {
         e.preventDefault(); e.stopPropagation();
+        const additiveAtDown = !!(e.shiftKey || e.ctrlKey || e.metaKey);
+        const hitItem = (B.selectedVectors || []).find(x =>
+          B.vectorDragHit && B.vectorDragHit(p0.x, p0.y, x.shape)) || sv;
+        /* #430 整組快照：拖任一已選線/箭頭，全部同量移動；
+           已多選的註解（箭頭標註等）也一起。 */
+        const group = (B.selectedVectors || []).map(x => ({
+          pageIdx: x.pageIdx, shape: x.shape,
+          edit0: B.vectorEditOf(B.pages[x.pageIdx], x.shape.index) }));
+        const groupAnns = (pg.anns || []).filter(x => B.multiSel.has(x.id));
+        let lastDelta = [0, 0];
         let pushed = false;
         const move = ev => {
           const p = pdfPoint(ev);
@@ -741,13 +758,28 @@
                 ny + (q[1] + (edit0.dy || 0) - bb0.y) * ky - (edit0.dy || 0)]) };
             } else patch = { dx, dy, scaleX:sx, scaleY:sy };
           }
-          B.applyVectorEdit(sv.pageIdx, sh, patch);
+          if (!hitDir && group.length + groupAnns.length > 1) {
+            const ddx = p.x - p0.x, ddy = p.y - p0.y;
+            group.forEach(g => B.applyVectorEdit(g.pageIdx, g.shape, {
+              dx: (g.edit0.dx || 0) + ddx, dy: (g.edit0.dy || 0) + ddy }));
+            groupAnns.forEach(x => translate(x, ddx - lastDelta[0], ddy - lastDelta[1]));
+            lastDelta = [ddx, ddy];
+          } else B.applyVectorEdit(sv.pageIdx, sh, patch);
           B.drawOverlay();
         };
         const up = () => { document.removeEventListener('pointermove',move);
-          document.removeEventListener('pointerup',up); B.drawOverlay();
+          document.removeEventListener('pointerup',up);
+          if (!pushed && additiveAtDown && !hitDir) {
+            /* Shift/Ctrl 點已選物件但沒拖動＝取消該物件多選 */
+            B.selectVector(hitItem.pageIdx, hitItem.shape, { additive: true });
+            B.status('已多選 ' + ((B.selectedVectors || []).length + B.multiSel.size) +
+              ' 個物件，拖曳任一個一起移動');
+          }
+          B.drawOverlay();
           if (B.updateProps) B.updateProps();
-          if (pushed) B.status('向量線條已移動/調整（原處無殘留），存檔時真改寫內容串流'); };
+          if (pushed) B.status(group.length + groupAnns.length > 1 && !hitDir
+            ? '已一起移動 ' + (group.length + groupAnns.length) + ' 個物件，存檔時真改寫內容串流'
+            : '向量線條已移動/調整（原處無殘留），存檔時真改寫內容串流'); };
         document.addEventListener('pointermove',move);
         document.addEventListener('pointerup',up);
         return;
@@ -757,17 +789,20 @@
     // #378：wang 用一般選取點 CAD 線沒反應，舊版只有編輯內容工具能選。
     if ((SHAPE_TOOLS.includes(B.tool) || B.tool === 'select') && B.pickVectorAt) {
       const start = { x:e.clientX, y:e.clientY }, p0 = pdfPoint(e);
+      const additive = !!(e.shiftKey || e.ctrlKey || e.metaKey);
       const up = async ev => {
         document.removeEventListener('pointerup',up);
         if (Math.hypot(ev.clientX-start.x,ev.clientY-start.y)>4) return;
         try {
           const sh = await B.pickVectorAt(B.current,p0.x,p0.y,B.scale);
           if (sh && !sh.hasClip) {
-            B.selectVector(B.current,sh);
+            B.selectVector(B.current,sh,{ additive });
             if (window.V8Layer) { B.showSide('content');
               await window.V8Layer.buildContentTreePane(B.current);
               window.V8Layer.renderShapeEditor(B.pages[B.current],sh); B.drawOverlay(); }
-            B.status('已選取既有向量形狀：拖端點改形狀、拖中點/線身移動、右側改色/邊框寬度、Delete 刪除');
+            B.status((B.selectedVectors || []).length > 1
+              ? '已多選 ' + B.selectedVectors.length + ' 個線條／箭頭：拖曳任一個一起移動，Shift/Ctrl 點選增減'
+              : '已選取既有向量形狀：拖端點改形狀、拖中點/線身移動、Shift/Ctrl 點選多條線/箭頭一起移動、Delete 刪除');
           }
         } catch(err) {}
       };

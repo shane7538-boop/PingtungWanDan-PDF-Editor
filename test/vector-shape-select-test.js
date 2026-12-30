@@ -59,6 +59,13 @@ check('#406 選取工具可拖線條',ux.includes("B.tool === 'select'")&&
   app.includes('vectorDragHit(px, py)'));
 const v8js=fs.readFileSync(__dirname+'/../src/renderer/v8.js','utf8');
 check('#406 內容窗格不截斷串流',!v8js.includes('content.slice(0, limit)'));
+check('#430 遮罩後重繪交叉向量',app.includes('maskVectorOriginal')&&
+  app.includes('drawVectorShapeAppearance(ctx, other, null)'));
+check('#430 遮罩精確寬度',app.includes('(sh.lineWidth || 1) * scale + 1')&&
+  !app.includes('(sh.lineWidth || 1) * scale + 3'));
+check('#430 多選狀態與增減',app.includes('selectedVectors')&&
+  app.includes('opts.additive')&&ux.includes('additiveAtDown'));
+check('#430 整組拖移',ux.includes('groupAnns')&&ux.includes('整組快照'));
 console.log(pass+' pass, '+fail+' fail');
 process.exit(fail?1:0);
 // #378 CAD 細線命中：距離判定/最近優先/不截斷/選取工具/節點
