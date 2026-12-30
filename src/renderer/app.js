@@ -2367,9 +2367,18 @@ function drawAnn(ctx, a) {
       break;
     case 'imageedit':
       /* #415 未編輯：什麼都不畫，原頁面（透明底＋底下標誌/標題）直接
-         透出；先填白框再疊透明圖會變一大塊白底蓋住背景。 */
+         透出；先填白框再疊透明圖會變一大塊白底蓋住背景。
+         已編輯／移動：以選取時重建的真實背景遮原圖，不填白框；
+         背景尚未擷取完成時寧可不遮，也不出現白底方框（僅舊資料
+         且確定原圖不透明時才保留白填色備援）。 */
       if (window.ImageCore && window.ImageCore.isUneditedImageEdit(a)) break;
-      if (a.orig) { ctx.fillStyle = '#fff'; const v0 = pdfToView(a.orig.x, a.orig.y + a.orig.h); ctx.fillRect(v0[0], v0[1], a.orig.w * scale, a.orig.h * scale); }
+      if (a.bgPatch) {
+        const r = a.bgPatchRect || a.orig;
+        if (r) drawDataUrlRect(ctx, a.bgPatch, r);
+      } else if (a.orig && a.origHasAlpha === false) {
+        ctx.fillStyle = '#fff'; const v0 = pdfToView(a.orig.x, a.orig.y + a.orig.h);
+        ctx.fillRect(v0[0], v0[1], a.orig.w * scale, a.orig.h * scale);
+      }
       if (a.dataUrl) drawImageAnn(ctx, a, rotRad);
       break;
     case 'barcode': {
@@ -2402,6 +2411,19 @@ function drawAnn(ctx, a) {
     }
   }
   ctx.restore();
+}
+function drawDataUrlRect(ctx, dataUrl, r) {
+  let img = imgCache.get(dataUrl);
+  if (!img) {
+    img = new Image();
+    img.onload = () => drawOverlay();
+    img.src = dataUrl;
+    imgCache.set(dataUrl, img);
+  }
+  if (img.complete && img.naturalWidth) {
+    const v = pdfToView(r.x, r.y + r.h);
+    ctx.drawImage(img, v[0], v[1], r.w * scale, r.h * scale);
+  }
 }
 function drawImageAnn(ctx, a, rotRad) {
   let img = imgCache.get(a.dataUrl);
