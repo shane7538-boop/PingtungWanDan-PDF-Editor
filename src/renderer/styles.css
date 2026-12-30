@@ -2627,3 +2627,40 @@ body.rb-fit-3 .rb-lg.office-convert-btn{min-width:76px}
 .resize-modes button.on{background:var(--accent);color:var(--on-accent);border-color:var(--accent);font-weight:700}
 /* 視窗本身很窄時左欄仍固定，預覽縮小，不擠亂選項（#401） */
 @media (max-width:900px){.resize-settings{flex-basis:400px;width:400px}.cs-settings{flex-basis:360px;width:360px}}
+
+/* ===== AI 結果面板浮動視窗化（#414，wang 任務5）=====
+   拖標題列移動、四邊＋四角拉伸、內容等比例縮放（--ai-scale 由
+   shell.js 依面積比例計算 0.8–1.5，zoom 讓按鈕/頁籤/文字一起縮放
+   不跑版）、最大化/還原方框鈕＋關閉×、位置大小記住。
+   釘選停靠與未擺放浮動（貼右全高、自動收合）維持 #333 行為；
+   擺放成視窗後圓角＋全邊框＋陰影，像一般視窗。 */
+#ai-dock{position:relative}
+#ai-dock-head{cursor:move;user-select:none;touch-action:none}
+#ai-dock-head button{cursor:pointer}
+#ai-dock-max{border:1px solid transparent;background:transparent;border-radius:8px;
+  padding:3px 5px;color:var(--muted);display:inline-flex}
+#ai-dock-max:hover{background:var(--btn-hover)}
+#ai-dock .ai-win-ic-restore{display:none}
+#ai-dock.ai-maximized .ai-win-ic-max{display:none}
+#ai-dock.ai-maximized .ai-win-ic-restore{display:block}
+#ai-dock.ai-window{position:absolute;z-index:66;min-width:0;overflow:hidden;
+  border:1px solid var(--border);border-radius:12px;
+  box-shadow:0 18px 48px rgba(10,40,80,.38)}
+#ai-dock.ai-window.ai-maximized{border-radius:0;border-left:none;border-right:none;
+  box-shadow:none}
+#ai-dock.ai-window #ai-dock-head>span{
+  font-size:calc(15px * var(--ai-scale,1))}
+#ai-dock.ai-window #ai-dock-body{zoom:var(--ai-scale,1)}
+/* 四邊＋四角拉伸把手：邊 7px、角 14px，最大化時停用 */
+.ai-win-resize{position:absolute;z-index:8;touch-action:none}
+.ai-win-resize-n{top:0;left:14px;right:14px;height:7px;cursor:ns-resize}
+.ai-win-resize-s{bottom:0;left:14px;right:14px;height:7px;cursor:ns-resize}
+.ai-win-resize-e{right:0;top:14px;bottom:14px;width:7px;cursor:ew-resize}
+.ai-win-resize-w{left:0;top:14px;bottom:14px;width:7px;cursor:ew-resize}
+.ai-win-resize-ne{top:0;right:0;width:14px;height:14px;cursor:nesw-resize}
+.ai-win-resize-nw{top:0;left:0;width:14px;height:14px;cursor:nwse-resize}
+.ai-win-resize-se{bottom:0;right:0;width:14px;height:14px;cursor:nwse-resize}
+.ai-win-resize-sw{bottom:0;left:0;width:14px;height:14px;cursor:nesw-resize}
+#ai-dock.ai-maximized .ai-win-resize{display:none}
+body.ai-win-dragging{user-select:none}
+body.ai-win-dragging iframe{pointer-events:none}

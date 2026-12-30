@@ -54,7 +54,8 @@ check('打字中/操作中不收合（焦點在輸入欄或對話框開著）',
   shell.includes('function aiDockBusy()') &&
   shell.includes('/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)') &&
   shell.includes("const modal = $('#modal-back')") &&
-  shell.includes('if (aiDockPinned || !aiDock || aiDock.hidden || aiDockBusy()) return;'));
+  /* #414：已擺放浮動視窗/拖移中同樣不自動收合，未擺放浮動照舊 */
+  shell.includes('if (aiDockPinned || aiWinPlaced() || aiWinOp || !aiDock || aiDock.hidden || aiDockBusy()) return;'));
 check('Esc 可關浮動面板（釘選且焦點不在面板內不誤關）',
   shell.includes("if (e.key !== 'Escape' || !aiDock || aiDock.hidden) return;") &&
   shell.includes('if (aiDockPinned && !focusInDock) return;'));
