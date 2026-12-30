@@ -15,6 +15,7 @@ const PDFLib = require('@cantoo/pdf-lib');
 const fontkit = require('@cantoo/fontkit');
 const ImageCore = require('../src/image-core.js');
 const ExportCore = require('../src/export-core.js');
+const ContentRewrite = require('../src/content-rewrite.js');
 
 const ROOT = path.join(__dirname, '..');
 const fontBytes = fs.readFileSync(path.join(ROOT, 'assets', 'NotoSansTC-Regular.otf'));
@@ -176,8 +177,14 @@ function pageContentText(doc) {
   ok(imgs2.some(i => i.width === 24 && i.height === 16 && i.hasSMask),
     '移動後存檔：圖片仍存在且透明保留');
   const content2 = pageContentText(doc2);
-  ok(content2.includes('90') && content2.includes('130'),
-    '移動後存檔：新位置寫入內容串流');
+  /* #415 cm 鏈修復後新位置以校正 cm 表達、不再是字面絕對座標，
+     改驗重開解析的實際放置矩形（多段 cm 拖曳詳見
+     image-move-cm-chain-test） */
+  const movedRect = ContentRewrite.rewriteContent(content2, {})
+    .imagePlacements[0].rect;
+  ok(Math.abs(movedRect.x - 90) < 0.01 && Math.abs(movedRect.y - 130) < 0.01 &&
+    Math.abs(movedRect.w - 200) < 0.01 && Math.abs(movedRect.h - 120) < 0.01,
+    '移動後存檔：重開放置矩形為新位置 ' + JSON.stringify(movedRect));
 
   /* ---------- 編輯／移動後背景重建（不再白底） ---------- */
   ok(typeof ImageCore.reconstructBackground === 'function',
