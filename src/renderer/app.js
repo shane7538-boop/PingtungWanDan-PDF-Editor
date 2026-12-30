@@ -3321,6 +3321,11 @@ function buildAnnotList() {
 /* ---------- 屬性面板 ---------- */
 function selectedAnn() {
   if (!pages.length || selectedId == null) return null;
+  /* #411 編輯文字進行中的草稿 ann（原文/新增/覆蓋尚無既有 ann）：
+     屬性面板顯示草稿，改動同步回編輯器，commit 才真寫入。 */
+  const teEd = window.TextEdit && window.TextEdit.editor;
+  if (teEd && teEd.draftAnn && teEd.draftAnn.id === selectedId)
+    return teEd.draftAnn;
   for (const pg of pages) {
     const found = (pg.anns || []).find(a => a.id === selectedId);
     if (found) return found;
@@ -3777,6 +3782,10 @@ function updateProps() {
     }
     drawOverlay(); buildAnnotList();
     if (viewMode !== 'single') renderSecondPage();
+    /* 編輯進行中：面板改動即時同步回原地編輯器（樣式/文字/位置） */
+    const teEd2 = window.TextEdit && window.TextEdit.editor;
+    if (teEd2 && teEd2.draftAnn && teEd2.draftAnn.id === a.id &&
+        teEd2.syncFromDraft) teEd2.syncFromDraft(e);
   };
   if ($('#prop-bg')) $('#prop-bg').addEventListener('input', () => { a._bgTouched = true; });
   body.querySelectorAll('input,select,textarea').forEach(el => {
@@ -3793,7 +3802,11 @@ function updateProps() {
   syncPair('#prop-lw-range', '#prop-lw');
   syncPair('#prop-fill-opacity', '#prop-fill-opacity-num');
   if ($('#prop-bg')) $('#prop-bg').addEventListener('input', () => { a._bgTouched = true; });
-  if ($('#prop-bg-clear')) $('#prop-bg-clear').addEventListener('click', () => { pushHistory(); a.bg = 'transparent'; if (a.type === 'callout') a.fill = null; a._bgTouched = false; drawOverlay(); if (viewMode !== 'single') renderSecondPage(); updateProps(); });
+  if ($('#prop-bg-clear')) $('#prop-bg-clear').addEventListener('click', () => { pushHistory(); a.bg = 'transparent'; if (a.type === 'callout') a.fill = null; a._bgTouched = false; drawOverlay(); if (viewMode !== 'single') renderSecondPage();
+    const teEd3 = window.TextEdit && window.TextEdit.editor;
+    if (teEd3 && teEd3.draftAnn && teEd3.draftAnn.id === a.id && teEd3.syncFromDraft)
+      teEd3.syncFromDraft({ target: { id: 'prop-bg-clear' } });
+    updateProps(); });
   if ($('#prop-flip')) $('#prop-flip').addEventListener('click', () => {
     pushHistory();
     const b = annBBox(a), cx = b.x + b.w / 2;
@@ -3803,7 +3816,18 @@ function updateProps() {
     drawOverlay(); if (viewMode !== 'single') renderSecondPage();
     status('已水平翻轉');
   });
-  $('#prop-delete').addEventListener('click', deleteSelected);
+  $('#prop-delete').addEventListener('click', async () => {
+    const teEd4 = window.TextEdit && window.TextEdit.editor;
+    if (teEd4 && teEd4.draftAnn && teEd4.draftAnn.id === a.id) {
+      if (store.prefs && store.prefs.confirmDelete) {
+        const okDel = await showModal('刪除註解', '<p>確定刪除選取的註解？</p>');
+        if (!okDel) return;
+      }
+      window.TextEdit.deleteEditing();
+      return;
+    }
+    deleteSelected();
+  });
 }
 function calcToJs(expr) {
   if (!expr) return '';
@@ -5745,6 +5769,15 @@ function disarmDrawingTool(next) {
   else if (next && tool !== next) setTool(next);
 }
 async function deleteSelected() {
+  const teEd5 = window.TextEdit && window.TextEdit.editor;
+  if (teEd5 && teEd5.draftAnn && teEd5.draftAnn.id === selectedId) {
+    if (store.prefs && store.prefs.confirmDelete) {
+      const okDel = await showModal('刪除註解', '<p>確定刪除選取的註解？</p>');
+      if (!okDel) return;
+    }
+    window.TextEdit.deleteEditing();
+    return;
+  }
   if (selectedVector && pages[selectedVector.pageIdx]) {
     pushHistory();
     applyVectorEdit(selectedVector.pageIdx, selectedVector.shape, { delete: true });
