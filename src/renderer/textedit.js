@@ -185,12 +185,16 @@ function commitEditor(save) {
     align: ed.style.align, lineHeight: ed.style.lineHeight,
     fontFamily: ed.style.fontFamily, cover: ed.cover,
     lineSpacing: ed.style.lineHeight,
-    /* #408 保留原背景時底色透明、只換字色；取樣原底色存 coverColor
-       只供遮原文。使用者手選背景色（bgTouched）才存實心 bg。 */
+    /* #408 保留原背景時底色透明、字色為原文字顏色；取樣原底色存
+       coverColor 只供遮原文。使用者手選背景色（bgTouched）才存實心
+       bg；手選字色（colorTouched）照選的，不被原字色覆蓋。 */
     bg: (ed.preserveBackground && !ed.bgTouched) ? 'transparent' : ed.style.bg,
     coverColor: (ed.preserveBackground && !ed.bgTouched &&
       /^#[0-9a-f]{6}$/i.test(ed.coverColor || ed.coverBg || ''))
       ? (ed.coverColor || ed.coverBg) : null,
+    origColor: ed.colorTouched ? null
+      : (ed.origColor || (ed.ann && ed.ann.origColor) || null),
+    colorFallback: !ed.colorTouched && !!ed.colorFallback,
     preserveBackground: !!(ed.preserveBackground && !ed.bgTouched),
     coverRects: (ed.preserveBackground && !ed.bgTouched) ? ed.coverRects : null,
     borderColor: ed.style.borderColor, // null/'none'=無邊框，hex=邊框色
@@ -381,6 +385,9 @@ function openEditor(block, opts) {
   editor = { el, wrap, toolbar, coverEl, hideUnderlying,
     coverBg: coverEl ? coverEl.style.background : null,
     coverColor: (block.ann && block.ann.coverColor) || null,
+    origColor: (block.ann && block.ann.origColor) || null,
+    colorFallback: !!(block.ann && block.ann.colorFallback),
+    colorTouched: false,
     ann: block.ann || null, pageIdx,
     scaleVal: opts.scaleVal || null, toPdf: opts.toPdf || null, onCommit: opts.onCommit || null,
     style, cover: coverOrig, currentRect: r,
@@ -448,34 +455,48 @@ function openEditor(block, opts) {
     editor.currentRect = { left: parseFloat(wrap.style.left), top: parseFloat(wrap.style.top),
       width: wrap.offsetWidth, height: Math.max(wrap.offsetHeight, r.height) };
   };
-  /* 編輯/覆蓋原文底色取樣：警告框/表格/圖片上編字不再整塊白底遮圖；
-     使用者手動改背景色後以使用者選擇為準（bgTouched）。 */
+  /* 編輯/覆蓋原文取樣原底色與原文字顏色：底色透明不貼色塊，
+     編輯文字用原字色；使用者手選背景/字色後照選的（bgTouched/
+     colorTouched），取樣不覆蓋。再編輯譯文區塊已有原字色在
+     ann.color，不重新取樣覆蓋。 */
   if (editor.preserveBackground && !editor.coverColor &&
       !(block.ann && block.ann.bg && block.ann.bg !== 'transparent') &&
       B.renderPageToCanvas) {
     const edRef = editor;
     B.renderPageToCanvas(B.pages[pageIdx], 1).then(({ canvas }) => {
-      if (editor !== edRef || edRef.bgTouched) return;
+      if (editor !== edRef) return;
       const ctx = canvas.getContext('2d'), H = canvas.height;
       const x0 = Math.max(0, Math.floor(block.x)), x1 = Math.min(canvas.width - 1, Math.ceil(block.x + block.w));
       const y0 = Math.max(0, Math.floor(H - (block.y + block.h))), y1 = Math.min(H - 1, Math.ceil(H - block.y));
       if (x1 <= x0 || y1 <= y0) return;
       const data = ctx.getImageData(x0, y0, x1 - x0 + 1, y1 - y0 + 1).data;
       const W = x1 - x0 + 1, samples = [];
-      for (let yy = 0; yy <= y1 - y0; yy += 2) for (let xx = 0; xx < W; xx += 2) {
+      for (let yy = 0; yy <= y1 - y0; yy++) for (let xx = 0; xx < W; xx++) {
         const i = (yy * W + xx) * 4;
         /* #408 深色也要計票，黑底才取樣得到黑、不變灰/白塊 */
         samples.push([data[i], data[i + 1], data[i + 2]]);
       }
       const sampled = window.TranslateReplaceCore &&
-        window.TranslateReplaceCore.pickBackgroundColor
-        ? window.TranslateReplaceCore.pickBackgroundColor(samples) : null;
-      if (!sampled) return;
-      /* 只當遮原文的原底色；譯文/編輯區塊底色透明、只換字色 */
-      edRef.coverColor = sampled;
-      edRef.coverBg = sampled;
-      if (edRef.coverEl) edRef.coverEl.style.background = sampled;
-      style.bg = 'transparent';
+        window.TranslateReplaceCore.pickTextAndBackgroundColors
+        ? window.TranslateReplaceCore.pickTextAndBackgroundColors(samples)
+        : null;
+      if (!sampled || !sampled.backgroundColor) return;
+      /* 原底色只當遮原文；區塊底色透明、字色用原文字顏色。
+         使用者已手選背景/字色就不覆蓋那一項。 */
+      if (!edRef.bgTouched) {
+        edRef.coverColor = sampled.backgroundColor;
+        edRef.coverBg = sampled.backgroundColor;
+        if (edRef.coverEl)
+          edRef.coverEl.style.background = sampled.backgroundColor;
+        style.bg = 'transparent';
+      }
+      if (!edRef.ann && !edRef.colorTouched) {
+        style.color = sampled.textColor;
+        edRef.origColor = sampled.originalTextColor;
+        edRef.colorFallback = sampled.colorFallback;
+        const colorInput = toolbar.querySelector('.te-color');
+        if (colorInput) colorInput.value = style.color;
+      }
       edRef.origStyle = JSON.stringify(style);
       applyStyle();
     }).catch(() => {});
@@ -491,7 +512,7 @@ function openEditor(block, opts) {
   toolbar.querySelector('.te-lh').value = String(style.lineHeight);
   toolbar.querySelector('.te-font').addEventListener('change', e => { style.fontFamily = e.target.value; applyStyle(); el.focus({ preventScroll: true }); });
   toolbar.querySelector('.te-size').addEventListener('input', e => { style.size = parseInt(e.target.value, 10) || style.size; applyStyle(); });
-  toolbar.querySelector('.te-color').addEventListener('input', e => { style.color = e.target.value;
+  toolbar.querySelector('.te-color').addEventListener('input', e => { style.color = e.target.value; editor.colorTouched = true;
     if (annType === 'callout' && style.borderColor !== 'none') style.borderColor = style.color;
     applyStyle(); });
   toolbar.querySelector('.te-bg').addEventListener('input', e => { style.bg = e.target.value; editor.bgTouched = true; applyStyle(); });

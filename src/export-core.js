@@ -183,7 +183,7 @@
     }
   }
   /* #408 遮原文顏色：取樣的原底色優先，其次舊資料的實心 bg；
-     都沒有就不畫色塊（不預設白色），譯文底色透明只換字色。 */
+     都沒有就不畫色塊（不預設白色），譯文底色透明、字色為原文字顏色。 */
   function coverColorOf(ann) {
     if (/^#[0-9a-f]{6}$/i.test(ann.coverColor || '')) return ann.coverColor;
     if (ann.bg && ann.bg !== 'transparent') return ann.bg;

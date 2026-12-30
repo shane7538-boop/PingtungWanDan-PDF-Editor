@@ -1527,7 +1527,7 @@ function drawSecondPageAnns(pg, vs, cssW, cssH, dpr) {
       if (a.type === 'polygon') ctx.closePath();
       ctx.stroke();
     } else if (['text', 'typewriter', 'textblock', 'cover', 'note', 'callout', 'stamp', 'placeholder', 'proof'].includes(a.type) && (a.text || a.type === 'cover' || a.type === 'textblock')) {
-      /* #408 譯文底色透明：只以取樣原底色（coverColor）緊貼遮原文，
+      /* #408 譯文底色透明、字色為原文字顏色：只以原底色緊貼遮原文，
          不整塊填色、不預設白色 */
       const coverCol2 = /^#[0-9a-f]{6}$/i.test(a.coverColor || '')
         ? a.coverColor : (a.bg && a.bg !== 'transparent' ? a.bg : null);
@@ -1864,7 +1864,7 @@ function drawAnn(ctx, a) {
           borderColor: a.borderColor, borderWidth: a.lineWidth });
       break;
     case 'textblock': {
-      /* #408 譯文底色透明、只換字色：預覽只以取樣原底色緊貼遮原文，
+      /* #408 譯文底色透明、字色為原文字顏色：預覽只以原底色緊貼遮原文，
          不整塊填譯文框、不預設白色；使用者手選實心 bg 才整塊填 */
       const coverCol = /^#[0-9a-f]{6}$/i.test(a.coverColor || '')
         ? a.coverColor : (a.bg && a.bg !== 'transparent' ? a.bg : null);
@@ -2894,11 +2894,11 @@ async function replaceMatches(all) {
   if (!lastSearch.length) { status('沒有可取代的結果'); return; }
   const targets = all ? lastSearch.slice() : [lastSearch[0]];
   pushHistory();
-  let count = 0;
-  /* #408 搜尋取代同理：底色透明、只換字色，取樣原底色遮原文，
-     黑底上不再貼白塊 */
+  let count = 0, colorFallbackCount = 0;
+  /* #408 搜尋取代同理：原底色不動、取代文字用原文字顏色，
+     底色透明不貼色塊；取不到原字色才用備援色並明說 */
   const bgCache = {};
-  const sampleCover = async (pg, r) => {
+  const sampleColors = async (pg, r) => {
     try {
       if (!(pg.srcIndex in bgCache))
         bgCache[pg.srcIndex] = await renderPageToCanvas(pg, 1);
@@ -2911,13 +2911,14 @@ async function replaceMatches(all) {
       if (x1 <= x0 || y1 <= y0) return null;
       const data = ctx.getImageData(x0, y0, x1 - x0 + 1, y1 - y0 + 1).data;
       const W = x1 - x0 + 1, samples = [];
-      for (let yy = 0; yy <= y1 - y0; yy += 2)
-        for (let xx = 0; xx < W; xx += 2) {
+      for (let yy = 0; yy <= y1 - y0; yy++)
+        for (let xx = 0; xx < W; xx++) {
           const i = (yy * W + xx) * 4;
           samples.push([data[i], data[i + 1], data[i + 2]]);
         }
       return window.TranslateReplaceCore
-        ? window.TranslateReplaceCore.pickBackgroundColor(samples) : null;
+        ? window.TranslateReplaceCore.pickTextAndBackgroundColors(samples)
+        : null;
     } catch (e) { return null; }
   };
   for (const hit of targets) {
@@ -2930,12 +2931,15 @@ async function replaceMatches(all) {
     const lineText = it.str || '';
     const relIdx = Math.max(0, hit.match.index - it.start);
     const newLine = lineText.slice(0, relIdx) + replacement + lineText.slice(relIdx + hit.match.length);
-    const coverColor = await sampleCover(pg, r);
+    const sampled = await sampleColors(pg, r);
+    const coverColor = sampled ? sampled.backgroundColor : null;
+    const origColor = sampled ? sampled.originalTextColor : null;
+    if (!origColor) colorFallbackCount++;
     pg.anns.push({ id: uid++, type: 'cover', x: r.x - 1, y: r.y - 1,
       w: Math.max(r.w + 2, newLine.length * r.h * 0.55), h: r.h + 2,
       text: newLine, size: Math.max(8, r.h * 0.75),
-      color: window.TranslateReplaceCore
-        ? window.TranslateReplaceCore.contrastTextColor(coverColor) : '#000000',
+      color: sampled ? sampled.textColor : '#000000',
+      origColor, colorFallback: !origColor,
       bg: 'transparent', coverColor, preserveBackground: true,
       coverRects: [{ x: r.x - 0.5, y: r.y - 0.5, w: r.w + 1, h: r.h + 1 }],
       eraseRect: { x: r.x - 1, y: r.y - 1, w: r.w + 2, h: r.h + 2 } });
@@ -2952,6 +2956,9 @@ async function replaceMatches(all) {
   }
   drawOverlay(); buildAnnotList();
   status('已取代 ' + count + ' 處（真取代：另存時舊字自檔案底層移除）' +
+    (colorFallbackCount
+      ? '；其中 ' + colorFallbackCount +
+        ' 處取不到原文字顏色，已用可讀備援色' : '') +
     (all ? '' : '，剩 ' + lastSearch.length + ' 處'));
 }
 

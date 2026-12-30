@@ -839,7 +839,7 @@
         fontName: '', ocr: true, vision: true };
     });
   }
-  /* #408 底色取樣與字色（wang：背景跟原本一樣、只換字色，
+  /* #408 底色與原字色取樣（wang：原底色不動，譯文用原文字顏色，
      不要貼白/灰色塊）：取樣眾數必須包含深色——黑底白字區若
      跳過深色像素，只剩文字筆畫與反鋸齒計票，眾數變灰/白，
      黑底上就貼出白/灰塊黑字。背景通常佔區塊面積多數，
@@ -853,8 +853,9 @@
       var key = [r, g, b].map(function (v) {
         return Math.max(0, Math.min(255, Math.round(v / 8) * 8));
       }).join(',');
-      counts[key] = (counts[key] || 0) + 1;
-      if (counts[key] > bestN) { bestN = counts[key]; best = key; }
+      var c = counts[key] || (counts[key] = { n: 0, r: 0, g: 0, b: 0 });
+      c.n++; c.r += r; c.g += g; c.b += b;
+      if (c.n > bestN) { bestN = c.n; best = c; }
     }
     (samples || []).forEach(function (px) {
       if (Array.isArray(px)) vote(px[0], px[1], px[2]);
@@ -867,13 +868,78 @@
       }
     }
     if (!best) return null;
-    return '#' + best.split(',').map(function (v) {
-      return Math.min(255, Number(v)).toString(16).padStart(2, '0');
-    }).join('');
+    /* 眾數色群平均：遮原文的顏色貼近原底色，不用量化後的近似值 */
+    return '#' + [best.r / best.n, best.g / best.n, best.b / best.n]
+      .map(function (v) {
+        return Math.max(0, Math.min(255, Math.round(v)))
+          .toString(16).padStart(2, '0');
+      }).join('');
   }
-  /* 依原底色選看得見的字色：比較黑字/白字對底色的對比比，
-     深底白字、淺底黑字；底色不明回黑字。譯文本身底色透明，
-     不畫任何色塊（#408）。 */
+  function hexRgb(hex) {
+    var m = /^#([0-9a-f]{6})$/i.exec(String(hex || ''));
+    return m ? [0, 2, 4].map(function (i) {
+      return parseInt(m[1].slice(i, i + 2), 16); }) : null;
+  }
+  function rgbHex(rgb) {
+    return '#' + rgb.map(function (v) {
+      return Math.max(0, Math.min(255, Math.round(v)))
+        .toString(16).padStart(2, '0'); }).join('');
+  }
+  function samplePixels(samples) {
+    var out = [];
+    (samples || []).forEach(function (px) {
+      if (Array.isArray(px) && px.length >= 3 &&
+          px.slice(0, 3).every(function (v) { return isFinite(v); }))
+        out.push([px[0], px[1], px[2]]);
+    });
+    if (!out.length && samples && samples.length >= 4 &&
+        typeof samples[0] === 'number') {
+      for (var i = 0; i + 3 < samples.length; i += 4) {
+        if (samples[i + 3] < 128) continue;
+        out.push([samples[i], samples[i + 1], samples[i + 2]]);
+      }
+    }
+    return out;
+  }
+  /* #408 wang 最新標準：原底色不動，譯文按照原來的文字顏色貼回去，
+     無白色或其他色塊。原字色自同一批像素取：底色眾數之外、與底色
+     分得開的筆畫色群。以「票數 × 與底色距離」計分，筆畫核心色
+     勝過反鋸齒中間色（票多但離底色近）；同色群取平均接近原色。
+     取不到（無筆畫色群/樣本太少）回 null，呼叫端才用備援色並明說，
+     不可拿深底白字/淺底黑字冒充原字色。 */
+  function pickOriginalTextColor(samples, bg) {
+    var bgRgb = hexRgb(bg), px = samplePixels(samples);
+    if (!bgRgb || px.length < 20) return null;
+    var clusters = {};
+    px.forEach(function (p) {
+      var key = p.map(function (v) {
+        return Math.max(0, Math.min(15, Math.floor(v / 16))); }).join(',');
+      var c = clusters[key] ||
+        (clusters[key] = { n: 0, r: 0, g: 0, b: 0 });
+      c.n++; c.r += p[0]; c.g += p[1]; c.b += p[2];
+    });
+    var minN = Math.max(6, px.length * 0.005), best = null, bestScore = 0;
+    Object.keys(clusters).forEach(function (key) {
+      var c = clusters[key];
+      if (c.n < minN) return;
+      var avg = [c.r / c.n, c.g / c.n, c.b / c.n];
+      var dist = Math.hypot(avg[0] - bgRgb[0], avg[1] - bgRgb[1],
+        avg[2] - bgRgb[2]);
+      if (dist < 40) return; // 與底色分不開：底色本身或其近似色
+      var score = c.n * Math.pow(dist / 441, 1.2);
+      if (score > bestScore) { bestScore = score; best = avg; }
+    });
+    if (!best) return null;
+    /* 近黑/近白筆畫吸附純黑/純白：反鋸齒混入同色群的平均
+       不應把原黑字變成 #030303、原白字變成 #fcfcfc */
+    if (Math.max(best[0], best[1], best[2]) <= 10) return '#000000';
+    if (Math.min(best[0], best[1], best[2]) >= 245) return '#ffffff';
+    return rgbHex(best);
+  }
+  /* 依原底色選看得見的備援字色（僅取不到原字色時）：比較黑字/
+     白字對底色的對比比，深底白字、淺底黑字；底色不明回黑字。
+     譯文本身底色透明，不畫任何色塊（#408）。 */
+
   function contrastTextColor(bg) {
     var m = /^#([0-9a-f]{6})$/i.exec(String(bg || ''));
     if (!m) return '#000000';
@@ -886,8 +952,20 @@
     var vsBlack = (lum + 0.05) / 0.05, vsWhite = 1.05 / (lum + 0.05);
     return vsWhite > vsBlack ? '#ffffff' : '#000000';
   }
+  /* 一次取齊：原底色（只供緊貼遮原文）＋原文字顏色（譯文用）。
+     colorFallback=true 表示取不到原字色、textColor 是備援色，
+     呼叫端須明說並存進區塊，不得假裝是原色。 */
+  function pickTextAndBackgroundColors(samples) {
+    var bg = pickBackgroundColor(samples);
+    var orig = pickOriginalTextColor(samples, bg);
+    return { backgroundColor: bg, originalTextColor: orig,
+      textColor: orig || contrastTextColor(bg),
+      colorFallback: !orig };
+  }
   var api = {
     pickBackgroundColor: pickBackgroundColor,
+    pickOriginalTextColor: pickOriginalTextColor,
+    pickTextAndBackgroundColors: pickTextAndBackgroundColors,
     contrastTextColor: contrastTextColor,
     isTranslatable: isTranslatable, chunkSegments: chunkSegments,
     normalizeTranslateTarget: normalizeTranslateTarget,

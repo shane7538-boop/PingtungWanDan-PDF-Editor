@@ -712,6 +712,7 @@ async function runTranslateReplace() {
   B.pushHistory(); // 整批一次 undo
   try {
     const byPage = {};
+    let colorFallbackCount = 0;
     applyPicks.forEach(p => { (byPage[p.page] = byPage[p.page] || []).push(p); });
     Object.keys(byPage).forEach(pi => {
       const pg = B.pages[Number(pi)];
@@ -719,10 +720,11 @@ async function runTranslateReplace() {
       pg.anns = (pg.anns || []).filter(a =>
         !(a.type === 'textblock' && byPage[pi].some(p => overlaps(a, p))));
     });
-    // #408 底色透明、只換字色（wang：背景跟原本一樣，不要貼白/灰塊）：
-    // 取樣原底色只用來選對比字色，以及預覽/舊字刪不掉時以原底色
-    // 緊貼遮原文；譯文區塊本身 bg 透明，存檔真刪除後不畫任何矩形，
-    // 原黑底/照片/警告框/表格底色原樣保留。
+    // #408 原底色不動、譯文用原文字顏色（wang：把翻譯後的文字按照
+    // 原來的文字顏色貼回去就好，無白色或其他色塊）：同一批像素取
+    // 原底色（只供預覽/舊字刪不掉時緊貼遮原文）與原字色（譯文用）；
+    // 譯文區塊本身 bg 透明，存檔真刪除後不畫任何矩形。取不到原字色
+    // 才用可讀備援色，區塊標 colorFallback 並在完成訊息明說段數。
     const bgByPage = {};
     for (const pi of Object.keys(byPage)) {
       try {
@@ -730,10 +732,10 @@ async function runTranslateReplace() {
         bgByPage[pi] = canvas;
       } catch (e) { bgByPage[pi] = null; }
     }
-    const sampleBg = (p) => {
+    const sampleColors = (p) => {
       const pg0 = B.pages[p.page] || {};
       const canvas = bgByPage[p.page];
-      if (!canvas) return null; // #408 取不到底色不預設白色（白塊就是這樣來的）
+      if (!canvas) return null; // #408 取不到不預設白色（白塊就是這樣來的）
       const ctx = canvas.getContext('2d');
       const H = canvas.height;
       const samples = [];
@@ -773,29 +775,36 @@ async function runTranslateReplace() {
       try { data = ctx.getImageData(x0, y0, x1 - x0 + 1, y1 - y0 + 1).data; }
       catch (e) { return null; }
       const W = x1 - x0 + 1;
-      for (let yy = 0; yy <= y1 - y0; yy += 2) for (let xx = 0; xx < W; xx += 2) {
+      for (let yy = 0; yy <= y1 - y0; yy++) for (let xx = 0; xx < W; xx++) {
         if (!inPolys(x0 + xx + oxBg, oyBg + (H - (y0 + yy)))) continue;
         const i = (yy * W + xx) * 4;
         /* #408 深色也要計票：黑底區跳過深色只剩筆畫，眾數變灰/白。
-           背景佔面積多數，眾數即原底色。 */
+           背景佔面積多數，眾數即原底色；筆畫色群即原文字顏色。
+           逐像素取樣，小字筆畫核心才取得到原色而非反鋸齒色。 */
         samples.push([data[i], data[i + 1], data[i + 2]]);
       }
-      return Core.pickBackgroundColor ? Core.pickBackgroundColor(samples) : null;
+      return Core.pickTextAndBackgroundColors
+        ? Core.pickTextAndBackgroundColors(samples) : null;
     };
     applyPicks.forEach(p => {
       const plan = p.layout || { x: p.x, y: p.y, w: p.w, h: p.h,
         size: Core.fitFontSize(p.fontSize, p.translated, p.w, p.h, p.lineHeight),
         lineHeight: p.lineHeight || 1.3 };
       const orc = p.origRect || p;
-      /* #408 只換字色：依原底色對比選字色（深底白字、淺底黑字），
-         譯文底色透明，不貼色塊。取樣色另存 coverColor，只供預覽/
-         舊字刪不掉時以原底色緊貼遮原文。 */
-      const bg = sampleBg(p);
+      /* #408 譯文用原文字顏色、底色透明不貼色塊；原底色另存
+         coverColor，只供預覽/舊字刪不掉時緊貼遮原文。取不到原字色
+         才用備援色（colorFallback 標記＋完成訊息明說）。 */
+      const sampled = sampleColors(p);
+      const bg = sampled ? sampled.backgroundColor : null;
+      const textColor = sampled ? sampled.textColor : '#000000';
+      const origColor = sampled ? sampled.originalTextColor : null;
+      const colorFallback = !origColor;
+      if (colorFallback) colorFallbackCount++;
       B.addAnnNoHistory({ type: 'textblock',
         x: plan.x, y: plan.y, w: plan.w, h: plan.h,
         text: (plan.lines && plan.lines.length) ? plan.lines.join('\n') : p.translated,
         size: plan.size,
-        color: Core.contrastTextColor ? Core.contrastTextColor(bg) : '#000000',
+        color: textColor, origColor, colorFallback,
         align: 'left', lineHeight: plan.lineHeight,
         lineSpacing: plan.lineHeight,
         /* #151 譯文不繼承斜體：中文無斜體字面，存檔以剪切矩陣模擬
@@ -824,6 +833,9 @@ async function runTranslateReplace() {
     B.drawOverlay(); B.buildAnnotList();
     trStatus('已取代 ' + applyPicks.length + ' 段。存檔時舊英文真移除；' +
       '不滿意按一次 Ctrl+Z 整批復原。' +
+      (colorFallbackCount
+        ? '其中 ' + colorFallbackCount +
+          ' 段取不到原文字顏色，已用可讀備援色。' : '') +
       (overflowPicks.length
         ? '另有 ' + overflowPicks.length +
           ' 段排版放不下已跳過（保留在預覽，未壓到圖片或線條），縮短譯文後可再執行。'
