@@ -7224,9 +7224,17 @@ async function renderDxfToPdf(dxfText) {
         thickness: 0.7, color: black });
     } else if (e.type === 'text' && e.text) {
       try {
-        page.drawText(e.text, { x: X(e.x), y: Y(e.y), font,
-          size: Math.max(4, S(e.height || 2.5)), color: black,
-          rotate: e.rotation ? PDFLib.degrees(e.rotation) : undefined });
+        /* MTEXT 換行（\P）解析後是 \n，逐行繪製並沿旋轉方向
+           的垂直軸下移，單行 drawText 不吃換行字元。 */
+        const tSize = Math.max(4, S(e.height || 2.5));
+        const tRot = (e.rotation || 0) * Math.PI / 180;
+        String(e.text).split('\n').forEach((ln, li) => {
+          if (!ln) return;
+          page.drawText(ln, { x: X(e.x) + Math.sin(tRot) * tSize * 1.2 * li,
+            y: Y(e.y) - Math.cos(tRot) * tSize * 1.2 * li, font,
+            size: tSize, color: black,
+            rotate: e.rotation ? PDFLib.degrees(e.rotation) : undefined });
+        });
       } catch (err) {
         diag.add('skipped', 'text-glyph', '文字因字型缺字已跳過',
           '嵌入字型沒有這段文字的字形，該段文字未畫進 PDF。',
@@ -9337,6 +9345,7 @@ Object.assign(actions, {
         '</select></div>' +
         '<p class="hint">每頁各輸出一個檔案（檔名加 -p頁碼），照 PDF 座標轉換' +
         '（顏色線寬圖層、真曲線 SPLINE、填色 HATCH、文字樣式保留）。' +
+        '註解與表單欄位文字一併轉成 DXF 文字，無法轉的會列入遺失清單。' +
         '原 PDF 不會刪除或覆寫；同名輸出自動改新檔名。掃描頁（無向量與文字層）會跳過並彙報。</p>',
         '確定', { onShow: () => {
           const mode = $('#cad-range-mode'), input = $('#cad-range');
@@ -9372,6 +9381,31 @@ Object.assign(actions, {
             fontName: it.fontName || '',
             rotation: Math.atan2(it.transform[1], it.transform[0]) * 180 / Math.PI,
             height: Math.abs(it.transform[3]) || it.height || 10 }));
+        }
+        /* 註解與表單文字：內容文字不含註解外觀/表單值，另外收集。
+           編輯器註解在空白/圖片頁也算；來源註解讀不到時計入遺失
+           清單，不默默丟。座標與內容文字同系（PDF pt、y 向上），
+           pdfVectorToDxf 未傳 pageHeightPt，Y() 直接使用不翻轉。
+           診斷先合併：整頁被跳過時，空值/非文字註解也要彙報。 */
+        if (pg && window.CadCore.collectAnnotationTexts) {
+          let sourceAnnots = [];
+          if (!pg.blank && !pg.imageDataUrl && sources[pg.src]) {
+            try {
+              const srcPage = await sources[pg.src].doc.getPage(pg.srcIndex + 1);
+              sourceAnnots = await srcPage.getAnnotations();
+            } catch (e) {
+              diag.add('skipped', 'annotation-read-failed', '來源註解讀取失敗未轉換',
+                '這一頁的來源 PDF 註解讀取失敗，註解與表單文字沒有轉換。');
+            }
+          }
+          const collected = window.CadCore.collectAnnotationTexts(
+            pg.anns || [], sourceAnnots, {
+              fieldValues: formValues[pg.src] || {},
+              newFieldValues: extras.newFieldValues || {} });
+          texts = texts.concat(collected.texts);
+          (collected.diagnostics || []).forEach(d =>
+            diag.add(d.kind, d.code, d.title, d.detail,
+              { count: d.count, layer: d.layer, entityType: d.entityType }));
         }
         if (!shapes.length && !texts.length) { skipped.push(pi + 1); continue; }
         totalShapes += shapes.length; totalTexts += texts.length;
