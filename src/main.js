@@ -312,6 +312,8 @@ ipcMain.handle('ocr-cancel', async () => {
 });
 ipcMain.handle('encrypt-pdf', async (_e, bytes, opts) =>
   require('./protect.js').encryptPdf(new Uint8Array(bytes), opts));
+ipcMain.handle('decrypt-pdf', async (_e, bytes, password) =>
+  require('./protect.js').decryptPdf(new Uint8Array(bytes), password));
 ipcMain.handle('sign-pdf', async (_e, bytes, opts) =>
   require('./protect.js').signPdfBytes(new Uint8Array(bytes), opts));
 

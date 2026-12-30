@@ -33,7 +33,7 @@ let guides = { v: [], h: [] }; // v7 可拖曳參考線（PDF 座標）
 let guideDrag = null;
 let pageRenderTask = null;
 let selection = null;    // {text, rects:[{x,y,w,h}], page}
-let compareResults = [], compareName = '';
+let compareResults = [], compareName = '', compareOtherSource = null;
 let styleClipboard = null, measureScale = null; // {unitPerPt, unit}
 let selectedBookmark = -1;
 let selectedBookmarks = new Set();
@@ -344,7 +344,12 @@ async function loadSource(name, bytes, path) {
       const ok = await showModal('需要密碼', '<div class="row"><label>開啟密碼</label><input id="open-pw" type="password"></div>');
       if (!ok) throw new Error('已取消開啟');
       usedPassword = $('#open-pw').value;
-      doc = await pdfjsLib.getDocument({ data: bytes.slice(), password: usedPassword, cMapUrl: CMAPS, cMapPacked: true, standardFontDataUrl: STD_FONTS }).promise;
+      try {
+        doc = await pdfjsLib.getDocument({ data: bytes.slice(), password: usedPassword, cMapUrl: CMAPS, cMapPacked: true, standardFontDataUrl: STD_FONTS }).promise;
+      } catch (pwErr) {
+        if (pwErr && pwErr.name === 'PasswordException') throw new Error('密碼不正確或文件損壞，無法開啟。');
+        throw pwErr;
+      }
     } else if (err && /Invalid PDF|No PDF header/i.test(err.message || '')) {
       throw new Error('檔案損壞或不是 PDF，無法開啟。');
     } else throw err;
@@ -353,8 +358,18 @@ async function loadSource(name, bytes, path) {
   try {
     const probe = await PDFLib.PDFDocument.load(bytes.slice(), { ignoreEncryption: true });
     if (probe.isEncrypted) {
-      const dec = await window.api.decryptPdf(Array.from(bytes), usedPassword || '');
-      bytes = new Uint8Array(dec);
+      let dec = window.api.decryptPdf ? await window.api.decryptPdf(bytes, usedPassword || '') : null;
+      if (!dec || !(dec.byteLength || dec.length)) {
+        const srcDoc = await PDFLib.PDFDocument.load(bytes.slice(), { password: usedPassword || '' });
+        const outDoc = await PDFLib.PDFDocument.create();
+        const copied = await outDoc.copyPages(srcDoc, srcDoc.getPageIndices());
+        copied.forEach(pg => outDoc.addPage(pg));
+        try { if (srcDoc.getTitle()) outDoc.setTitle(srcDoc.getTitle()); } catch (_) {}
+        try { if (srcDoc.getAuthor()) outDoc.setAuthor(srcDoc.getAuthor()); } catch (_) {}
+        try { if (srcDoc.getSubject()) outDoc.setSubject(srcDoc.getSubject()); } catch (_) {}
+        dec = await outDoc.save();
+      }
+      bytes = dec instanceof Uint8Array ? dec : new Uint8Array(dec);
       doc = await pdfjsLib.getDocument({ data: bytes.slice(), cMapUrl: CMAPS, cMapPacked: true, standardFontDataUrl: STD_FONTS }).promise;
       status('此文件已加密，已解密開啟；另存時可再加密');
     }
@@ -2328,10 +2343,36 @@ function drawAnn(ctx, a) {
     case 'measure': {
       for (let i = 1; i < a.points.length; i++) lineSeg(a.points[i - 1], a.points[i]);
       if (a.closed && a.points.length > 2) lineSeg(a.points[a.points.length - 1], a.points[0]);
+      if (a.measureKind === 'measureRadius' && a.points.length >= 2) {
+        const vc = pdfToView(a.points[0][0], a.points[0][1]);
+        const ve = pdfToView(a.points[1][0], a.points[1][1]);
+        const vr = Math.hypot(ve[0] - vc[0], ve[1] - vc[1]);
+        if (vr > 1) {
+          ctx.save(); ctx.setLineDash([5, 4]);
+          ctx.beginPath(); ctx.arc(vc[0], vc[1], vr, 0, Math.PI * 2); ctx.stroke();
+          ctx.restore();
+        }
+      } else if (a.measureKind === 'measureAngle' && a.points.length >= 3) {
+        const vp0 = pdfToView(a.points[0][0], a.points[0][1]);
+        const vv = pdfToView(a.points[1][0], a.points[1][1]);
+        const vp2 = pdfToView(a.points[2][0], a.points[2][1]);
+        const a1 = Math.atan2(vp0[1] - vv[1], vp0[0] - vv[0]);
+        const a2 = Math.atan2(vp2[1] - vv[1], vp2[0] - vv[0]);
+        let diff = a2 - a1;
+        while (diff > Math.PI) diff -= 2 * Math.PI;
+        while (diff < -Math.PI) diff += 2 * Math.PI;
+        const armMin = Math.min(Math.hypot(vp0[0] - vv[0], vp0[1] - vv[1]), Math.hypot(vp2[0] - vv[0], vp2[1] - vv[1]));
+        const arcR = Math.max(10, Math.min(34, armMin * 0.35));
+        ctx.beginPath();
+        ctx.arc(vv[0], vv[1], arcR, a1, a1 + diff, diff < 0);
+        ctx.stroke();
+      }
       a.points.forEach(p => { const v = pdfToView(p[0], p[1]); ctx.beginPath(); ctx.arc(v[0], v[1], 3, 0, 7); ctx.fill(); });
       if (a.text) {
-        const lx = a.points.reduce((s, q) => s + q[0], 0) / a.points.length;
-        const ly = a.points.reduce((s, q) => s + q[1], 0) / a.points.length;
+        const lx = a.measureKind === 'measureAngle' && a.points.length >= 2
+          ? a.points[1][0] : a.points.reduce((s, q) => s + q[0], 0) / a.points.length;
+        const ly = a.measureKind === 'measureAngle' && a.points.length >= 2
+          ? a.points[1][1] : a.points.reduce((s, q) => s + q[1], 0) / a.points.length;
         textAt(a.text, lx, ly + 14, 11, a.color || '#c62828', 0, { bg: '#ffffff' });
       }
       break;
@@ -4568,8 +4609,16 @@ async function editTextAt(px, py, pageIdx, ctx) {
 
 function measureLabel(kind, points) {
   const dec = store.prefs && store.prefs.measureDecimals != null ? store.prefs.measureDecimals : 1;
+  if (kind === 'measureAngle') {
+    if (points.length < 3) return '角度 0°';
+    return '角度 ' + Core2.measureAngle(points[0], points[1], points[2]).toFixed(dec) + '°';
+  }
   if (measureScale) { // 已校正比例尺：以校正單位為準
     const unit = measureScale.unit;
+    if (kind === 'measureRadius') {
+      const m = Core2.measureRadius(points[0], points[1], measureScale.unitPerPt);
+      return '半徑 ' + m.radius.toFixed(dec) + ' / 直徑 ' + m.diameter.toFixed(dec) + ' ' + unit;
+    }
     if (kind === 'measureArea')
       return '面積 ' + Core2.measureArea(points, measureScale.unitPerPt).toFixed(dec) + ' ' + unit + '²';
     return (kind === 'measurePerim' ? '周長 ' : '距離 ') +
@@ -4577,13 +4626,19 @@ function measureLabel(kind, points) {
   }
   const unit = (store.prefs && (store.prefs.measureUnit || store.prefs.units)) || 'pt'; // #64 units 與 measureUnit 同步
   const conv = window.V8Core.measureConvert;
+  if (kind === 'measureRadius') {
+    const m = Core2.measureRadius(points[0], points[1], 1);
+    return '半徑 ' + conv(m.radius, unit, dec, false) + ' / 直徑 ' + conv(m.diameter, unit, dec, false) + ' ' + unit;
+  }
   if (kind === 'measureArea')
     return '面積 ' + conv(Core2.measureArea(points, 1), unit, dec, true) + ' ' + unit + '²';
   return (kind === 'measurePerim' ? '周長 ' : '距離 ') +
     conv(Core2.measureDistance(points, 1), unit, dec, false) + ' ' + unit;
 }
 async function finishPoly() {
-  if (!polyPoints || polyPoints.points.length < 2) { polyPoints = null; draftAnn = null; drawOverlay(); return; }
+  if (!polyPoints) { draftAnn = null; drawOverlay(); return; }
+  const minPts = polyPoints.kind === 'measureAngle' ? 3 : 2;
+  if (polyPoints.points.length < minPts) { polyPoints = null; draftAnn = null; drawOverlay(); return; }
   const { kind, points } = polyPoints;
   polyPoints = null; draftAnn = null;
   const o = opts();
@@ -4596,7 +4651,8 @@ async function finishPoly() {
     const label = measureLabel(kind, points);
     const ok = await showModal('測量結果', '<p style="font-size:16px">' + esc(label) + '</p>' +
       '<p class="hint">按確定把測量標記留在頁面上（另存時一併寫入），取消則不留。</p>');
-    if (ok) addAnn({ type: 'measure', points, closed: kind !== 'measureDist', text: label, color: o.color, lineWidth: o.lineWidth });
+    if (ok) addAnn({ type: 'measure', measureKind: kind, points,
+      closed: kind === 'measureArea' || kind === 'measurePerim', text: label, color: o.color, lineWidth: o.lineWidth });
     else drawOverlay();
   }
 }
@@ -4640,14 +4696,24 @@ function bindOverlay() {
         '：拖曳移動，拉四角/四邊控制點調整大小（Shift+角點等比例）');
       return;
     }
-    if (['polygon', 'polyline', 'measureDist', 'measurePerim', 'measureArea'].includes(tool)) {
+    if (['polygon', 'polyline', 'measureDist', 'measurePerim', 'measureArea', 'measureAngle', 'measureRadius'].includes(tool)) {
       if (!polyPoints) polyPoints = { kind: tool, points: [] };
       polyPoints.points.push([px, py]);
-      draftAnn = { type: tool.startsWith('measure') ? 'measure' : tool, points: polyPoints.points,
+      draftAnn = { type: tool.startsWith('measure') ? 'measure' : tool, measureKind: tool,
+        points: polyPoints.points,
         closed: tool === 'measureArea' || tool === 'measurePerim' || tool === 'polygon',
         color: o.color, lineWidth: o.lineWidth };
       drawOverlay();
-      status('已加 ' + polyPoints.points.length + ' 點，雙擊或按 Enter 完成');
+      if ((tool === 'measureRadius' && polyPoints.points.length >= 2) ||
+          (tool === 'measureAngle' && polyPoints.points.length >= 3)) {
+        await finishPoly();
+      } else if (tool === 'measureAngle') {
+        status('角度測量：已點 ' + polyPoints.points.length + ' / 3 點（依序：起點 → 頂點 → 終點）');
+      } else if (tool === 'measureRadius') {
+        status('半徑測量：已點圓心，請再點圓周上一點');
+      } else {
+        status('已加 ' + polyPoints.points.length + ' 點，雙擊或按 Enter 完成');
+      }
       return;
     }
     /* #406 選取/形狀工具拖已選向量線條：交給 ux 向量拖曳，
@@ -5718,6 +5784,7 @@ const TOOL_LABEL = { select: '選取工具', editannot: '編輯註解工具（�
   stamp: '蓋章', placeholder: '簽名提示框', attachann: '附件註解', link: '連結（拖曳框選）', redact: '標記遮蔽（拖曳框選）',
   snapshot: '快照（拖曳框選）', loupe: '放大鏡（滑鼠移到頁面上放大）', crop: '裁切（拖曳框選）', measureDist: '測量距離（點兩點，雙擊完成）',
   measurePerim: '測量周長（逐點點擊）', measureArea: '測量面積（逐點點擊）',
+  measureAngle: '測量角度（依序點起點、頂點、終點）', measureRadius: '測量半徑與直徑（先點圓心再點圓周）',
   fieldText: '建立文字欄位（拖曳）', fieldCheck: '建立勾選框（拖曳）', fieldDropdown: '建立下拉選單（拖曳）',
   fieldRadio: '建立單選鈕（拖曳）', fieldButton: '建立按鈕（拖曳）', fieldList: '建立清單方塊（拖曳）', fieldSignature: '建立簽名欄位（拖曳）',
   proofInsert: '校對：插入文字（點插入位置）', proofReplace: '校對：取代文字（拖曳框選原文）', proofDelete: '校對：刪除文字（拖曳框選）', proofCorrect: '校對：修正文字（拖曳框選）', freehighlight: '自由螢光（自由拖曳塗抹）' };
@@ -7308,32 +7375,113 @@ const actions = {
   saveAs: () => saveAs(null),
   saveOptimized: async () => {
     if (!needDoc()) return;
-    /* #139：舊版先默默產生兩份 PDF 才跳窗，大文件要等很久，
-       期間畫面毫無反應，看起來像按鈕壞掉（工具列與檔案選單
-       兩入口共用此 handler，故一起無反應）。改為點擊立即
-       顯示進度、先讓畫面畫出來再產生，失敗也跳窗講明。 */
+    /* #139 防重複點擊；進階最佳化：圖片降取樣／JPEG 重壓縮／灰階／移除縮圖與中繼資料 */
     if (saveOptimizedRunning) { status('最佳化另存處理中，請稍候…'); return; }
     saveOptimizedRunning = true;
-    status('最佳化另存：產生中…');
-    showProgress('最佳化另存');
-    setProgress(0.05, '產生一般版以比較大小…');
     try {
-      await new Promise(r => setTimeout(r, 30)); /* 先繪出進度再吃 CPU */
+      const optOk = await showModal('進階最佳化另存',
+        '<div class="row"><label><input id="opt-objstm" type="checkbox" checked> 物件串流壓縮（減少結構冗餘）</label></div>' +
+        '<div class="row"><label><input id="opt-reimg" type="checkbox" checked> 圖片降取樣與重新壓縮</label></div>' +
+        '<div class="row"><label>目標解析度</label><select id="opt-dpi">' +
+          '<option value="72">72 DPI（最小檔體）</option><option value="96">96 DPI（網頁閱讀）</option>' +
+          '<option value="150" selected>150 DPI（均衡推薦）</option><option value="200">200 DPI（清晰）</option>' +
+          '<option value="300">300 DPI（印刷級）</option></select></div>' +
+        '<div class="row"><label>JPEG 品質</label><input id="opt-qual" type="number" min="30" max="95" step="5" value="75"><span>%</span></div>' +
+        '<div class="row"><label><input id="opt-gray" type="checkbox"> 圖片轉灰階（省墨／再縮小）</label></div>' +
+        '<div class="row"><label><input id="opt-thumb" type="checkbox" checked> 移除內嵌頁面縮圖</label></div>' +
+        '<div class="row"><label><input id="opt-meta" type="checkbox"> 移除文件中繼資料（標題／作者／XMP）</label></div>');
+      if (!optOk) { status('最佳化另存已取消'); return; }
+      const useObjStm = $('#opt-objstm').checked;
+      const recompressImages = $('#opt-reimg').checked;
+      const targetDpi = parseInt($('#opt-dpi').value, 10) || 150;
+      const jpegQuality = Math.max(0.3, Math.min(0.95, (parseInt($('#opt-qual').value, 10) || 75) / 100));
+      const grayscale = $('#opt-gray').checked;
+      const stripThumbnails = $('#opt-thumb').checked;
+      const stripMetadata = $('#opt-meta').checked;
+
+      status('最佳化另存：產生中…');
+      showProgress('最佳化另存');
+      setProgress(0.08, '組裝文件內容…');
+      await new Promise(r => setTimeout(r, 30));
       const normal = await buildOutput(null);
       if (progressCancelled) { status('最佳化另存已取消'); return; }
-      setProgress(0.55, '產生最佳化版…');
-      status('最佳化另存：產生最佳化版…');
+
+      const canvasRecompress = async (info) => {
+        let srcCanvas = null;
+        if (info.filter === '/DCTDecode') {
+          const blob = new Blob([info.rawBytes], { type: 'image/jpeg' });
+          const url = URL.createObjectURL(blob);
+          try {
+            const img = await loadImage(url);
+            srcCanvas = document.createElement('canvas');
+            srcCanvas.width = img.naturalWidth || info.width;
+            srcCanvas.height = img.naturalHeight || info.height;
+            srcCanvas.getContext('2d').drawImage(img, 0, 0);
+          } finally { URL.revokeObjectURL(url); }
+        } else {
+          const decoded = info.filter === '/FlateDecode'
+            ? PDFLib.decodePDFRawStream(info.stream).decode()
+            : info.rawBytes;
+          const pixels = info.width * info.height;
+          const isRgb = info.colorSpace === '/DeviceRGB' && decoded.length === pixels * 3;
+          const isGray = info.colorSpace === '/DeviceGray' && decoded.length === pixels;
+          if (!isRgb && !isGray) return null;
+          srcCanvas = document.createElement('canvas');
+          srcCanvas.width = info.width; srcCanvas.height = info.height;
+          const sctx = srcCanvas.getContext('2d');
+          const id = sctx.createImageData(info.width, info.height);
+          for (let p = 0; p < pixels; p++) {
+            const o = p * 4;
+            if (isRgb) { id.data[o] = decoded[p * 3]; id.data[o + 1] = decoded[p * 3 + 1]; id.data[o + 2] = decoded[p * 3 + 2]; }
+            else { const g = decoded[p]; id.data[o] = g; id.data[o + 1] = g; id.data[o + 2] = g; }
+            id.data[o + 3] = 255;
+          }
+          sctx.putImageData(id, 0, 0);
+        }
+        const dst = document.createElement('canvas');
+        dst.width = info.targetW; dst.height = info.targetH;
+        const dctx = dst.getContext('2d');
+        dctx.drawImage(srcCanvas, 0, 0, info.targetW, info.targetH);
+        if (info.grayscale) {
+          const id = dctx.getImageData(0, 0, dst.width, dst.height);
+          for (let i = 0; i < id.data.length; i += 4) {
+            const y = Math.round(0.299 * id.data[i] + 0.587 * id.data[i + 1] + 0.114 * id.data[i + 2]);
+            id.data[i] = y; id.data[i + 1] = y; id.data[i + 2] = y;
+          }
+          dctx.putImageData(id, 0, 0);
+        }
+        const jpegBlob = await new Promise(resolve => dst.toBlob(resolve, 'image/jpeg', info.quality));
+        if (!jpegBlob) return null;
+        return { jpegBytes: new Uint8Array(await jpegBlob.arrayBuffer()), width: dst.width, height: dst.height, isGrayscale: false };
+      };
+
+      setProgress(0.45, '最佳化圖片與結構…');
       await new Promise(r => setTimeout(r, 30));
-      const optimized = await buildOutput(null, { optimize: true });
+      let optRes;
+      if (window.OptimizeCore) {
+        optRes = await window.OptimizeCore.optimizePdf({
+          PDFLib, pdfBytes: normal,
+          opts: { useObjectStreams: useObjStm, recompressImages, targetDpi, jpegQuality, grayscale, stripMetadata, stripThumbnails },
+          recompressImage: canvasRecompress,
+          onProgress: (ratio, done, tot) => setProgress(0.45 + ratio * 0.45, '重壓縮圖片 ' + done + '/' + tot + '…')
+        });
+      } else {
+        const fallbackBytes = await buildOutput(null, { optimize: true });
+        optRes = { bytes: fallbackBytes, beforeBytes: normal.length, afterBytes: fallbackBytes.length,
+          savedBytes: Math.max(0, normal.length - fallbackBytes.length),
+          savedPercent: normal.length ? Math.round(Math.max(0, normal.length - fallbackBytes.length) / normal.length * 1000) / 10 : 0,
+          imagesShrunk: 0, thumbsRemoved: 0 };
+      }
       if (progressCancelled) { status('最佳化另存已取消'); return; }
       setProgress(1, '產生完成');
       hideProgress();
-      const kb = b => (b.length / 1024).toFixed(0) + ' KB';
+      const kb = n => (n / 1024).toFixed(1) + ' KB';
       const ok = await showModal('最佳化另存',
-        '<p>一般另存：' + kb(normal) + '<br>最佳化後：' + kb(optimized) + '</p>' +
-        '<p class="hint">最佳化使用物件串流壓縮並移除冗餘。按確定儲存最佳化版。</p>');
+        '<p>一般另存：' + kb(optRes.beforeBytes) + '<br>最佳化後：' + kb(optRes.afterBytes) +
+        '（節省 ' + optRes.savedPercent + '%）</p>' +
+        '<p class="hint">圖片重壓縮 ' + optRes.imagesShrunk + ' 張、移除縮圖 ' + optRes.thumbsRemoved + ' 張。按確定儲存最佳化版。</p>');
       if (!ok) { status('最佳化另存已取消'); return; }
-      const saved = await window.api.savePdf(optimized, defaultSaveName('-最佳化'));
+      const saved = await window.api.savePdf(optRes.bytes, defaultSaveName('-最佳化'));
       if (saved) {
         /* #413 最佳化另存也是存檔成功：清未存旗標，後續 Ctrl+S 存到新位置 */
         if (sources[0] && /[\\/]/.test(String(saved))) {
@@ -7356,6 +7504,44 @@ const actions = {
     }
   },
   optimizeInfo: () => actions.saveOptimized(),
+  saveIncremental: async () => {
+    if (!needDoc()) return;
+    if (!window.IncrementalSaveCore) { status('增量儲存元件未載入'); return; }
+    const chk = window.IncrementalSaveCore.canIncrementalSave({
+      sources, pages, origPageCount: sources[0] ? sources[0].pageCount : null
+    });
+    if (!chk.ok) {
+      const goFull = await showModal('無法使用增量儲存',
+        '<p>' + esc(chk.reason) + '</p>' +
+        '<p class="hint">按確定改用一般「另存新檔」。</p>');
+      if (goFull) return saveAs(null);
+      return;
+    }
+    status('增量儲存：產生增量更新中…');
+    try {
+      const res = await window.IncrementalSaveCore.buildIncrementalPdf({
+        PDFLib, origBytes: sources[0].bytes, pages, metadata
+      });
+      const kb = n => (n / 1024).toFixed(1) + ' KB';
+      const ok = await showModal('增量儲存',
+        '<p>原始檔案：' + kb(res.origSize) + '<br>附加增量：+' + kb(res.addedBytes) +
+        '（' + res.objectsWritten + ' 個物件）<br>總大小：' + kb(res.bytes.length) + '</p>' +
+        '<p class="hint">原檔原始位元組完全保留（既有數位簽章摘要不受破壞），僅於檔尾附加新增註解與中繼資料。</p>');
+      if (!ok) { status('增量儲存已取消'); return; }
+      const saved = await window.api.savePdf(res.bytes, defaultSaveName('-增量'));
+      if (saved) {
+        if (sources[0] && /[\\/]/.test(String(saved))) {
+          sources[0].path = String(saved);
+          sources[0].name = String(saved).split(/[\\/]/).pop();
+        }
+        markClean();
+      }
+      status(saved ? '已增量儲存：' + saved : '已取消');
+    } catch (err) {
+      console.error(err);
+      status('增量儲存失敗：' + ((err && err.message) || err));
+    }
+  },
   print: () => { disarmDrawingTool(); return printDoc(); },
   props: async () => {
     if (!needDoc()) return;
@@ -9227,6 +9413,7 @@ async function compareFlow() {
     }
     compareResults = Core2.compareDocuments(textsA, textsB);
     compareName = files[0].name;
+    compareOtherSource = other;
     const box = $('#compare-results');
     box.innerHTML = '<p class="hint pad">與「' + esc(compareName) + '」比對：共 ' + compareResults.length + ' 處差異</p>';
     const label = { add: '新增', del: '刪除', mod: '修改' };
@@ -9247,6 +9434,192 @@ async function compareFlow() {
     showSide('compare');
     status('比對完成：' + compareResults.length + ' 處差異');
   } catch (err) { status('比對失敗：' + err.message); }
+}
+
+async function openVisualDiffModal(startPageIdx) {
+  if (!needDoc()) return;
+  if (!compareOtherSource) {
+    await compareFlow();
+    if (!compareOtherSource) return;
+  }
+  const totalPages = Math.max(pages.length, compareOtherSource.pageCount || 0);
+  if (!totalPages) { status('尚無可比對的頁面'); return; }
+  let pageIdx = Math.max(0, Math.min(totalPages - 1, startPageIdx != null ? startPageIdx : current));
+  let mode = 'side'; // 'side' | 'overlay' | 'wipe'
+  let threshold = 24;
+  let wipePct = 50;
+  let cachedPageIdx = -1, cachedA = null, cachedB = null, cachedW = 0, cachedH = 0;
+
+  const docAName = (docs[activeDoc] && docs[activeDoc].name) || '原文件';
+  const docBName = compareName || '比對文件';
+
+  const html =
+    '<div class="vdiff-wrap">' +
+      '<div class="vdiff-toolbar">' +
+        '<div class="vdiff-modes">' +
+          '<button type="button" id="vd-m-side" class="on">並排檢視</button>' +
+          '<button type="button" id="vd-m-overlay">差異疊圖</button>' +
+          '<button type="button" id="vd-m-wipe">捲簾對照</button>' +
+        '</div>' +
+        '<div class="vdiff-nav">' +
+          '<button type="button" id="vd-prev">上一頁</button>' +
+          '<span id="vd-page-lbl">1 / ' + totalPages + '</span>' +
+          '<button type="button" id="vd-next">下一頁</button>' +
+        '</div>' +
+        '<span class="vdiff-badge" id="vd-diff-badge">計算中…</span>' +
+        '<label class="vdiff-sens"><span>靈敏度</span><input id="vd-thresh" type="range" min="8" max="80" step="2" value="24"></label>' +
+      '</div>' +
+      '<div class="vdiff-legend">' +
+        '<span><i class="vdiff-dot" style="background:#e12d39"></i>僅原檔（刪除）</span>' +
+        '<span><i class="vdiff-dot" style="background:#2563eb"></i>僅新檔（新增）</span>' +
+        '<span><i class="vdiff-dot" style="background:#a828d2"></i>雙方皆改</span>' +
+      '</div>' +
+      '<div class="vdiff-stage" id="vd-stage"></div>' +
+    '</div>';
+
+  async function renderPairPixels(idx) {
+    if (cachedPageIdx === idx && cachedA && cachedB) return;
+    let cA = null, cB = null;
+    if (idx < pages.length) {
+      const pg = pages[idx];
+      const vs0 = pageViewSize(pg);
+      const rScale = Math.min(1.25, Math.max(0.6, 560 / Math.max(1, vs0.w)));
+      const rendered = await renderPageToCanvas(pg, rScale);
+      cA = rendered.canvas;
+      // 疊上註解與編輯覆蓋層，讓視覺比對反映目前畫面
+      const annLayer = document.createElement('canvas');
+      annLayer.width = cA.width; annLayer.height = cA.height;
+      annLayer.style.width = cA.width + 'px'; annLayer.style.height = cA.height + 'px';
+      try { drawAnnsToCanvas(annLayer, idx, rScale); } catch (_) {}
+      cA.getContext('2d').drawImage(annLayer, 0, 0);
+    }
+    if (idx < (compareOtherSource.pageCount || 0)) {
+      const pgB = await compareOtherSource.doc.getPage(idx + 1);
+      const vp0 = pgB.getViewport({ scale: 1 });
+      const rScaleB = Math.min(1.25, Math.max(0.6, 560 / Math.max(1, vp0.width)));
+      const vp = pgB.getViewport({ scale: rScaleB });
+      cB = document.createElement('canvas');
+      cB.width = Math.max(1, Math.round(vp.width));
+      cB.height = Math.max(1, Math.round(vp.height));
+      const ctxB = cB.getContext('2d');
+      ctxB.fillStyle = '#fff'; ctxB.fillRect(0, 0, cB.width, cB.height);
+      await pgB.render({ canvasContext: ctxB, viewport: vp }).promise;
+    }
+    const w = Math.max(cA ? cA.width : 1, cB ? cB.width : 1);
+    const h = Math.max(cA ? cA.height : 1, cB ? cB.height : 1);
+    const normA = document.createElement('canvas'); normA.width = w; normA.height = h;
+    const naCtx = normA.getContext('2d'); naCtx.fillStyle = '#fff'; naCtx.fillRect(0, 0, w, h);
+    if (cA) naCtx.drawImage(cA, 0, 0);
+    const normB = document.createElement('canvas'); normB.width = w; normB.height = h;
+    const nbCtx = normB.getContext('2d'); nbCtx.fillStyle = '#fff'; nbCtx.fillRect(0, 0, w, h);
+    if (cB) nbCtx.drawImage(cB, 0, 0);
+    cachedPageIdx = idx;
+    cachedA = normA;
+    cachedB = normB;
+    cachedW = w;
+    cachedH = h;
+  }
+
+  function makeDiffCanvas() {
+    const imgA = cachedA.getContext('2d').getImageData(0, 0, cachedW, cachedH);
+    const imgB = cachedB.getContext('2d').getImageData(0, 0, cachedW, cachedH);
+    const res = Core2.computeVisualDiff(imgA.data, imgB.data, cachedW, cachedH, { threshold });
+    const diffC = document.createElement('canvas');
+    diffC.width = cachedW; diffC.height = cachedH;
+    const dctx = diffC.getContext('2d');
+    const id = dctx.createImageData(cachedW, cachedH);
+    id.data.set(res.diffRgba);
+    dctx.putImageData(id, 0, 0);
+    return { diffC, res };
+  }
+
+  await showModal('視覺並排比對', html, '關閉', {
+    wide: true,
+    windowControls: true,
+    resizable: { storageKey: 'vdiffModal', minW: 720, minH: 520, defaultW: 1120, defaultH: 780 },
+    onShow: () => {
+      const stage = $('#vd-stage');
+      const badge = $('#vd-diff-badge');
+      const pageLbl = $('#vd-page-lbl');
+      const btnPrev = $('#vd-prev'), btnNext = $('#vd-next');
+      const modeBtns = { side: $('#vd-m-side'), overlay: $('#vd-m-overlay'), wipe: $('#vd-m-wipe') };
+      const threshEl = $('#vd-thresh');
+
+      let paintToken = 0;
+      async function paint() {
+        const tok = ++paintToken;
+        pageLbl.textContent = (pageIdx + 1) + ' / ' + totalPages;
+        btnPrev.disabled = pageIdx <= 0;
+        btnNext.disabled = pageIdx >= totalPages - 1;
+        badge.textContent = '比對計算中…';
+        Object.keys(modeBtns).forEach(k => modeBtns[k].classList.toggle('on', k === mode));
+        await renderPairPixels(pageIdx);
+        if (tok !== paintToken) return;
+        const { diffC, res } = makeDiffCanvas();
+        badge.textContent = res.diffPixels === 0 ? '無像素差異' : ('差異 ' + res.diffPercent + '%');
+        stage.innerHTML = '';
+
+        if (mode === 'side') {
+          const row = document.createElement('div'); row.className = 'vdiff-side';
+          const paneA = document.createElement('div'); paneA.className = 'vdiff-pane';
+          const tA = document.createElement('div'); tA.className = 'vdiff-pane-title';
+          tA.textContent = '原文件：' + docAName + (pageIdx >= pages.length ? '（缺頁）' : '');
+          const cA2 = document.createElement('canvas'); cA2.width = cachedW; cA2.height = cachedH;
+          cA2.getContext('2d').drawImage(cachedA, 0, 0);
+          paneA.append(tA, cA2);
+
+          const paneB = document.createElement('div'); paneB.className = 'vdiff-pane';
+          const tB = document.createElement('div'); tB.className = 'vdiff-pane-title';
+          tB.textContent = '新文件：' + docBName + (pageIdx >= (compareOtherSource.pageCount || 0) ? '（缺頁）' : '');
+          const cB2 = document.createElement('canvas'); cB2.width = cachedW; cB2.height = cachedH;
+          cB2.getContext('2d').drawImage(cachedB, 0, 0);
+          paneB.append(tB, cB2);
+
+          row.append(paneA, paneB);
+          stage.appendChild(row);
+        } else if (mode === 'overlay') {
+          const box = document.createElement('div'); box.className = 'vdiff-overlay-box';
+          box.appendChild(diffC);
+          stage.appendChild(box);
+        } else {
+          const box = document.createElement('div'); box.className = 'vdiff-wipe-box';
+          const ctrl = document.createElement('div'); ctrl.className = 'vdiff-wipe-ctrl';
+          const lblL = document.createElement('span'); lblL.textContent = '原文件';
+          const slider = document.createElement('input');
+          slider.id = 'vd-wipe-range'; slider.type = 'range'; slider.min = '0'; slider.max = '100'; slider.value = String(wipePct);
+          const lblR = document.createElement('span'); lblR.textContent = '新文件';
+          ctrl.append(lblL, slider, lblR);
+
+          const wStage = document.createElement('div'); wStage.className = 'vdiff-wipe-stage';
+          const baseC = document.createElement('canvas'); baseC.width = cachedW; baseC.height = cachedH;
+          baseC.getContext('2d').drawImage(cachedB, 0, 0);
+          const topWrap = document.createElement('div'); topWrap.className = 'vdiff-wipe-top';
+          const topC = document.createElement('canvas'); topC.width = cachedW; topC.height = cachedH;
+          topC.getContext('2d').drawImage(cachedA, 0, 0);
+          topWrap.appendChild(topC);
+          const line = document.createElement('div'); line.className = 'vdiff-wipe-line';
+          const applyWipe = (pct) => {
+            wipePct = pct;
+            topWrap.style.clipPath = 'inset(0 ' + (100 - pct) + '% 0 0)';
+            line.style.left = pct + '%';
+          };
+          applyWipe(wipePct);
+          slider.addEventListener('input', () => applyWipe(parseInt(slider.value, 10) || 0));
+          wStage.append(baseC, topWrap, line);
+          box.append(ctrl, wStage);
+          stage.appendChild(box);
+        }
+      }
+
+      modeBtns.side.onclick = () => { mode = 'side'; paint(); };
+      modeBtns.overlay.onclick = () => { mode = 'overlay'; paint(); };
+      modeBtns.wipe.onclick = () => { mode = 'wipe'; paint(); };
+      btnPrev.onclick = () => { if (pageIdx > 0) { pageIdx--; paint(); } };
+      btnNext.onclick = () => { if (pageIdx < totalPages - 1) { pageIdx++; paint(); } };
+      threshEl.oninput = () => { threshold = parseInt(threshEl.value, 10) || 24; paint(); };
+      paint();
+    }
+  });
 }
 
 Object.assign(actions, {
@@ -10117,6 +10490,7 @@ function bindUI() {
     $('#ocr-text').value = extras.ocrText[current];
     status('已套用 ' + Object.keys(corrections).length + ' 處 OCR 校正，另存後文字層更新');
   });
+  $('#btn-compare-visual').addEventListener('click', () => openVisualDiffModal(current));
   $('#btn-compare-export').addEventListener('click', async () => {
     if (!compareResults.length) { status('尚無比對結果'); return; }
     const report = Core2.diffReportText(compareResults, docs[activeDoc].name, compareName);

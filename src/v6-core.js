@@ -437,6 +437,118 @@ var PAGE_SIZES = {
   legal: { w: 612, h: 1008, label: 'Legal' }
 };
 
+/* ---------- 雙面掃描交錯合併（Interleave） ---------- */
+function interleavePages(frontPages, backPages, opts) {
+  opts = opts || {};
+  var f = (frontPages || []).slice();
+  var b = (backPages || []).slice();
+  if (opts.reverseBack !== false) b.reverse();
+  var step = Math.max(1, parseInt(opts.groupSize, 10) || 1);
+  var first = opts.startWith === 'back' ? b : f;
+  var second = opts.startWith === 'back' ? f : b;
+  var out = [];
+  var fi = 0, si = 0;
+  while (fi < first.length || si < second.length) {
+    for (var k = 0; k < step && fi < first.length; k++) out.push(first[fi++]);
+    for (var j = 0; j < step && si < second.length; j++) out.push(second[si++]);
+  }
+  return out;
+}
+
+/* ---------- 空白頁像素偵測（忽略掃描邊緣陰影） ---------- */
+function isBlankPageRgba(rgba, width, height, opts) {
+  opts = opts || {};
+  var w = Math.max(0, width | 0), h = Math.max(0, height | 0);
+  if (!rgba || !w || !h) return { isBlank: true, nonWhiteRatio: 0, nonWhitePixels: 0, checkedPixels: 0 };
+  var margin = opts.marginRatio != null ? Math.max(0, Math.min(0.4, Number(opts.marginRatio))) : 0.05;
+  var whiteThr = opts.whiteThreshold != null ? Number(opts.whiteThreshold) : 242;
+  var maxRatio = opts.maxNonWhiteRatio != null ? Number(opts.maxNonWhiteRatio) : 0.0025;
+  var x0 = Math.floor(w * margin), x1 = Math.max(x0 + 1, Math.ceil(w * (1 - margin)));
+  var y0 = Math.floor(h * margin), y1 = Math.max(y0 + 1, Math.ceil(h * (1 - margin)));
+  var nonWhite = 0, checked = 0;
+  for (var y = y0; y < y1; y++) {
+    var rowOff = y * w * 4;
+    for (var x = x0; x < x1; x++) {
+      var i = rowOff + x * 4;
+      var a = rgba[i + 3];
+      checked++;
+      if (a === 0) continue;
+      var r = rgba[i], g = rgba[i + 1], b = rgba[i + 2];
+      var luma = 0.299 * r + 0.587 * g + 0.114 * b;
+      if (luma < whiteThr) nonWhite++;
+    }
+  }
+  var ratio = checked > 0 ? nonWhite / checked : 0;
+  return {
+    isBlank: ratio <= maxRatio,
+    nonWhiteRatio: ratio,
+    nonWhitePixels: nonWhite,
+    checkedPixels: checked
+  };
+}
+
+/* ---------- 依空白分隔頁切分頁面區段 ---------- */
+function splitRangesByBlanks(totalPages, blankIndices) {
+  var blankSet = {};
+  (blankIndices || []).forEach(function (i) { blankSet[i] = true; });
+  var segments = [];
+  var cur = [];
+  for (var p = 0; p < totalPages; p++) {
+    if (blankSet[p]) {
+      if (cur.length) { segments.push(cur); cur = []; }
+    } else {
+      cur.push(p);
+    }
+  }
+  if (cur.length) segments.push(cur);
+  return segments;
+}
+
+/* ---------- 頁面重新著色（省墨黑白／灰階／暖黃護眼／夜間反色／自訂前後景色） ---------- */
+function parseHexRgb(hex, fallback) {
+  var m = String(hex || '').trim().match(/^#?([0-9a-f]{6})$/i);
+  if (!m) return fallback || [0, 0, 0];
+  var v = parseInt(m[1], 16);
+  return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
+}
+function recolorRgba(rgba, width, height, mode, opts) {
+  opts = opts || {};
+  var len = Math.min(rgba ? rgba.length : 0, Math.max(0, (width | 0) * (height | 0) * 4));
+  var out = new Uint8ClampedArray(len);
+  var thr = opts.threshold != null ? Number(opts.threshold) : 185;
+  var fg = parseHexRgb(opts.fg, [17, 17, 17]);
+  var bg = parseHexRgb(opts.bg, [253, 246, 227]);
+  for (var i = 0; i < len; i += 4) {
+    var r = rgba[i], g = rgba[i + 1], b = rgba[i + 2], a = rgba[i + 3];
+    var y = 0.299 * r + 0.587 * g + 0.114 * b;
+    var nr = r, ng = g, nb = b;
+    if (mode === 'bw-ink') {
+      // 高對比省墨：淡背景歸純白，深色字壓純黑，中間保留 18 灰階平滑過渡
+      var band = 18;
+      var t = y <= thr - band ? 0 : y >= thr + band ? 1 : (y - (thr - band)) / (2 * band);
+      var v = Math.round(t * 255);
+      nr = v; ng = v; nb = v;
+    } else if (mode === 'grayscale') {
+      var gv = Math.round(y);
+      nr = gv; ng = gv; nb = gv;
+    } else if (mode === 'invert') {
+      nr = 255 - r; ng = 255 - g; nb = 255 - b;
+    } else if (mode === 'sepia') {
+      var ts = y / 255;
+      nr = Math.round(42 + (248 - 42) * ts);
+      ng = Math.round(32 + (239 - 32) * ts);
+      nb = Math.round(22 + (216 - 22) * ts);
+    } else if (mode === 'custom') {
+      var tc = y / 255;
+      nr = Math.round(fg[0] + (bg[0] - fg[0]) * tc);
+      ng = Math.round(fg[1] + (bg[1] - fg[1]) * tc);
+      nb = Math.round(fg[2] + (bg[2] - fg[2]) * tc);
+    }
+    out[i] = nr; out[i + 1] = ng; out[i + 2] = nb; out[i + 3] = a;
+  }
+  return out;
+}
+
 /* ---------- 工作階段 ----------
    session: {name, savedAt, docs:[{name,path,page,scale}], active} */
 function sessionSerialize(name, docs, active) {
@@ -503,6 +615,8 @@ var api = {
   bmExportText: bmExportText, bmExportHtml: bmExportHtml, bmParseImport: bmParseImport,
   bmEveryNPages: bmEveryNPages, bmFromHeadingLines: bmFromHeadingLines,
   pageDuplicate: pageDuplicate, pageReverse: pageReverse, pageSwap: pageSwap,
+  interleavePages: interleavePages, isBlankPageRgba: isBlankPageRgba, splitRangesByBlanks: splitRangesByBlanks,
+  recolorRgba: recolorRgba, parseHexRgb: parseHexRgb,
   hashText: hashText, findDuplicatePages: findDuplicatePages, PAGE_SIZES: PAGE_SIZES, resizePlan: resizePlan,
   sessionSerialize: sessionSerialize, sessionValidate: sessionValidate,
   annotSummary: annotSummary, esc: esc
