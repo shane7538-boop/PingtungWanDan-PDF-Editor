@@ -126,11 +126,13 @@ fn file_json(path: &Path) -> Result<Value, String> {
 
 #[tauri::command]
 pub fn read_file_base64(path: String) -> Result<Value, String> {
+    util::guard_read_path(&path)?;
     file_json(Path::new(&path))
 }
 
 #[tauri::command]
 pub fn write_file_base64(path: String, base64: String) -> Result<String, String> {
+    util::guard_write_path(&path)?;
     let bytes = STANDARD
         .decode(&base64)
         .map_err(|e| format!("檔案內容解碼失敗：{}", e))?;
@@ -149,6 +151,7 @@ pub fn write_file_base64(path: String, base64: String) -> Result<String, String>
 /// 由前端自動改新檔名重試；原圖與任何既有檔案都不會被刪/被蓋。
 #[tauri::command]
 pub fn write_file_base64_no_overwrite(path: String, base64: String) -> Result<String, String> {
+    util::guard_write_path(&path)?;
     use std::io::Write;
     let bytes = STANDARD
         .decode(&base64)
@@ -185,6 +188,7 @@ pub fn save_overwrite(
     if !path.to_lowercase().ends_with(".pdf") {
         return Err("原地覆寫只支援既有 PDF 路徑".into());
     }
+    util::guard_write_path(&path)?;
     let target = Path::new(&path);
     if !target.exists() {
         return Err(format!("原檔案不存在：{}", path));
@@ -735,6 +739,8 @@ pub fn email_document(
 /// 傳入檔案時開其所在資料夾，絕不執行檔案。
 #[tauri::command]
 pub fn open_folder(app: tauri::AppHandle, target: String) -> Result<String, String> {
+    // 只開資料夾（不讀寫、不執行），且模型資料夾本就在 app data，
+    // 不套路徑守衛，避免誤擋正常用途。
     let t = PathBuf::from(target.trim());
     if target.trim().is_empty() || !t.exists() {
         return Err(format!("資料夾不存在：{}", target));
@@ -799,6 +805,11 @@ fn bundled_llama_dir(app: &tauri::AppHandle) -> String {
 }
 
 fn model_dir_of(app: &tauri::AppHandle, opts: &Value) -> Result<PathBuf, String> {
+    // 自訂模型資料夾須過路徑守衛（預設 app data/models 不在此限）；
+    // 否則 renderer 可把模型目錄指到系統位置再經 model_delete 刪檔。
+    if let Some(custom) = opts.get("dir").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        util::guard_dir_path(custom)?;
+    }
     let dir = opts
         .get("dir")
         .and_then(|v| v.as_str())

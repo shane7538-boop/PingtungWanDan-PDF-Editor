@@ -213,8 +213,176 @@ pub fn sanitize_file_name(name: &str) -> String {
     if trimmed.is_empty() { "document".into() } else { trimmed.to_string() }
 }
 
+/* ---------- 路徑守衛（Tauri 自訂指令） ----------
+   capability 只限制內建 plugin；自訂 Rust 指令收到的路徑來自 WebView，
+   必須在 Rust 端自己限制，否則畫面層被攻破時可讀寫任意檔案。
+   原則：使用者正常開/存文件的位置（桌面、文件、下載、其他磁碟、
+   網路磁碟）全部放行；只擋系統目錄、憑證目錄、啟動資料夾，
+   以及寫入可執行/腳本檔、讀取憑證檔。 */
+
+fn norm_path_components(path: &str) -> Vec<String> {
+    let mut s = path.trim().replace('\\', "/");
+    if let Some(rest) = s.strip_prefix("//?/") {
+        s = rest.to_string();
+    }
+    let mut out: Vec<String> = Vec::new();
+    for part in s.split('/') {
+        let p = part.trim().trim_end_matches(['.', ' ']).to_lowercase();
+        if p.is_empty() || p == "." {
+            continue;
+        }
+        if p == ".." {
+            // 詞彙層先消掉 ..，避免 C:/Users/x/../../Windows 繞過
+            if out.last().map(|l: &String| l.len() != 2 || !l.ends_with(':')).unwrap_or(false) {
+                out.pop();
+            }
+            continue;
+        }
+        out.push(p);
+    }
+    out
+}
+
+fn is_drive_component(c: &str) -> bool {
+    c.len() == 2 && c.ends_with(':') && c.as_bytes()[0].is_ascii_alphabetic()
+}
+
+/// 系統/憑證/啟動等敏感位置（讀、寫、列目錄一律拒絕）。
+pub fn is_sensitive_path(path: &str) -> bool {
+    let comps = norm_path_components(path);
+    if comps.is_empty() {
+        return true;
+    }
+    // 磁碟根目錄下的系統資料夾：C:\Windows、D:\Program Files 等
+    let root_idx = if is_drive_component(&comps[0]) { 1 } else { 0 };
+    if let Some(first) = comps.get(root_idx) {
+        if [
+            "windows",
+            "program files",
+            "program files (x86)",
+            "programdata",
+            "system volume information",
+            "$recycle.bin",
+            "recovery",
+            "boot",
+            "efi",
+        ]
+        .contains(&first.as_str())
+        {
+            return true;
+        }
+    }
+    // Unix 系統目錄（絕對路徑）
+    if path.trim().starts_with('/')
+        && ["etc", "root", "proc", "sys", "dev", "boot"].contains(&comps[0].as_str())
+    {
+        return true;
+    }
+    for c in &comps {
+        if [
+            ".ssh", ".aws", ".gnupg", ".kube", ".docker", "appdata",
+        ]
+        .contains(&c.as_str())
+        {
+            return true;
+        }
+    }
+    // 啟動資料夾：.../Start Menu/Programs/Startup
+    if comps.windows(3).any(|w| {
+        w[0] == "start menu" && w[1] == "programs" && w[2] == "startup"
+    }) {
+        return true;
+    }
+    false
+}
+
+fn path_file_name(path: &str) -> String {
+    norm_path_components(path).pop().unwrap_or_default()
+}
+
+fn path_extension(path: &str) -> String {
+    let name = path_file_name(path);
+    match name.rfind('.') {
+        Some(i) if i > 0 => name[i + 1..].to_string(),
+        _ => String::new(),
+    }
+}
+
+/// 含 ADS（file.pdf:hidden）或保留裝置名的路徑一律拒絕。
+fn has_ads_or_reserved_name(path: &str) -> bool {
+    let comps = norm_path_components(path);
+    for (i, c) in comps.iter().enumerate() {
+        if c.contains(':') && !(i == 0 && is_drive_component(c)) {
+            return true;
+        }
+    }
+    let stem = path_file_name(path)
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .to_string();
+    ["con", "prn", "aux", "nul"]
+        .contains(&stem.as_str())
+        || ((stem.starts_with("com") || stem.starts_with("lpt"))
+            && stem.len() == 4
+            && stem.as_bytes()[3].is_ascii_digit())
+}
+
+/// 讀檔守衛：擋敏感位置、憑證檔與可執行檔；文件/圖片/設定照常。
+pub fn guard_read_path(path: &str) -> Result<(), String> {
+    if is_sensitive_path(path) || has_ads_or_reserved_name(path) {
+        return Err(format!("拒絕讀取受保護路徑：{}", path));
+    }
+    let name = path_file_name(path);
+    if name.starts_with(".env")
+        || name == "credentials"
+        || name.starts_with("id_rsa")
+        || name.starts_with("id_ed25519")
+        || name.starts_with("id_ecdsa")
+        || name.starts_with("id_dsa")
+        || name == "ntuser.dat"
+        || ["pem", "key", "pfx", "p12", "kdbx", "exe", "dll", "com", "msi"]
+            .contains(&path_extension(path).as_str())
+    {
+        return Err(format!("拒絕讀取受保護檔案：{}", path));
+    }
+    Ok(())
+}
+
+/// 寫檔守衛：擋敏感位置與可執行/腳本檔（.scr 為 CAD 腳本功能，
+/// 保留放行，但啟動資料夾仍擋）。文件類副檔名照常。
+pub fn guard_write_path(path: &str) -> Result<(), String> {
+    if is_sensitive_path(path) || has_ads_or_reserved_name(path) {
+        return Err(format!("拒絕寫入受保護路徑：{}", path));
+    }
+    if [
+        "exe", "dll", "com", "bat", "cmd", "ps1", "psm1", "vbs", "vbe", "js",
+        "jse", "wsf", "wsh", "msi", "msp", "jar", "lnk", "reg", "hta", "cpl",
+        "inf", "scf", "gadget",
+    ]
+    .contains(&path_extension(path).as_str())
+    {
+        return Err(format!("拒絕寫入可執行/腳本檔：{}", path));
+    }
+    Ok(())
+}
+
+/// 資料夾守衛（列目錄、模型資料夾、開啟資料夾）：
+/// 擋敏感位置與磁碟根目錄本身。
+pub fn guard_dir_path(path: &str) -> Result<(), String> {
+    if is_sensitive_path(path) {
+        return Err(format!("拒絕存取受保護資料夾：{}", path));
+    }
+    let comps = norm_path_components(path);
+    if comps.len() <= 1 {
+        return Err(format!("拒絕使用根目錄：{}", path));
+    }
+    Ok(())
+}
+
 /// 目錄列表（監看資料夾輪詢用）：name/path/isDir/size/mtimeMs。
 pub fn list_dir(path: &str) -> Result<Value, String> {
+    guard_dir_path(path)?;
     let dir = Path::new(path);
     if !dir.is_dir() {
         return Err(format!("資料夾不存在：{}", path));
@@ -431,6 +599,48 @@ mod tests {
         dirty.extend_from_slice(&string_to_utf16le_bytes("殘留"));
         assert_eq!(utf16le_bytes_to_string(&dirty), "貼上文字 ABC");
         assert_eq!(utf16le_bytes_to_string(&[]), "");
+    }
+
+    #[test]
+    fn path_guard_blocks_sensitive_and_allows_documents() {
+        // 正常文件位置全放行（含其他磁碟、中文資料夾、CAD .scr）
+        for ok in [
+            r"C:\Users\wang\Desktop\圖面.pdf",
+            r"D:\文件\windows\說明.pdf",
+            r"C:\Users\wang\Downloads\表單.xlsx",
+            r"E:\models\gemma.gguf",
+            r"C:\Users\wang\Desktop\圖塊.scr",
+            "/home/wang/Documents/a.pdf",
+        ] {
+            assert!(guard_read_path(ok).is_ok(), "read {ok}");
+            assert!(guard_write_path(ok).is_ok(), "write {ok}");
+        }
+        // 系統/憑證/啟動位置拒絕（含 .. 繞過與 ADS）
+        for bad in [
+            r"C:\Windows\System32\config\SAM",
+            r"C:\Program Files\app\a.pdf",
+            r"C:\Users\wang\AppData\Roaming\a.pdf",
+            r"C:\Users\wang\.ssh\id_ed25519",
+            r"C:\Users\wang\Desktop\..\AppData\x.pdf",
+            r"C:\Users\wang\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\x.pdf",
+            r"C:\Users\wang\Desktop\a.pdf:hidden",
+            "/etc/passwd",
+        ] {
+            assert!(guard_read_path(bad).is_err(), "read {bad}");
+            assert!(guard_write_path(bad).is_err(), "write {bad}");
+        }
+        // 憑證檔與可執行檔
+        assert!(guard_read_path(r"C:\Users\wang\Desktop\.env").is_err());
+        assert!(guard_read_path(r"C:\Users\wang\Desktop\cert.pem").is_err());
+        assert!(guard_write_path(r"C:\Users\wang\Desktop\evil.exe").is_err());
+        assert!(guard_write_path(r"C:\Users\wang\Desktop\evil.PDF.EXE").is_err());
+        assert!(guard_write_path(r"C:\Users\wang\Desktop\evil.bat ").is_err());
+        assert!(guard_write_path(r"C:\Users\wang\Desktop\run.ps1").is_err());
+        // 資料夾守衛：根目錄與系統目錄拒絕，一般資料夾放行
+        assert!(guard_dir_path(r"C:\").is_err());
+        assert!(guard_dir_path(r"C:\Windows").is_err());
+        assert!(guard_dir_path(r"D:\models").is_ok());
+        assert!(list_dir(r"C:\Windows").is_err());
     }
 
     #[test]
