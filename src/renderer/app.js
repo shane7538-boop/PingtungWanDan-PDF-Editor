@@ -143,9 +143,22 @@ function snapshot() {
   markDirty();
   return JSON.stringify({ pages, formValues, metadata, current, extras: ex });
 }
+/* #413 未存狀態每份文件各自記（docs[i]._dirty），docDirty 只鏡射目前文件。
+   舊版只有全域旗標且 closeDoc 無條件跳「未儲存的修改會遺失」，
+   已存檔/未編輯關閉也警示，切換頁籤狀態還會串到別份文件。 */
 let docDirty = false;
-function markDirty() { docDirty = true; const el = $('#docname'); if (el && el.textContent && !el.textContent.endsWith(' *')) el.textContent += ' *'; }
-function markClean() { docDirty = false; const el = $('#docname'); if (el) el.textContent = el.textContent.replace(/ \*$/, ''); }
+function markDirty() {
+  docDirty = true;
+  if (docs[activeDoc]) docs[activeDoc]._dirty = true;
+  const el = $('#docname'); if (el && el.textContent && !el.textContent.endsWith(' *')) el.textContent += ' *';
+}
+function markClean() {
+  docDirty = false;
+  if (docs[activeDoc]) docs[activeDoc]._dirty = false;
+  const el = $('#docname'); if (el) el.textContent = el.textContent.replace(/ \*$/, '');
+}
+function docIsDirty(i) { return i === activeDoc ? docDirty : !!(docs[i] && docs[i]._dirty); }
+function hasUnsavedDocs() { return docs.some((d, i) => docIsDirty(i)); }
 /* 歷史項目同時記住 sources 參照：壓平會把目前文件換成壓平後的新來源，
    Ctrl+Z 要能把來源一起換回來，否則頁面註解回來了、底層卻還是壓平檔。
    sources 只存參照陣列（不複製 bytes），成本低。 */
@@ -176,7 +189,7 @@ function redo() { if (activeDoc < 0 || !redoStack.length) return; undoStack.push
 /* ---------- 分頁文件 ---------- */
 function saveDocState() {
   if (activeDoc < 0 || !docs[activeDoc]) return;
-  Object.assign(docs[activeDoc], { sources, pages, current, formValues, metadata, extras, undoStack, redoStack, scale });
+  Object.assign(docs[activeDoc], { sources, pages, current, formValues, metadata, extras, undoStack, redoStack, scale, _dirty: docDirty });
 }
 async function switchDoc(i) {
   if (i === activeDoc) return;
@@ -187,9 +200,10 @@ async function switchDoc(i) {
   sources = d.sources; pages = d.pages; current = d.current; formValues = d.formValues;
   metadata = d.metadata; extras = d.extras; undoStack = d.undoStack; redoStack = d.redoStack;
   scale = d.scale || 1.2;
+  docDirty = !!d._dirty;
   selectedId = null; multiSel.clear(); selection = null; selectedBookmark = -1; selectedBookmarks.clear(); bookmarkAnchor = -1;
   if (typeof disarmDrawingTool === 'function') disarmDrawingTool();
-  $('#docname').textContent = d.name + '（' + pages.length + ' 頁）';
+  $('#docname').textContent = d.name + '（' + pages.length + ' 頁）' + (docDirty ? ' *' : '');
   $('#welcome').hidden = true; $('#viewer').hidden = false;
   renderDocTabs(); buildFormPanel(); buildAnnotList(); renderOutline(); buildAttachPanel();
   refreshAll(); updateProps();
@@ -219,8 +233,11 @@ async function closeDoc(i) {
   if (i == null) i = activeDoc;
   if (i < 0 || !docs[i]) { showWelcome(); return false; }
   const name = docs[i].name;
-  const ok = await showModal('關閉文件', '<p>確定關閉「' + esc(name) + '」？未儲存的修改會遺失。</p>');
-  if (!ok) return false;
+  /* #413 只在這份文件真有未存變更時才警示；已存檔/未編輯直接關閉 */
+  if (docIsDirty(i)) {
+    const ok = await showModal('關閉文件', '<p>確定關閉「' + esc(name) + '」？未儲存的修改會遺失。</p>');
+    if (!ok) return false;
+  }
   const wasActive = i === activeDoc;
   docs.splice(i, 1);
   if (!docs.length) {
@@ -6241,7 +6258,7 @@ async function createFromImages() {
   if (!files || !files.length) return;
   const newPages = await imagesToPages(files);
   saveDocState();
-  docs.push({ name: '圖片文件.pdf', sources: [], pages: newPages, current: 0,
+  docs.push({ name: '圖片文件.pdf', sources: [], pages: newPages, current: 0, _dirty: true,
     formValues: {}, metadata: { title: '圖片文件', author: '' }, extras: freshExtras(),
     undoStack: [], redoStack: [], scale: 1.2 });
   activeDoc = -1;
@@ -6296,7 +6313,7 @@ async function createBlankDocument() {
   const newPages = Array.from({ length: sz.count }, () =>
     ({ id: uid++, src: -1, srcIndex: -1, blank: true, w: sz.w, h: sz.h, rot: 0, anns: [] }));
   saveDocState();
-  docs.push({ name: '空白文件.pdf', sources: [], pages: newPages, current: 0,
+  docs.push({ name: '空白文件.pdf', sources: [], pages: newPages, current: 0, _dirty: true,
     formValues: {}, metadata: { title: '空白文件', author: '' }, extras: freshExtras(),
     undoStack: [], redoStack: [], scale: 1.2 });
   activeDoc = -1;
@@ -6325,7 +6342,7 @@ async function createFromText() {
         x: 56, yTop: 786, w: 483, size: 14, color: '#000000' }] });
   }
   saveDocState();
-  docs.push({ name: ($('#ct-title').value || '文字文件') + '.pdf', sources: [], pages: newPages, current: 0,
+  docs.push({ name: ($('#ct-title').value || '文字文件') + '.pdf', sources: [], pages: newPages, current: 0, _dirty: true,
     formValues: {}, metadata: { title: $('#ct-title').value, author: '' }, extras: freshExtras(),
     undoStack: [], redoStack: [], scale: 1.2 });
   activeDoc = -1;
@@ -6926,6 +6943,14 @@ const actions = {
         '<p class="hint">最佳化使用物件串流壓縮並移除冗餘。按確定儲存最佳化版。</p>');
       if (!ok) { status('最佳化另存已取消'); return; }
       const saved = await window.api.savePdf(optimized, defaultSaveName('-最佳化'));
+      if (saved) {
+        /* #413 最佳化另存也是存檔成功：清未存旗標，後續 Ctrl+S 存到新位置 */
+        if (sources[0] && /[\\/]/.test(String(saved))) {
+          sources[0].path = String(saved);
+          sources[0].name = String(saved).split(/[\\/]/).pop();
+        }
+        markClean();
+      }
       status(saved ? '已儲存：' + saved : '已取消');
     } catch (err) {
       console.error(err);
@@ -7511,7 +7536,7 @@ const actions = {
     else if (imgs.length) { await createFromImagesFrom(imgs); }
     else {
       saveDocState();
-      docs.push({ name: '合併文件.pdf', sources: [], pages: [{ id: uid++, src: -1, srcIndex: -1, blank: true, w: 595, h: 842, rot: 0, anns: [] }],
+      docs.push({ name: '合併文件.pdf', sources: [], _dirty: true, pages: [{ id: uid++, src: -1, srcIndex: -1, blank: true, w: 595, h: 842, rot: 0, anns: [] }],
         current: 0, formValues: {}, metadata: { title: '合併文件', author: '' }, extras: freshExtras(), undoStack: [], redoStack: [], scale: 1.2 });
       activeDoc = -1; await switchDoc(docs.length - 1);
     }
@@ -7540,7 +7565,7 @@ const actions = {
     const title = $('#pf-title').value || '文件作品集';
     const listing = files.map((f, i) => (i + 1) + '. ' + f.name + '（' + (f.bytes.length / 1024).toFixed(0) + ' KB）').join('\n');
     saveDocState();
-    docs.push({ name: title + '.pdf', sources: [],
+    docs.push({ name: title + '.pdf', sources: [], _dirty: true,
       pages: [{ id: uid++, src: -1, srcIndex: -1, blank: true, w: 595, h: 842, rot: 0, anns: [
         { id: uid++, type: 'text', text: title, x: 56, yTop: 760, w: 483, size: 28, color: '#2f6fed', bold: true },
         { id: uid++, type: 'text', text: '附件檔案清單：\n\n' + listing + '\n\n請在 PDF 閱讀器的「附件」面板開啟各檔案。',
@@ -8022,7 +8047,7 @@ const actions = {
 async function createFromImagesFrom(files) {
   const newPages = await imagesToPages(files);
   saveDocState();
-  docs.push({ name: '圖片文件.pdf', sources: [], pages: newPages, current: 0, formValues: {},
+  docs.push({ name: '圖片文件.pdf', sources: [], pages: newPages, current: 0, _dirty: true, formValues: {},
     metadata: { title: '圖片文件', author: '' }, extras: freshExtras(), undoStack: [], redoStack: [], scale: 1.2 });
   activeDoc = -1;
   await switchDoc(docs.length - 1);
@@ -9908,7 +9933,8 @@ window.AppBridge = {
   get fitMode() { return fitMode; },
   restoreView, fitW: fitWidth, fitP: fitPage,
   setExtrasBookmarks: (bms) => { extras.bookmarks = bms; },
-  loadSource, markDirty, markClean, showProgress, setProgress, hideProgress,
+  loadSource, markDirty, markClean, docIsDirty, hasUnsavedDocs, showProgress, setProgress, hideProgress,
+  get docDirty() { return docDirty; },
   get viewMode() { return viewMode; },
   setViewMode, syncViewModeButtons, secondPageIndex,
   // #82 連續模式狀態：進入即記 scroll（不再記 single），離開由呼叫端指定目標模式
