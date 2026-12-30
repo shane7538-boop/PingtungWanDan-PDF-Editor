@@ -1527,7 +1527,12 @@ function drawSecondPageAnns(pg, vs, cssW, cssH, dpr) {
       if (a.type === 'polygon') ctx.closePath();
       ctx.stroke();
     } else if (['text', 'typewriter', 'textblock', 'cover', 'note', 'callout', 'stamp', 'placeholder', 'proof'].includes(a.type) && (a.text || a.type === 'cover' || a.type === 'textblock')) {
-      const bg2 = a.type === 'callout' ? (a.bg || a.fill) : a.bg;
+      /* #408 譯文底色透明：只以取樣原底色（coverColor）緊貼遮原文，
+         不整塊填色、不預設白色 */
+      const coverCol2 = /^#[0-9a-f]{6}$/i.test(a.coverColor || '')
+        ? a.coverColor : (a.bg && a.bg !== 'transparent' ? a.bg : null);
+      const bg2 = a.type === 'callout' ? (a.bg || a.fill)
+        : (a.preserveBackground ? coverCol2 : a.bg);
       if (bg2 && bg2 !== 'transparent') {
         ctx.fillStyle = bg2;
         if (a.type === 'textblock' && a.preserveBackground && a.eraseRect) {
@@ -1545,10 +1550,7 @@ function drawSecondPageAnns(pg, vs, cssW, cssH, dpr) {
           ctx.fillRect(X(a.x - 2), Y((a.yTop != null ? a.yTop : a.y + (a.h || 0)) + 3),
             ((a.w || 300) + 4) * k, ((a.h || (a.size || 14) * 1.4) + 6) * k);
         }
-      } else if (a.type === 'textblock' && a.cover !== false && !a.bg) {
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(X(a.x - 2), Y(a.y + a.h + 3), (a.w + 4) * k, (a.h + 6) * k);
-      }
+      } /* #408 無底色不白底整塊遮（舊版白塊來源） */
       if (/^#[0-9a-f]{6}$/i.test(a.borderColor || '')) {
         ctx.strokeStyle = a.borderColor;
         ctx.lineWidth = Math.max(0.5, (a.lineWidth || 1) * k);
@@ -1862,8 +1864,14 @@ function drawAnn(ctx, a) {
           borderColor: a.borderColor, borderWidth: a.lineWidth });
       break;
     case 'textblock': {
-      if ((a.bg !== 'transparent' || a.translatedByAgent) && (a.cover !== false || a.bg)) {
-        ctx.fillStyle = (a.bg && a.bg !== 'transparent') ? a.bg : '#ffffff';
+      /* #408 譯文底色透明、只換字色：預覽只以取樣原底色緊貼遮原文，
+         不整塊填譯文框、不預設白色；使用者手選實心 bg 才整塊填 */
+      const coverCol = /^#[0-9a-f]{6}$/i.test(a.coverColor || '')
+        ? a.coverColor : (a.bg && a.bg !== 'transparent' ? a.bg : null);
+      if ((a.preserveBackground ? !!coverCol
+          : (a.bg !== 'transparent' && (a.cover !== false || a.bg))) &&
+          (a.cover !== false || a.bg)) {
+        ctx.fillStyle = a.preserveBackground ? coverCol : a.bg;
         if (a.preserveBackground && a.eraseRect) {
           if (a.coverPolys && a.coverPolys.length && Math.abs(a.origAngle || 0) > 3)
             a.coverPolys.forEach(poly => { ctx.beginPath();
@@ -1873,6 +1881,10 @@ function drawAnn(ctx, a) {
           else (a.coverRects && a.coverRects.length ? a.coverRects : [a.eraseRect])
             .forEach(r => { const [ex, ey] = pdfToView(r.x, r.y + r.h);
               ctx.fillRect(ex, ey, r.w * scale, r.h * scale); });
+        } else if (a.preserveBackground) {
+          (a.coverRects || []).forEach(r => {
+            const [ex, ey] = pdfToView(r.x, r.y + r.h);
+            ctx.fillRect(ex, ey, r.w * scale, r.h * scale); });
         } else {
           if (a.cover !== false && a.eraseRect) { // 區塊拖移後原文處也要遮住（#53）
             const [ex, ey] = pdfToView(a.eraseRect.x, a.eraseRect.y + a.eraseRect.h);
@@ -1893,8 +1905,11 @@ function drawAnn(ctx, a) {
       break;
     }
     case 'cover':
-      if (a.preserveBackground && a.coverRects && a.coverRects.length) {
-        ctx.fillStyle = a.bg && a.bg !== 'transparent' ? a.bg : '#fff';
+      if (a.preserveBackground && a.coverRects && a.coverRects.length &&
+          (/^#[0-9a-f]{6}$/i.test(a.coverColor || '') ||
+           (a.bg && a.bg !== 'transparent'))) {
+        ctx.fillStyle = /^#[0-9a-f]{6}$/i.test(a.coverColor || '')
+          ? a.coverColor : a.bg;
         a.coverRects.forEach(r => { const [cx, cy] = pdfToView(r.x, r.y + r.h);
           ctx.fillRect(cx, cy, r.w * scale, r.h * scale); });
       } else if (a.bg !== 'transparent') { ctx.fillStyle = a.bg || '#fff'; poly(rectPts(), true, 1); }
@@ -2880,6 +2895,31 @@ async function replaceMatches(all) {
   const targets = all ? lastSearch.slice() : [lastSearch[0]];
   pushHistory();
   let count = 0;
+  /* #408 搜尋取代同理：底色透明、只換字色，取樣原底色遮原文，
+     黑底上不再貼白塊 */
+  const bgCache = {};
+  const sampleCover = async (pg, r) => {
+    try {
+      if (!(pg.srcIndex in bgCache))
+        bgCache[pg.srcIndex] = await renderPageToCanvas(pg, 1);
+      const { canvas, vs } = bgCache[pg.srcIndex];
+      const ctx = canvas.getContext('2d'), H = canvas.height;
+      const x0 = Math.max(0, Math.floor(r.x - (vs.ox || 0)));
+      const x1 = Math.min(canvas.width - 1, Math.ceil(r.x + r.w - (vs.ox || 0)));
+      const y0 = Math.max(0, Math.floor(H - (r.y + r.h - (vs.oy || 0))));
+      const y1 = Math.min(H - 1, Math.ceil(H - (r.y - (vs.oy || 0))));
+      if (x1 <= x0 || y1 <= y0) return null;
+      const data = ctx.getImageData(x0, y0, x1 - x0 + 1, y1 - y0 + 1).data;
+      const W = x1 - x0 + 1, samples = [];
+      for (let yy = 0; yy <= y1 - y0; yy += 2)
+        for (let xx = 0; xx < W; xx += 2) {
+          const i = (yy * W + xx) * 4;
+          samples.push([data[i], data[i + 1], data[i + 2]]);
+        }
+      return window.TranslateReplaceCore
+        ? window.TranslateReplaceCore.pickBackgroundColor(samples) : null;
+    } catch (e) { return null; }
+  };
   for (const hit of targets) {
     const pg = pages[hit.pageIdx];
     if (!pg || !hit.items.length) continue;
@@ -2890,10 +2930,13 @@ async function replaceMatches(all) {
     const lineText = it.str || '';
     const relIdx = Math.max(0, hit.match.index - it.start);
     const newLine = lineText.slice(0, relIdx) + replacement + lineText.slice(relIdx + hit.match.length);
+    const coverColor = await sampleCover(pg, r);
     pg.anns.push({ id: uid++, type: 'cover', x: r.x - 1, y: r.y - 1,
       w: Math.max(r.w + 2, newLine.length * r.h * 0.55), h: r.h + 2,
-      text: newLine, size: Math.max(8, r.h * 0.75), color: '#000000',
-      bg: '#ffffff', preserveBackground: true,
+      text: newLine, size: Math.max(8, r.h * 0.75),
+      color: window.TranslateReplaceCore
+        ? window.TranslateReplaceCore.contrastTextColor(coverColor) : '#000000',
+      bg: 'transparent', coverColor, preserveBackground: true,
       coverRects: [{ x: r.x - 0.5, y: r.y - 0.5, w: r.w + 1, h: r.h + 1 }],
       eraseRect: { x: r.x - 1, y: r.y - 1, w: r.w + 2, h: r.h + 2 } });
     count++;

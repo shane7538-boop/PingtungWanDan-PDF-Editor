@@ -839,7 +839,56 @@
         fontName: '', ocr: true, vision: true };
     });
   }
+  /* #408 底色取樣與字色（wang：背景跟原本一樣、只換字色，
+     不要貼白/灰色塊）：取樣眾數必須包含深色——黑底白字區若
+     跳過深色像素，只剩文字筆畫與反鋸齒計票，眾數變灰/白，
+     黑底上就貼出白/灰塊黑字。背景通常佔區塊面積多數，
+     眾數即原底色（黑底→黑、白底→白、警告框→淺橘）。
+     samples：[r,g,b] 陣列或扁平 RGBA 陣列。取不到回 null，
+     不可預設白色。 */
+  function pickBackgroundColor(samples) {
+    var counts = {}, best = null, bestN = 0;
+    function vote(r, g, b) {
+      if (![r, g, b].every(function (v) { return isFinite(v); })) return;
+      var key = [r, g, b].map(function (v) {
+        return Math.max(0, Math.min(255, Math.round(v / 8) * 8));
+      }).join(',');
+      counts[key] = (counts[key] || 0) + 1;
+      if (counts[key] > bestN) { bestN = counts[key]; best = key; }
+    }
+    (samples || []).forEach(function (px) {
+      if (Array.isArray(px)) vote(px[0], px[1], px[2]);
+    });
+    if (!best && samples && samples.length >= 4 &&
+        typeof samples[0] === 'number') {
+      for (var i = 0; i + 3 < samples.length; i += 4) {
+        if (samples[i + 3] < 128) continue; // 透明像素不算底色
+        vote(samples[i], samples[i + 1], samples[i + 2]);
+      }
+    }
+    if (!best) return null;
+    return '#' + best.split(',').map(function (v) {
+      return Math.min(255, Number(v)).toString(16).padStart(2, '0');
+    }).join('');
+  }
+  /* 依原底色選看得見的字色：比較黑字/白字對底色的對比比，
+     深底白字、淺底黑字；底色不明回黑字。譯文本身底色透明，
+     不畫任何色塊（#408）。 */
+  function contrastTextColor(bg) {
+    var m = /^#([0-9a-f]{6})$/i.exec(String(bg || ''));
+    if (!m) return '#000000';
+    var rgb = [0, 2, 4].map(function (i) {
+      return parseInt(m[1].slice(i, i + 2), 16) / 255;
+    }).map(function (v) {
+      return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+    });
+    var lum = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+    var vsBlack = (lum + 0.05) / 0.05, vsWhite = 1.05 / (lum + 0.05);
+    return vsWhite > vsBlack ? '#ffffff' : '#000000';
+  }
   var api = {
+    pickBackgroundColor: pickBackgroundColor,
+    contrastTextColor: contrastTextColor,
     isTranslatable: isTranslatable, chunkSegments: chunkSegments,
     normalizeTranslateTarget: normalizeTranslateTarget,
     emptyTranslateMessage: emptyTranslateMessage,

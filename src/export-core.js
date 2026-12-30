@@ -182,11 +182,19 @@
       }
     }
   }
+  /* #408 遮原文顏色：取樣的原底色優先，其次舊資料的實心 bg；
+     都沒有就不畫色塊（不預設白色），譯文底色透明只換字色。 */
+  function coverColorOf(ann) {
+    if (/^#[0-9a-f]{6}$/i.test(ann.coverColor || '')) return ann.coverColor;
+    if (ann.bg && ann.bg !== 'transparent') return ann.bg;
+    return null;
+  }
   function drawCoverPolys(page, PDFLib, ann) {
     if (!ann.coverPolys || !ann.coverPolys.length ||
         Math.abs(ann.origAngle || 0) <= 3 || !page.drawSvgPath) return false;
-    var col = hexToRgb(PDFLib,
-      ann.bg && ann.bg !== 'transparent' ? ann.bg : '#ffffff');
+    var coverCol = coverColorOf(ann);
+    if (!coverCol) return false;
+    var col = hexToRgb(PDFLib, coverCol);
     ann.coverPolys.forEach(function (poly) {
       var path = poly.map(function (q, i) {
         return (i ? 'L' : 'M') + q[0] + ' ' + (-q[1]);
@@ -240,9 +248,10 @@
           if (borderHex(ann)) page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h,
             borderColor: hexToRgb(PDFLib, ann.borderColor), borderWidth: ann.lineWidth || 1, opacity: 0, borderOpacity: op });
         } else if (ann.preserveBackground && ann.coverRects && ann.coverRects.length) {
-          ann.coverRects.forEach(function (r) {
+          var coverCol2 = coverColorOf(ann);
+          if (coverCol2) ann.coverRects.forEach(function (r) {
             page.drawRectangle({ x: r.x, y: r.y, width: r.w, height: r.h,
-              color: hexToRgb(PDFLib, ann.bg && ann.bg !== 'transparent' ? ann.bg : '#ffffff') });
+              color: hexToRgb(PDFLib, coverCol2) });
           });
           if (borderHex(ann)) page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h,
             borderColor: hexToRgb(PDFLib, ann.borderColor), borderWidth: ann.lineWidth || 1, opacity: 0, borderOpacity: op });
@@ -259,11 +268,15 @@
         // 原地編輯區塊：先遮蓋原文，再以區塊寬度換行寫回。
         // 區塊被拖移時原文在 eraseRect 處，也要遮（#53）
         if (ann.cover !== false && ann.bg === 'transparent' && !ctx.erased && ann.eraseRect) {
-          // 透明背景但舊字刪不掉：只白底遮原文處，避免新舊疊字
-          if (!drawCoverPolys(page, PDFLib, ann))
-          page.drawRectangle({ x: ann.eraseRect.x, y: ann.eraseRect.y,
-            width: ann.eraseRect.w, height: ann.eraseRect.h,
-            color: hexToRgb(PDFLib, '#ffffff') });
+          // #408 透明底、舊字刪不掉：只以原底色緊貼遮原文處，
+          // 不貼白塊；取不到原底色就不畫（不預設白色）
+          var coverCol3 = coverColorOf(ann);
+          if (coverCol3 && !drawCoverPolys(page, PDFLib, ann))
+          (ann.coverRects && ann.coverRects.length ? ann.coverRects : [ann.eraseRect])
+            .forEach(function (r) {
+              page.drawRectangle({ x: r.x, y: r.y, width: r.w, height: r.h,
+                color: hexToRgb(PDFLib, coverCol3) });
+            });
           if (borderHex(ann)) page.drawRectangle({ x: ann.x - 2, y: ann.y - 2, width: ann.w + 4, height: ann.h + 6,
             borderColor: hexToRgb(PDFLib, ann.borderColor), borderWidth: ann.lineWidth || 1, opacity: 0, borderOpacity: op });
         } else if (ann.preserveBackground && ctx.erased) {
@@ -272,12 +285,14 @@
           if (borderHex(ann)) page.drawRectangle({ x: ann.x - 2, y: ann.y - 2, width: ann.w + 4, height: ann.h + 6,
             borderColor: hexToRgb(PDFLib, ann.borderColor), borderWidth: ann.lineWidth || 1, opacity: 0, borderOpacity: op });
         } else if (ann.preserveBackground && !ctx.erased && ann.eraseRect) {
-          // 刪不掉舊字：只以取樣底色遮原文緊貼範圍；旋轉標籤以 quad 遮
-          if (!drawCoverPolys(page, PDFLib, ann))
+          // #408 刪不掉舊字：只以取樣原底色遮原文緊貼範圍；
+          // 旋轉標籤以 quad 遮；取不到原底色不畫白塊
+          var coverCol4 = coverColorOf(ann);
+          if (coverCol4 && !drawCoverPolys(page, PDFLib, ann))
           (ann.coverRects && ann.coverRects.length ? ann.coverRects : [ann.eraseRect])
             .forEach(function (r) {
               page.drawRectangle({ x: r.x, y: r.y, width: r.w, height: r.h,
-                color: hexToRgb(PDFLib, ann.bg && ann.bg !== 'transparent' ? ann.bg : '#ffffff') });
+                color: hexToRgb(PDFLib, coverCol4) });
             });
           if (borderHex(ann)) page.drawRectangle({ x: ann.x - 2, y: ann.y - 2, width: ann.w + 4, height: ann.h + 6,
             borderColor: hexToRgb(PDFLib, ann.borderColor), borderWidth: ann.lineWidth || 1, opacity: 0, borderOpacity: op });

@@ -185,7 +185,12 @@ function commitEditor(save) {
     align: ed.style.align, lineHeight: ed.style.lineHeight,
     fontFamily: ed.style.fontFamily, cover: ed.cover,
     lineSpacing: ed.style.lineHeight,
-    bg: ed.style.bg, // 浮動工具列背景色/透明，隨選即時、存檔保留
+    /* #408 保留原背景時底色透明、只換字色；取樣原底色存 coverColor
+       只供遮原文。使用者手選背景色（bgTouched）才存實心 bg。 */
+    bg: (ed.preserveBackground && !ed.bgTouched) ? 'transparent' : ed.style.bg,
+    coverColor: (ed.preserveBackground && !ed.bgTouched &&
+      /^#[0-9a-f]{6}$/i.test(ed.coverColor || ed.coverBg || ''))
+      ? (ed.coverColor || ed.coverBg) : null,
     preserveBackground: !!(ed.preserveBackground && !ed.bgTouched),
     coverRects: (ed.preserveBackground && !ed.bgTouched) ? ed.coverRects : null,
     borderColor: ed.style.borderColor, // null/'none'=無邊框，hex=邊框色
@@ -313,7 +318,10 @@ function openEditor(block, opts) {
       coverEl.style.width = (Math.max(80, r.width) + 4) + 'px';
       coverEl.style.height = (r.height + 4) + 'px';
     }
-    coverEl.style.background = /^#[0-9a-f]{6}$/i.test(style.bg || '') ? style.bg : '#ffffff';
+    coverEl.style.background =
+      /^#[0-9a-f]{6}$/i.test((block.ann && block.ann.coverColor) || '')
+        ? block.ann.coverColor
+        : /^#[0-9a-f]{6}$/i.test(style.bg || '') ? style.bg : '#ffffff';
     holderEl.appendChild(coverEl);
   }
   /* wang 2026-12-27：點「編輯文字」頁面跳到左下角——聚焦/游標定位
@@ -372,6 +380,7 @@ function openEditor(block, opts) {
   const coverOrig = coverEdit;
   editor = { el, wrap, toolbar, coverEl, hideUnderlying,
     coverBg: coverEl ? coverEl.style.background : null,
+    coverColor: (block.ann && block.ann.coverColor) || null,
     ann: block.ann || null, pageIdx,
     scaleVal: opts.scaleVal || null, toPdf: opts.toPdf || null, onCommit: opts.onCommit || null,
     style, cover: coverOrig, currentRect: r,
@@ -441,7 +450,9 @@ function openEditor(block, opts) {
   };
   /* 編輯/覆蓋原文底色取樣：警告框/表格/圖片上編字不再整塊白底遮圖；
      使用者手動改背景色後以使用者選擇為準（bgTouched）。 */
-  if (editor.preserveBackground && !(block.ann && block.ann.bg) && B.renderPageToCanvas) {
+  if (editor.preserveBackground && !editor.coverColor &&
+      !(block.ann && block.ann.bg && block.ann.bg !== 'transparent') &&
+      B.renderPageToCanvas) {
     const edRef = editor;
     B.renderPageToCanvas(B.pages[pageIdx], 1).then(({ canvas }) => {
       if (editor !== edRef || edRef.bgTouched) return;
@@ -450,18 +461,21 @@ function openEditor(block, opts) {
       const y0 = Math.max(0, Math.floor(H - (block.y + block.h))), y1 = Math.min(H - 1, Math.ceil(H - block.y));
       if (x1 <= x0 || y1 <= y0) return;
       const data = ctx.getImageData(x0, y0, x1 - x0 + 1, y1 - y0 + 1).data;
-      const W = x1 - x0 + 1, counts = new Map();
+      const W = x1 - x0 + 1, samples = [];
       for (let yy = 0; yy <= y1 - y0; yy += 2) for (let xx = 0; xx < W; xx += 2) {
-        const i = (yy * W + xx) * 4, r = data[i], g = data[i + 1], b = data[i + 2];
-        if (r < 40 && g < 40 && b < 40) continue;
-        const key = [r, g, b].map(v => Math.round(v / 8) * 8).join(',');
-        counts.set(key, (counts.get(key) || 0) + 1);
+        const i = (yy * W + xx) * 4;
+        /* #408 深色也要計票，黑底才取樣得到黑、不變灰/白塊 */
+        samples.push([data[i], data[i + 1], data[i + 2]]);
       }
-      let best = null, bestN = 0;
-      counts.forEach((n, key) => { if (n > bestN) { bestN = n; best = key; } });
-      if (!best) return;
-      style.bg = '#' + best.split(',').map(v =>
-        Math.min(255, Number(v)).toString(16).padStart(2, '0')).join('');
+      const sampled = window.TranslateReplaceCore &&
+        window.TranslateReplaceCore.pickBackgroundColor
+        ? window.TranslateReplaceCore.pickBackgroundColor(samples) : null;
+      if (!sampled) return;
+      /* 只當遮原文的原底色；譯文/編輯區塊底色透明、只換字色 */
+      edRef.coverColor = sampled;
+      edRef.coverBg = sampled;
+      if (edRef.coverEl) edRef.coverEl.style.background = sampled;
+      style.bg = 'transparent';
       edRef.origStyle = JSON.stringify(style);
       applyStyle();
     }).catch(() => {});
