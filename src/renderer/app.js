@@ -2669,7 +2669,21 @@ function drawAnn(ctx, a) {
       if (window.ImageCore && window.ImageCore.isUneditedImageEdit(a)) break;
       if (a.bgPatch) {
         const r = a.bgPatchRect || a.orig;
-        if (r) drawDataUrlRect(ctx, a.bgPatch, r);
+        if (r) {
+          /* #451 貼片只遮原圖範圍：舊貼片含邊距時以原圖範圍裁切，
+             不蓋住旁邊向量文字（蓋住會被低解析點陣圖拉伸而模糊）。 */
+          ctx.save();
+          if (a.orig) {
+            ctx.beginPath();
+            rectPts(a.orig).forEach((q, i) => {
+              const v = pdfToView(q[0], q[1]);
+              i ? ctx.lineTo(v[0], v[1]) : ctx.moveTo(v[0], v[1]);
+            });
+            ctx.closePath(); ctx.clip();
+          }
+          drawDataUrlRect(ctx, a.bgPatch, r);
+          ctx.restore();
+        }
       } else if (a.orig && a.origHasAlpha === false) {
         ctx.fillStyle = '#fff'; const v0 = pdfToView(a.orig.x, a.orig.y + a.orig.h);
         ctx.fillRect(v0[0], v0[1], a.orig.w * scale, a.orig.h * scale);
@@ -2817,7 +2831,11 @@ function drawDataUrlRect(ctx, dataUrl, r) {
   }
   if (img.complete && img.naturalWidth) {
     const v = pdfToView(r.x, r.y + r.h);
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high'; // #451 放大時平滑品質
     ctx.drawImage(img, v[0], v[1], r.w * scale, r.h * scale);
+    ctx.restore();
   }
 }
 function drawImageAnn(ctx, a, rotRad) {
