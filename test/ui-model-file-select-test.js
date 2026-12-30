@@ -110,8 +110,13 @@ app.whenReady().then(async () => {
     'LoRA 可勾選且不誤標太小/不自動套用');
   ok(st.checkedName === 'Muse-Glimmer-1.5-30B-Q4_K_M.gguf',
     '預設選推薦主模型 Q4_K_M（非第一個輔助檔）' + st.checkedName);
-  ok(st.text.includes('量化怎麼選') && st.text.includes('不代表主模型品質'),
-    '量化白話說明');
+  ok(st.text.includes('先選一個主模型（單選）') &&
+     st.text.includes('綜合分') && st.text.includes('契合') &&
+     st.text.includes('tok/s') && st.text.includes('★ 綜合分最高') &&
+     st.text.includes('下載選取的主模型＋已勾選輔助檔') &&
+     !st.text.includes('量化怎麼選') && !st.text.includes('建議上下文') &&
+     !st.text.includes('預估占用') && !st.text.includes('不代表主模型品質'),
+    '簡化評分一行（wang 2026-12-31）：無長說明/標籤排，勾選下載保留');
   ok(!/dflash[^\n]*\n推薦/.test(st.text) && !st.text.includes('品質較好，檔案較大'),
     '輔助檔不再標推薦/品質較好');
   /* #332：檔案清單先勾選 mmproj Q4＋mtp＋LoRA（不勾 dflash／Q8） */

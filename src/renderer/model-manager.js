@@ -1097,16 +1097,37 @@ function fileVerdict(repoId, file, system, gpus) {
       quantQualityFactor(file.quant || file.name))
   }, system, gpus);
 }
-function verdictChipsHtml(v) {
+/* wang 2026-12-31：喜歡簡化示意圖的評選機制——一行評分＋右邊短註，
+   不要長說明、不要一排標籤。勾選與下載按鈕照舊。 */
+function quantShortNote(name) {
+  const tag = quantInfo(name).tag;
+  if (hasBuiltinMtp(name)) return '內建 MTP 加速';
+  return { 'BF16/F16': '接近原始精度，最吃記憶體', F32: '原始精度，檔案非常大',
+    'NVFP4/FP4': '需確認硬體支援', Q8_0: '精度高', Q6: '品質好',
+    Q5: '品質與大小兼顧', Q4_K_M: '大小與品質平衡', Q4: '大小與品質平衡',
+    'Q3/IQ3': '品質下降較明顯', 'Q2/IQ2': '品質下降明顯',
+    '低位元量化': '品質下降明顯' }[tag] || '';
+}
+function auxShortNote(f) {
+  const cls = classifyModelFile((f && f.name) || f || '');
+  if (cls.auxType === 'mmproj') return '輔助檔・視覺 mmproj：讓主模型能看圖，不能單獨啟動';
+  if (cls.auxType === 'mtp') return '輔助檔・MTP 加速：不能單獨啟動，須搭配主模型';
+  if (cls.auxType === 'dflash') return '輔助檔・DFlash 加速：不能單獨啟動，須搭配主模型';
+  if (cls.auxType === 'adapter') return '輔助檔・LoRA：不能單獨啟動，下載後不會自動套用';
+  return '輔助檔・' + cls.label + '：不能單獨啟動';
+}
+function verdictLineText(v) {
   if (!v) return '';
-  return '<span class="mm-chips">' +
-    '<span class="mm-chip">契合 ' + ({perfect:'非常合適',good:'合適',marginal:'勉強','too-tight':'太緊'}[v.fitLevel] || v.fitLevel) + '</span>' +
-    '<span class="mm-chip">綜合分 ' + v.compositeScore + '/100</span>' +
-    '<span class="mm-chip">' + ({gpu:'GPU 全速',hybrid:'GPU+CPU 混合',cpu:'CPU 執行'}[v.runMode]) + '</span>' +
-    '<span class="mm-chip">預估速度 約 ' + v.estTpsLow + '–' + v.estTpsHigh + ' tok/s（僅供參考）</span>' +
-    '<span class="mm-chip">建議上下文 ' + (v.suggestedContext / 1024) + 'K</span>' +
-    '<span class="mm-chip">預估占用 約 ' + v.estMemoryGb + ' GB</span>' +
-    '</span>';
+  return '綜合分 ' + v.compositeScore +
+    '　契合 ' + ({perfect:'非常合適',good:'合適',marginal:'勉強','too-tight':'太緊'}[v.fitLevel] || v.fitLevel) +
+    ' · ' + ({gpu:'GPU 全速',hybrid:'GPU+CPU 混合',cpu:'CPU 執行'}[v.runMode]) +
+    ' · 約 ' + v.estTpsLow + '–' + v.estTpsHigh + ' tok/s';
+}
+function verdictChipsHtml(v, rightNote) {
+  if (!v) return '';
+  return '<small class="mm-score-line"><span>' + esc(verdictLineText(v)) + '</span>' +
+    (rightNote ? '<span class="mm-score-note">' + esc(rightNote) + '</span>' : '') +
+    '</small>';
 }
 function specsSummary(system, gpus) {
   const sys = system || {};
@@ -1137,24 +1158,15 @@ function renderRecommended() {
   box.innerHTML =
     '<div class="mm-specs hint"><b>這台電腦規格：</b>' +
     esc(specsSummary(system, gpus) || '規格偵測中…') +
-    '<br>以下依記憶體、顯存、CPU、磁碟逐項判定，並以契合度、預估速度、品質、上下文給綜合分；速度只是粗估，實際載入與速度以 llama.cpp 為準。警告代表可能變慢或載入失敗，不是不准下載。</div>' +
+    '<br>速度僅供參考，實際載入與速度以 llama.cpp 為準。</div>' +
     recommended.map((r, i) => {
     const v = verdicts[i];
     return '<div class="mm-item"><div class="mm-item-main">' +
     '<b>' + esc(r.label) + '</b> ' + badge(v, i) + '<br>' +
     '<span class="hint">' + esc(r.note) + '</span>' +
-    (v.reasons.length ? '<div class="hint">✓ ' + v.reasons.map(esc).join('；') + '</div>' : '') +
     (v.warnings.length ? '<div class="hint mm-verdict-warn">⚠ ' + v.warnings.map(esc).join('；') + '</div>' : '') +
-    '<span class="mm-chips">' +
-    '<span class="mm-chip">大小 約 ' + fmtBytes(r.sizeBytesApprox) + '</span>' +
-    '<span class="mm-chip">建議記憶體 ' + r.ramGb + ' GB</span>' +
-    '<span class="mm-chip">授權 ' + esc(r.license) + '</span>' +
-    '<span class="mm-chip">契合 ' + ({perfect:'非常合適',good:'合適',marginal:'勉強','too-tight':'太緊'}[v.fitLevel] || v.fitLevel) + '</span>' +
-    '<span class="mm-chip">綜合分 ' + v.compositeScore + '/100</span>' +
-    '<span class="mm-chip">' + ({gpu:'GPU 全速',hybrid:'GPU+CPU 混合',cpu:'CPU 執行'}[v.runMode]) + '</span>' +
-    '<span class="mm-chip">預估速度 約 ' + v.estTpsLow + '–' + v.estTpsHigh + ' tok/s（僅供參考）</span>' +
-    '<span class="mm-chip">建議上下文 ' + (v.suggestedContext / 1024) + 'K</span>' +
-    '<span class="mm-chip">預估占用 約 ' + v.estMemoryGb + ' GB</span></span></div>' +
+    verdictChipsHtml(v, '約 ' + fmtBytes(r.sizeBytesApprox) + '・授權 ' + r.license) +
+    '</div>' +
     (isDownloaded(r.fileName)
       ? '<span class="mm-badge mm-badge-downloaded">已下載 ✓</span>'
       : '<button class="mm-btn-primary" data-rec="' + i + '">下載</button>') +
@@ -1655,9 +1667,10 @@ async function showFiles(result) {
       const isRec = !!(rec && rec.name === x.f.name && x.cls.auxType !== 'adapter' &&
         !(x.cls.auxType === 'dflash' && hasMtpFile &&
           recommendedAux(detail.files, mainName, 'mtp')));
-      return (isRec ? '★ 建議下載・' : '') + auxPriorityNote(x.cls.auxType, hasMtpFile) +
-        (isRec ? '（' + auxRecommendReason(x.f, mainName, x.cls.auxType) + '）' : '') +
-        (isTinyAux(x.f) ? '，太小疑似不適用' : '');
+      if (isTinyAux(x.f)) return '太小疑似不適用';
+      if (isRec) return '★ 建議下載';
+      if (x.cls.auxType === 'dflash' && hasMtpFile) return '備選加速';
+      return '自行勾選';
     };
     const fileSystem = (lastStatus && lastStatus.system) || null;
     const fileGpus = (lastStatus && lastStatus.gpus) || detectedGpus;
@@ -1687,24 +1700,23 @@ async function showFiles(result) {
         '<span class="mm-file-meta"><b>' + esc(x.f.name) + '</b> ' +
         '<span class="mm-badge' + (isMain ? ' mm-badge-downloaded' : ' mm-badge-partial') + '">' +
         esc(isMain ? '主模型' : '輔助檔・可勾選下載') + '</span>' +
-        '<small>' + esc(modelFileNote(x.f)) + '</small>' +
-        (isMain && x.i === bestMainIdx && mains.length > 1
-          ? '<small>★ 依這台電腦規格綜合分最高</small>' : '') +
+        (isMain
+          ? (verdictChipsHtml(v,
+              (x.i === bestMainIdx && mains.length > 1 ? '★ 綜合分最高・' : '') +
+              quantShortNote(x.f.quant || x.f.name)) ||
+            '<small>' + esc(quantShortNote(x.f.quant || x.f.name)) + '</small>')
+          : '<small class="mm-score-line"><span>' + esc(auxShortNote(x.f)) + '</span>' +
+            '<span class="mm-score-note" data-aux-mark="' + x.i + '">' +
+            esc(preferred ? auxMark(x, preferred.f.name) : '自行勾選') +
+            '</span></small>') +
         (v && v.warnings.length
           ? '<small class="mm-verdict-warn">⚠ ' + esc(v.warnings.join('；')) + '</small>' : '') +
-        verdictChipsHtml(v) +
-        (isMain ? '' : '<small data-aux-mark="' + x.i + '">' +
-          esc(preferred ? auxMark(x, preferred.f.name) : auxPriorityNote(x.cls.auxType, hasMtpFile)) +
-          '</small>') + '</span>' +
+        '</span>' +
         '<b>' + fmtBytes(x.f.size) + '</b></label>';
     };
     box.innerHTML =
       '<h4>選擇檔案</h4>' +
-      '<p class="hint">量化怎麼選：數字越大通常精度越高，檔案與記憶體也越大。' +
-      'Q4_K_M 大小與品質平衡、一般最推薦；Q8_0／BF16 接近原始品質但很吃記憶體；' +
-      'Q2／Q3／IQ2 省空間但品質下降較明顯。輔助檔（mmproj 視覺／mtp 加速優先／dflash 備選加速／LoRA 自行挑選套用，' +
-      'MTP 與 DFlash 選一種就好，LoRA 下載後不會自動套用）的量化只代表輔助檔本身，不代表主模型品質；' +
-      '先選主模型，再自行勾選要一起下載的輔助檔（★ 為建議，不勾就不下載）。</p>' +
+      '<p class="hint">先選一個主模型（單選），再勾選要一起下載的輔助檔（可多選，不勾就不下載）。</p>' +
       (mains.length
         ? '<h5 class="mm-file-group">主模型（可獨立下載啟動）</h5>' + mains.map(fileOpt).join('')
         : '<p class="hint">這個 repo 沒有可獨立啟動的主模型檔案，只有輔助檔，無法下載使用。</p>') +
@@ -1723,7 +1735,8 @@ async function showFiles(result) {
       (mains.length ? '' : ' disabled') + '>下載選取的主模型＋已勾選輔助檔</button></div>' +
       '<p class="hint">授權：' + esc(detail.license || result.license || '未標示') +
       (detail.gated ? '・需同意授權 + HF token' : '') +
-      '・下載可取消，取消後保留進度，下次自動續傳。</p>';
+      '・下載可取消，取消後保留進度，下次自動續傳。<br>' +
+      '速度僅供參考，實際載入與速度以 llama.cpp 為準。</p>';
     box.querySelectorAll('input[name="mm-file-radio"]').forEach(radio => {
       radio.addEventListener('change', () => {
         $('#mm-file-select', box).value = radio.value;
@@ -1752,8 +1765,7 @@ async function showFiles(result) {
           kind: x.cls.auxType === 'adapter' ? 'lora' : x.cls.auxType })));
       auxes.forEach((x, i) => {
         const el = box.querySelector('[data-aux-mark="' + x.i + '"]');
-        if (el) el.textContent = auxMark(x, mainName) + '・' +
-          compatText(results[i] || null);
+        if (el) el.textContent = auxMark(x, mainName) + '・相容未確認';
       });
     };
     if (preferred && auxes.length) updateCompatMarks(preferred.f.name);
@@ -2275,5 +2287,5 @@ if (typeof requestIdleCallback === 'function')
 else setTimeout(() => detectAiEnvironmentAtStartup(), 800);
 
 window.ModelManagerUI = { openPanel, refreshAll, detectAiEnvironmentAtStartup,
-  _test: { isVisionModel, pairedMmproj, pairedDflash, pairedMtp, pairedLora, hasBuiltinMtp, mmprojState, classifyModelFile, isAuxModelFile, quantInfo, modelFileNote, pickAuxPair, recommendedAux, recommendedAccel, auxPriorityNote, auxRecommendReason, isTinyAux, auxSelectHtml, auxDownloadHtml, downloadConfirmHtml, compatLabel, compatText, compatBadgeHtml, runningAuxStatusText, errText, needsVcHelp, modelVerdict, parseParamsB, quantQualityFactor, fileVerdict, verdictChipsHtml, specsSummary, deviceLabel,
+  _test: { isVisionModel, pairedMmproj, pairedDflash, pairedMtp, pairedLora, hasBuiltinMtp, mmprojState, classifyModelFile, isAuxModelFile, quantInfo, modelFileNote, pickAuxPair, recommendedAux, recommendedAccel, auxPriorityNote, auxRecommendReason, isTinyAux, auxSelectHtml, auxDownloadHtml, downloadConfirmHtml, compatLabel, compatText, compatBadgeHtml, runningAuxStatusText, errText, needsVcHelp, modelVerdict, parseParamsB, quantQualityFactor, fileVerdict, verdictChipsHtml, verdictLineText, quantShortNote, auxShortNote, specsSummary, deviceLabel,
     VC_REDIST_URL, showVcHelp, showErrorDetail, showModelLoadedToast } };
