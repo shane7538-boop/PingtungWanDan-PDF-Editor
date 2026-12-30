@@ -5464,7 +5464,7 @@ function ensureSplitDom() {
 }
 
 /* #107 分割+連續：主區與分割區各一份連續清單，獨立捲動/頁碼，可直接編輯 */
-let splitContObserver = null;
+let splitContObservers = []; // 每區一個，root=該區容器才預渲染得到下一頁
 function splitContContainer(paneName) {
   return document.getElementById(paneName === 'main' ? 'split-main-cont' : 'split-side-cont');
 }
@@ -5476,10 +5476,28 @@ function scrollSplitContTo(paneName, idx) {
   const input = $('#split-page-input');
   if (input && paneName === 'side') input.value = idx + 1;
 }
+/* #434 頁面身分：來源/頁序/旋轉/裁切/尺寸任一變了，舊畫面就不能墊底，
+   holder 必須重建；沒變時重用 holder，縮放才不會整批丟掉已畫好的畫面。 */
+function splitContPageKey(pg) {
+  return [pg.src, pg.srcIndex, pg.blank ? 1 : 0, pg.rot || 0,
+    pg.w || 0, pg.h || 0, pg.crop ? JSON.stringify(pg.crop) : '',
+    pg.imageDataUrl ? pg.imageDataUrl.length + ':' + pg.imageDataUrl.slice(0, 64) : ''
+  ].join('|');
+}
+function cancelSplitContHolder(holder) {
+  holder._renderSeq = (holder._renderSeq || 0) + 1; // 作廢舊序號，舊倍率不貼上
+  if (holder._renderTask) {
+    try { holder._renderTask.cancel(); } catch (e) { /* ignore */ }
+    holder._renderTask = null;
+  }
+}
 async function renderSplitContPage(holder) {
   const idx = Number(holder.dataset.idx);
   const pg = pages[idx];
   if (!pg || holder.dataset.rendered === String(scale)) return;
+  /* #434 還沒有任何畫面的頁，首次渲染不要取消：讓它畫完當墊底，
+     畫完發現倍率已變再以最新倍率重畫（有快照，不會白）。 */
+  if (holder._renderTask && !holder._hasBitmap) return;
   holder.dataset.rendered = String(scale);
   const scaleUsed = scale;
   const mySeq = (holder._renderSeq = (holder._renderSeq || 0) + 1);
@@ -5489,12 +5507,23 @@ async function renderSplitContPage(holder) {
   const cssW = Math.round(vs.w * scale), cssH = Math.round(vs.h * scale);
   const canvas = holder.querySelector('canvas.page');
   const ann = holder.querySelector('canvas.ann');
+  /* #434 防白閃：改 canvas 尺寸會清空 bitmap，先快照舊畫面、改完尺寸
+     把快照縮放貼回墊底（比照主頁 v3.1）；新倍率先畫離屏，完成且仍是
+     最新序號才貼上，渲染途中畫面永遠是舊畫面縮放版，不會短暫全白。 */
+  let snapshot = null;
+  if (holder._hasBitmap && canvas.width > 0 && canvas.height > 0) {
+    snapshot = document.createElement('canvas');
+    snapshot.width = canvas.width; snapshot.height = canvas.height;
+    snapshot.getContext('2d').drawImage(canvas, 0, 0);
+  }
   canvas.width = cssW * dpr; canvas.height = cssH * dpr;
   canvas.style.width = cssW + 'px'; canvas.style.height = cssH + 'px';
   ann.width = canvas.width; ann.height = canvas.height;
   ann.style.width = canvas.style.width; ann.style.height = canvas.style.height;
   const ctx = canvas.getContext('2d');
   ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (snapshot) ctx.drawImage(snapshot, 0, 0, canvas.width, canvas.height);
+  drawAnnsToCanvas(ann, idx, scaleUsed); // 註解立即以新倍率重畫，不跟著消失
   try {
     if (pg.imageDataUrl) {
       const img = await loadImage(pg.imageDataUrl);
@@ -5503,12 +5532,28 @@ async function renderSplitContPage(holder) {
     } else if (!pg.blank && sources[pg.src]) {
       const page = await sources[pg.src].doc.getPage(pg.srcIndex + 1);
       if (holder._renderSeq !== mySeq) return;
-      await renderPdfPageCropped(ctx, page, vs, scaleUsed * dpr, canvas.width, canvas.height,
+      const off = document.createElement('canvas');
+      off.width = canvas.width; off.height = canvas.height;
+      const offCtx = off.getContext('2d');
+      offCtx.fillStyle = '#fff'; offCtx.fillRect(0, 0, off.width, off.height);
+      await renderPdfPageCropped(offCtx, page, vs, scaleUsed * dpr, off.width, off.height,
         { onTask: t => { holder._renderTask = t; }, isCurrent: () => holder._renderSeq === mySeq });
+      if (holder._renderSeq !== mySeq) return; // 舊倍率畫完也不貼上
+      holder._renderTask = null;
+      ctx.drawImage(off, 0, 0);
     }
-  } catch (e) { if (holder._renderSeq === mySeq) holder.dataset.rendered = ''; return; }
+  } catch (e) {
+    if (holder._renderSeq === mySeq) { holder.dataset.rendered = ''; holder._renderTask = null; }
+    return;
+  }
   if (holder._renderSeq !== mySeq) return;
+  holder._hasBitmap = true;
+  holder.dataset.rendered = String(scaleUsed);
   drawAnnsToCanvas(ann, idx, scaleUsed);
+  if (scaleUsed !== scale && holder.isConnected) { // 首次渲染期間又縮放：接著畫最新倍率
+    holder.dataset.rendered = '';
+    renderSplitContPage(holder);
+  }
 }
 function buildSplitContPane(paneName, parent) {
   let box = splitContContainer(paneName);
@@ -5537,6 +5582,41 @@ function buildSplitContPane(paneName, parent) {
     });
   }
   const keepTop = box.scrollTop;
+  /* #434 observer 的 root 必須是該區捲動容器：以前用預設 viewport，
+     rootMargin 被容器裁切擋住，下一頁沒預渲染，縮小露出時才從白開始畫。 */
+  const observer = typeof IntersectionObserver !== 'undefined'
+    ? new IntersectionObserver(entries => {
+        entries.forEach(en => { if (en.isIntersecting) renderSplitContPage(en.target); });
+      }, { root: box, rootMargin: '600px 0px' })
+    : null;
+  if (observer) splitContObservers.push(observer);
+  /* #434 同文件同頁數且每頁身分未變：重用 holder，只改尺寸。
+     以前每次縮放都 innerHTML='' 整批重建，已畫好的畫面被丟掉變全白，
+     舊 holder 的渲染又取消不到、排隊拖慢最新倍率，偶爾白數秒才恢復。
+     重用時舊 bitmap 以 CSS 即時縮放顯示，舊渲染先取消再排新渲染。 */
+  const existing = [...box.querySelectorAll('.split-cont-page')];
+  const reusable = existing.length === pages.length && pages.length > 0 &&
+    existing.every((h, idx) => h.dataset.idx === String(idx) &&
+      h._pageKey === splitContPageKey(pages[idx]) &&
+      h._srcDoc === (sources[pages[idx].src] ? sources[pages[idx].src].doc : null));
+  if (reusable) {
+    existing.forEach((holder, idx) => {
+      if (holder._hasBitmap) cancelSplitContHolder(holder); // 無畫面者讓首次渲染畫完墊底
+      holder.dataset.rendered = '';
+      const vs = pageViewSize(pages[idx]);
+      const cssW = Math.round(vs.w * scale), cssH = Math.round(vs.h * scale);
+      holder.style.width = cssW + 'px';
+      holder.style.height = (cssH + 26) + 'px';
+      for (const c of holder.querySelectorAll('canvas')) {
+        c.style.width = cssW + 'px'; c.style.height = cssH + 'px';
+      }
+      if (observer) observer.observe(holder);
+      else renderSplitContPage(holder);
+    });
+    box.scrollTop = keepTop;
+    return box;
+  }
+  existing.forEach(cancelSplitContHolder); // 重建前先取消舊渲染，不留佇列
   box.innerHTML = '';
   pages.forEach((pg, idx) => {
     const vs = pageViewSize(pg);
@@ -5544,6 +5624,8 @@ function buildSplitContPane(paneName, parent) {
     holder.className = 'split-cont-page';
     holder.dataset.idx = String(idx);
     holder.dataset.pane = paneName;
+    holder._pageKey = splitContPageKey(pg);
+    holder._srcDoc = sources[pg.src] ? sources[pg.src].doc : null;
     holder.style.width = Math.round(vs.w * scale) + 'px';
     holder.style.height = (Math.round(vs.h * scale) + 26) + 'px';
     holder.innerHTML = '<canvas class="page"></canvas><canvas class="ann"></canvas>' +
@@ -5556,7 +5638,7 @@ function buildSplitContPane(paneName, parent) {
       if (paneName === 'main') { current = idx; $('#page-input').value = idx + 1; }
       else { splitPage = idx; const i2 = $('#split-page-input'); if (i2) i2.value = idx + 1; }
     });
-    if (splitContObserver) splitContObserver.observe(holder);
+    if (observer) observer.observe(holder);
     else renderSplitContPage(holder);
   });
   box.scrollTop = keepTop;
@@ -5564,12 +5646,8 @@ function buildSplitContPane(paneName, parent) {
 }
 function refreshSplitContinuous(preserve) {
   if (!splitContinuous || viewMode !== 'split') return;
-  if (splitContObserver) splitContObserver.disconnect();
-  splitContObserver = typeof IntersectionObserver !== 'undefined'
-    ? new IntersectionObserver(entries => {
-        entries.forEach(en => { if (en.isIntersecting) renderSplitContPage(en.target); });
-      }, { rootMargin: '600px 0px' })
-    : null;
+  splitContObservers.forEach(o => o.disconnect());
+  splitContObservers = [];
   $('#page-holder').hidden = true;
   $('#page-holder2').hidden = true;
   const main = buildSplitContPane('main', $('#viewer'));
@@ -5583,9 +5661,13 @@ function refreshSplitContinuous(preserve) {
   if (btn) btn.classList.toggle('active', splitContinuous);
 }
 function teardownSplitContinuous() {
-  if (splitContObserver) { splitContObserver.disconnect(); splitContObserver = null; }
+  splitContObservers.forEach(o => o.disconnect());
+  splitContObservers = [];
   ['split-main-cont', 'split-side-cont'].forEach(id => {
-    const el = document.getElementById(id); if (el) el.hidden = true;
+    const el = document.getElementById(id); if (!el) return;
+    // #434 離開模式先取消還在畫的渲染，不讓它排隊拖慢下一個模式
+    el.querySelectorAll('.split-cont-page').forEach(cancelSplitContHolder);
+    el.hidden = true;
   });
   const holder = $('#page-holder'); if (holder) holder.hidden = false;
   const btn = $('#split-cont-btn'); if (btn) btn.classList.remove('active');
