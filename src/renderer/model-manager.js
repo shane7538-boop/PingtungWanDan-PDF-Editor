@@ -1027,7 +1027,36 @@ function modelVerdict(r, system, gpus) {
     else if (sys.diskFreeBytes < size + 5e9) warnings.push('磁碟只剩 ' + fmtBytes(sys.diskFreeBytes) + '，下載後剩不多');
     else reasons.push('磁碟剩 ' + fmtBytes(sys.diskFreeBytes) + '，放得下');
   }
-  return { score, hardNo, reasons, warnings,
+  /* 借鑑 llmfit 的四軸評分概念（自行實作，未打包其程式）：
+     契合度／預估速度／品質／上下文。速度以記憶體頻寬粗估，
+     只供選模型參考；實際能不能載入、實際速度以 llama.cpp 為準。 */
+  const kvGb = r.kvGbPer8k || Math.max(0.25, size / 1e9 * 0.08);
+  const estMemoryGb = size / 1e9 * 1.12 + kvGb + 0.7;
+  const vramGb = gpu && gpu.vramBytes ? gpu.vramBytes / 1e9 : 0;
+  const usableGb = Math.max(vramGb * 0.9, ramGb ? ramGb * 0.72 : 0);
+  const fitRatio = usableGb ? estMemoryGb / usableGb : 9;
+  const fitLevel = hardNo || fitRatio > 1.25 ? 'too-tight'
+    : fitRatio <= 0.62 ? 'perfect' : fitRatio <= 0.88 ? 'good' : 'marginal';
+  const runMode = vramGb && size <= gpu.vramBytes * 0.82 ? 'gpu'
+    : vramGb && size <= gpu.vramBytes * 1.6 ? 'hybrid' : 'cpu';
+  const activeRatio = r.paramsB && r.activeParamsB
+    ? Math.min(1, r.activeParamsB / r.paramsB) : 1;
+  const bytesPerTokenGb = Math.max(0.25, size / 1e9 * activeRatio);
+  const bandwidthGb = runMode === 'gpu' ? 320 : runMode === 'hybrid' ? 110
+    : Math.min(55, 18 + cores * 2.2);
+  const estTps = Math.max(1, Math.round(bandwidthGb / bytesPerTokenGb));
+  const fitScore = fitLevel === 'perfect' ? 40 : fitLevel === 'good' ? 34
+    : fitLevel === 'marginal' ? 22 : 0;
+  const speedScore = Math.min(25, Math.round(Math.log2(estTps + 1) * 4));
+  const qualityScore = Math.round((r.qualityScore || 60) * 0.25);
+  const suggestedContext = fitRatio <= 0.7 ? 16384 : fitRatio <= 1 ? 8192 : 4096;
+  const contextScore = suggestedContext >= 16384 ? 10 : suggestedContext >= 8192 ? 8 : 5;
+  const compositeScore = hardNo ? Math.min(39, fitScore + speedScore + qualityScore + contextScore)
+    : fitScore + speedScore + qualityScore + contextScore;
+  return { score, hardNo, reasons, warnings, fitLevel, runMode, estTps,
+    estTpsLow: Math.max(1, Math.round(estTps * 0.6)),
+    estTpsHigh: Math.round(estTps * 1.4), estMemoryGb: +estMemoryGb.toFixed(1),
+    suggestedContext, compositeScore,
     level: hardNo ? 'no' : (warnings.length ? 'tight' : 'ok') };
 }
 function specsSummary(system, gpus) {
@@ -1059,7 +1088,7 @@ function renderRecommended() {
   box.innerHTML =
     '<div class="mm-specs hint"><b>這台電腦規格：</b>' +
     esc(specsSummary(system, gpus) || '規格偵測中…') +
-    '<br>以下依記憶體、顯存、CPU、磁碟逐項判定；警告代表可能變慢或載入失敗，不是不准下載。</div>' +
+    '<br>以下依記憶體、顯存、CPU、磁碟逐項判定，並以契合度、預估速度、品質、上下文給綜合分；速度只是粗估，實際載入與速度以 llama.cpp 為準。警告代表可能變慢或載入失敗，不是不准下載。</div>' +
     recommended.map((r, i) => {
     const v = verdicts[i];
     return '<div class="mm-item"><div class="mm-item-main">' +
@@ -1070,7 +1099,13 @@ function renderRecommended() {
     '<span class="mm-chips">' +
     '<span class="mm-chip">大小 約 ' + fmtBytes(r.sizeBytesApprox) + '</span>' +
     '<span class="mm-chip">建議記憶體 ' + r.ramGb + ' GB</span>' +
-    '<span class="mm-chip">授權 ' + esc(r.license) + '</span></span></div>' +
+    '<span class="mm-chip">授權 ' + esc(r.license) + '</span>' +
+    '<span class="mm-chip">契合 ' + ({perfect:'非常合適',good:'合適',marginal:'勉強','too-tight':'太緊'}[v.fitLevel] || v.fitLevel) + '</span>' +
+    '<span class="mm-chip">綜合分 ' + v.compositeScore + '/100</span>' +
+    '<span class="mm-chip">' + ({gpu:'GPU 全速',hybrid:'GPU+CPU 混合',cpu:'CPU 執行'}[v.runMode]) + '</span>' +
+    '<span class="mm-chip">預估速度 約 ' + v.estTpsLow + '–' + v.estTpsHigh + ' tok/s（僅供參考）</span>' +
+    '<span class="mm-chip">建議上下文 ' + (v.suggestedContext / 1024) + 'K</span>' +
+    '<span class="mm-chip">預估占用 約 ' + v.estMemoryGb + ' GB</span></span></div>' +
     (isDownloaded(r.fileName)
       ? '<span class="mm-badge mm-badge-downloaded">已下載 ✓</span>'
       : '<button class="mm-btn-primary" data-rec="' + i + '">下載</button>') +

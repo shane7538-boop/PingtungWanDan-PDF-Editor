@@ -1206,7 +1206,7 @@ pub fn recommended_json() -> Value {
             "repoId": "unsloth/gemma-4-E2B-it-GGUF",
             "fileName": "gemma-4-E2B-it-Q3_K_M.gguf",
             "label": "gemma-4-E2B（Q3_K_M）★ 優先推薦",
-            "sizeBytesApprox": 2_400_000_000u64, "ramGb": 8, "license": "apache-2.0",
+            "sizeBytesApprox": 2_400_000_000u64, "ramGb": 8, "paramsB": 5.1, "activeParamsB": 2.3, "qualityScore": 72, "contextTokens": 131072, "kvGbPer8k": 0.45, "license": "apache-2.0",
             "ollamaModel": "",
             "note": "優先推薦主力：夠用、速度與品質平衡，繁中總結/翻譯好用；可自行勾選下載 mmproj 視覺與 MTP 加速輔助檔（MTP 優先，DFlash 為備選，二選一即可）。"
         },
@@ -1214,7 +1214,7 @@ pub fn recommended_json() -> Value {
             "repoId": "unsloth/gemma-4-26B-A4B-it-GGUF",
             "fileName": "gemma-4-26B-A4B-it-UD-Q3_K_M.gguf",
             "label": "gemma-4-26B-A4B（UD-Q3_K_M）高品質",
-            "sizeBytesApprox": 11_900_000_000u64, "ramGb": 24, "license": "apache-2.0",
+            "sizeBytesApprox": 11_900_000_000u64, "ramGb": 24, "paramsB": 25.2, "activeParamsB": 3.8, "qualityScore": 92, "contextTokens": 262144, "kvGbPer8k": 0.9, "license": "apache-2.0",
             "ollamaModel": "",
             "note": "高品質選項：檔案與記憶體需求大，適合顯存/記憶體充足的電腦；一般使用先選上方 gemma-4-E2B 即可。輔助檔同樣自行勾選，MTP 優先、DFlash 備選。"
         }

@@ -299,6 +299,12 @@ app.whenReady().then(async () => {
     '規格強：7B 可以跑+顯存理由 ' + JSON.stringify(verdict.strong));
   ok(verdict.weak.level === 'no' && verdict.weak.warnings.length >= 3,
     '規格弱：7B 不建議+多重警告 ' + JSON.stringify(verdict.weak));
+  ok(['perfect','good'].includes(verdict.strong.fitLevel) && verdict.strong.runMode === 'gpu' &&
+    verdict.strong.compositeScore >= 70 && verdict.strong.estTpsLow < verdict.strong.estTpsHigh &&
+    verdict.strong.suggestedContext >= 8192,
+    'llmfit 式四軸評分：強機契合/模式/綜合分/速度區間/上下文 ' + JSON.stringify(verdict.strong));
+  ok(verdict.weak.fitLevel === 'too-tight' && verdict.weak.compositeScore < verdict.strong.compositeScore,
+    'llmfit 式四軸評分：弱機太緊且綜合分較低 ' + JSON.stringify(verdict.weak));
   ok(verdict.summary.includes('記憶體') && verdict.summary.includes('顯存') &&
     verdict.summary.includes('CPU') && verdict.summary.includes('磁碟'),
     '規格摘要含 RAM/GPU/CPU/磁碟：' + verdict.summary);
