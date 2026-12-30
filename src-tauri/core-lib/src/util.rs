@@ -253,6 +253,37 @@ pub fn is_sensitive_path(path: &str) -> bool {
     if comps.is_empty() {
         return true;
     }
+    // UNC 管理分享（\\主機\C$\Windows、ADMIN$、IPC$）等同本機磁碟根，
+    // 不能因前面多了主機名就繞過系統目錄檢查；一般網路分享照常放行。
+    let trimmed = path.trim().replace('\\', "/");
+    let unc = if comps[0] == "unc" && comps.len() > 2 {
+        Some((2usize, 3usize))
+    } else if trimmed.starts_with("//") && !trimmed.starts_with("//?/") && comps.len() > 1 {
+        Some((1usize, 2usize))
+    } else {
+        None
+    };
+    if let Some((share_idx, rest_idx)) = unc {
+        let share = &comps[share_idx];
+        if share == "admin$" || share == "ipc$" {
+            return true;
+        }
+        let admin_drive = share.len() == 2
+            && share.as_bytes()[0].is_ascii_alphabetic()
+            && share.as_bytes()[1] == b'$';
+        if admin_drive {
+            if let Some(first) = comps.get(rest_idx) {
+                if [
+                    "windows", "program files", "program files (x86)", "programdata",
+                    "system volume information", "$recycle.bin", "recovery", "boot", "efi",
+                ]
+                .contains(&first.as_str())
+                {
+                    return true;
+                }
+            }
+        }
+    }
     // 磁碟根目錄下的系統資料夾：C:\Windows、D:\Program Files 等
     let root_idx = if is_drive_component(&comps[0]) { 1 } else { 0 };
     if let Some(first) = comps.get(root_idx) {
@@ -278,13 +309,19 @@ pub fn is_sensitive_path(path: &str) -> bool {
     {
         return true;
     }
-    for c in &comps {
-        if [
-            ".ssh", ".aws", ".gnupg", ".kube", ".docker", "appdata",
-        ]
-        .contains(&c.as_str())
-        {
+    for (i, c) in comps.iter().enumerate() {
+        if [".ssh", ".aws", ".gnupg", ".kube", ".docker"].contains(&c.as_str()) {
             return true;
+        }
+        if c == "appdata" {
+            // AppData\Local\Temp 是 Windows 系統暫存區，開/存暫存 PDF、
+            // 列暫存資料夾是正常路徑（CI 的 list_dir 測試也在這裡），豁免；
+            // AppData 其他位置（Roaming 憑證、啟動資料夾等）照擋。
+            let is_temp = comps.get(i + 1).map(|v| v.as_str()) == Some("local")
+                && comps.get(i + 2).map(|v| v.as_str()) == Some("temp");
+            if !is_temp {
+                return true;
+            }
         }
     }
     // 啟動資料夾：.../Start Menu/Programs/Startup
@@ -328,9 +365,25 @@ fn has_ads_or_reserved_name(path: &str) -> bool {
             && stem.as_bytes()[3].is_ascii_digit())
 }
 
+/// 詞彙檢查看不到 junction/symlink：把路徑（或最近的既有上層資料夾，
+/// 寫新檔時用）解析成真實位置再檢查一次，避免桌面連結指向
+/// AppData/Windows 就繞過。解析不到（路徑不存在）只靠詞彙檢查。
+fn canonical_is_sensitive(path: &str) -> bool {
+    let p = Path::new(path);
+    for anc in p.ancestors() {
+        if anc.as_os_str().is_empty() {
+            continue;
+        }
+        if let Ok(real) = anc.canonicalize() {
+            return is_sensitive_path(&real.to_string_lossy());
+        }
+    }
+    false
+}
+
 /// 讀檔守衛：擋敏感位置、憑證檔與可執行檔；文件/圖片/設定照常。
 pub fn guard_read_path(path: &str) -> Result<(), String> {
-    if is_sensitive_path(path) || has_ads_or_reserved_name(path) {
+    if is_sensitive_path(path) || canonical_is_sensitive(path) || has_ads_or_reserved_name(path) {
         return Err(format!("拒絕讀取受保護路徑：{}", path));
     }
     let name = path_file_name(path);
@@ -341,7 +394,7 @@ pub fn guard_read_path(path: &str) -> Result<(), String> {
         || name.starts_with("id_ecdsa")
         || name.starts_with("id_dsa")
         || name == "ntuser.dat"
-        || ["pem", "key", "pfx", "p12", "kdbx", "exe", "dll", "com", "msi"]
+        || ["pem", "key", "pfx", "p12", "kdbx", "ppk", "ovpn", "exe", "dll", "com", "msi"]
             .contains(&path_extension(path).as_str())
     {
         return Err(format!("拒絕讀取受保護檔案：{}", path));
@@ -352,13 +405,14 @@ pub fn guard_read_path(path: &str) -> Result<(), String> {
 /// 寫檔守衛：擋敏感位置與可執行/腳本檔（.scr 為 CAD 腳本功能，
 /// 保留放行，但啟動資料夾仍擋）。文件類副檔名照常。
 pub fn guard_write_path(path: &str) -> Result<(), String> {
-    if is_sensitive_path(path) || has_ads_or_reserved_name(path) {
+    if is_sensitive_path(path) || canonical_is_sensitive(path) || has_ads_or_reserved_name(path) {
         return Err(format!("拒絕寫入受保護路徑：{}", path));
     }
     if [
         "exe", "dll", "com", "bat", "cmd", "ps1", "psm1", "vbs", "vbe", "js",
         "jse", "wsf", "wsh", "msi", "msp", "jar", "lnk", "reg", "hta", "cpl",
-        "inf", "scf", "gadget",
+        "inf", "scf", "gadget", "url", "chm", "msc", "application", "appref-ms",
+        "xbap", "library-ms", "search-ms", "website",
     ]
     .contains(&path_extension(path).as_str())
     {
@@ -370,7 +424,7 @@ pub fn guard_write_path(path: &str) -> Result<(), String> {
 /// 資料夾守衛（列目錄、模型資料夾、開啟資料夾）：
 /// 擋敏感位置與磁碟根目錄本身。
 pub fn guard_dir_path(path: &str) -> Result<(), String> {
-    if is_sensitive_path(path) {
+    if is_sensitive_path(path) || canonical_is_sensitive(path) {
         return Err(format!("拒絕存取受保護資料夾：{}", path));
     }
     let comps = norm_path_components(path);
@@ -641,6 +695,30 @@ mod tests {
         assert!(guard_dir_path(r"C:\Windows").is_err());
         assert!(guard_dir_path(r"D:\models").is_ok());
         assert!(list_dir(r"C:\Windows").is_err());
+        // AppData\Local\Temp（Windows 暫存區）放行，Roaming 照擋
+        assert!(guard_read_path(r"C:\Users\wang\AppData\Local\Temp\a.pdf").is_ok());
+        assert!(guard_write_path(r"C:\Users\wang\AppData\Local\Temp\a.pdf").is_ok());
+        assert!(guard_dir_path(r"C:\Users\wang\AppData\Local\Temp").is_ok());
+        // UNC 管理分享不能繞過，一般網路分享放行
+        assert!(guard_write_path(r"\\localhost\C$\Windows\evil.pdf").is_err());
+        assert!(guard_read_path(r"\\127.0.0.1\ADMIN$\x.pdf").is_err());
+        assert!(guard_read_path(r"\\server\share\文件\a.pdf").is_ok());
+        assert!(guard_write_path(r"C:\Users\wang\Desktop\evil.url").is_err());
+        assert!(guard_read_path(r"C:\Users\wang\Desktop\key.ppk").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn path_guard_resolves_symlink_to_sensitive_dir() {
+        let dir = temp_dir("guard-link").unwrap();
+        let target = dir.join("AppData").join("Roaming");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("a.pdf"), b"hi").unwrap();
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(guard_read_path(link.join("a.pdf").to_str().unwrap()).is_err());
+        assert!(guard_write_path(link.join("new.pdf").to_str().unwrap()).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
