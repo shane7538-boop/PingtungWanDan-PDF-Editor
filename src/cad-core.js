@@ -333,18 +333,36 @@
       .replace(/\n/g, '\\P');
   }
   /* MTEXT 長文字分段：規格群碼 3 每段最多 250 字元、群碼 1 為
-     最後一段（同樣 <=250）。切點不落在跳脫序列（\\ \{ \} \P）
-     或 surrogate pair 中間；附近有不靠空白的切點時優先用它，
-     避免某段以空白開頭/結尾被其他讀取端 trim 掉。 */
+     最後一段（同樣 <=250）；同時限制 UTF-8 位元組 <=250，
+     避免 250 個中文字（750 bytes）被以位元組計長的讀取端截斷。
+     切點不落在跳脫序列（\\ \{ \} \P）或 surrogate pair 中間；
+     附近有不靠空白的切點時優先用它，避免某段以空白開頭/結尾
+     被其他讀取端 trim 掉。 */
+  function utf8Bytes(str) {
+    var n = 0;
+    for (var i = 0; i < str.length; i++) {
+      var cc = str.charCodeAt(i);
+      if (cc < 0x80) n += 1;
+      else if (cc < 0x800) n += 2;
+      else if (cc >= 0xD800 && cc <= 0xDBFF && i + 1 < str.length &&
+          str.charCodeAt(i + 1) >= 0xDC00 && str.charCodeAt(i + 1) <= 0xDFFF) {
+        n += 4; i++;
+      } else n += 3;
+    }
+    return n;
+  }
   function splitMtextChunks(escaped) {
     var s = String(escaped || ''), chunks = [], start = 0;
-    while (s.length - start > 250) {
-      var bounds = [], i = start;
+    while (s.length - start > 250 || utf8Bytes(s.slice(start)) > 250) {
+      var bounds = [], i = start, bytes = 0;
       while (i < s.length && i - start <= 250) {
         var step = 1, cc = s.charCodeAt(i);
         if (s[i] === '\\' && i + 1 < s.length) step = 2;
         else if (cc >= 0xD800 && cc <= 0xDBFF && i + 1 < s.length &&
             s.charCodeAt(i + 1) >= 0xDC00 && s.charCodeAt(i + 1) <= 0xDFFF) step = 2;
+        var stepBytes = utf8Bytes(s.slice(i, i + step));
+        if (bytes + stepBytes > 250) break;
+        bytes += stepBytes;
         i += step;
         if (i - start <= 250) bounds.push(i);
       }
@@ -363,6 +381,25 @@
      \~ 不斷行空白；移除分組括號與真格式碼（\f字型; \C顏色;
      \H字高; \p段落; 等以 ; 結尾者，及 \L\l\O\o\K\k 開關碼）。
      不認識且無 ; 的 \x 保留原樣，不吃掉可能是路徑等字面文字。 */
+  /* 真 MTEXT 格式碼判定：只認已知碼字母且參數形狀正確。
+     路徑文字 C:\\temp; 的 \\t 後面是 emp（追蹤碼參數必須是數字），
+     未知 \\x; 也不是格式碼，兩者都要保留字面，不能整段吃掉。 */
+  function mtextFormatCodeEnd(s, i) {
+    var n = s[i + 1];
+    if (!n || !/[A-Za-z]/.test(n)) return -1;
+    var semi = s.indexOf(';', i + 2);
+    if (semi <= i + 1 || semi - i > 64) return -1;
+    var arg = s.slice(i + 2, semi);
+    if (/[\\{}\n]/.test(arg)) return -1;
+    var ok = false;
+    if ('fF'.indexOf(n) >= 0) ok = /^[A-Za-z0-9 _\-\u4e00-\u9fff]+(\|[A-Za-z0-9]+)*$/.test(arg);
+    else if ('Cc'.indexOf(n) >= 0) ok = /^\d+$/.test(arg);
+    else if ('HhWwQqTt'.indexOf(n) >= 0) ok = /^-?\d+(\.\d+)?x?$/.test(arg);
+    else if ('Aa'.indexOf(n) >= 0) ok = /^\d$/.test(arg);
+    else if (n === 'p') ok = /^[A-Za-z0-9.,+\- ]*$/.test(arg);
+    else if (n === 'S') ok = /^[^;]*[\^#\/][^;]*$/.test(arg);
+    return ok ? semi : -1;
+  }
   function cleanMtext(s) {
     s = String(s || '');
     var out = '';
@@ -377,9 +414,8 @@
       if (n === '~') { out += '\u00A0'; i++; continue; }
       if (/[A-Za-z]/.test(n)) {
         if ('LlOoKk'.indexOf(n) >= 0) { i++; continue; }
-        var semi = s.indexOf(';', i + 2);
-        if (semi > i + 1 && semi - i <= 64 &&
-            !/[\\{}\n]/.test(s.slice(i + 2, semi))) { i = semi; continue; }
+        var semi = mtextFormatCodeEnd(s, i);
+        if (semi > 0) { i = semi; continue; }
       }
       out += ch + n; i++;
     }
@@ -397,11 +433,7 @@
       if (n == null) break;
       if (n === '\\' || n === '{' || n === '}') { i++; continue; }
       if (n === 'P' || n === 'N' || n === '~' || 'LlOoKk'.indexOf(n) >= 0) return true;
-      if (/[A-Za-z]/.test(n)) {
-        var semi = s.indexOf(';', i + 2);
-        if (semi > i + 1 && semi - i <= 64 &&
-            !/[\\{}\n]/.test(s.slice(i + 2, semi))) return true;
-      }
+      if (mtextFormatCodeEnd(s, i) > 0) return true;
       i++;
     }
     return false;

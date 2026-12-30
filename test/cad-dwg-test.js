@@ -379,10 +379,15 @@ check('TEXT 圖元括號反斜線字面保留',
 const longText = '字'.repeat(600);
 const longDxf = Cad.dxfDocument([{ type: 'text', layer: 'ANNO', x: 0, y: 0, height: 3, text: longText }]);
 const longChunks = mtextChunks(longDxf);
-check('長文字分段群碼3/1且每段<=250',
-  longChunks.map(c => c[0]).join(',') === '3,3,1' &&
-  longChunks.every(c => c[1].length <= 250),
+check('長文字分段群碼3/1且每段<=250字元與250位元組',
+  longChunks[longChunks.length - 1][0] === '1' &&
+  longChunks.slice(0, -1).every(c => c[0] === '3') &&
+  longChunks.every(c => c[1].length <= 250 && Buffer.byteLength(c[1], 'utf8') <= 250),
   longChunks.map(c => c[0] + ':' + c[1].length).join(','));
+check('MTEXT 路徑與未知碼字面保留、真格式碼仍移除',
+  Cad.cleanMtext('路徑 C:\\temp; 備註') === '路徑 C:\\temp; 備註' &&
+  Cad.cleanMtext('A\\x;B') === 'A\\x;B' &&
+  Cad.cleanMtext('{\\fArial;粗體} \\C1;紅字 \\H2.5x;大') === '粗體 紅字 大');
 check('長文字分段往返完整',
   Cad.parseDxf(longDxf).entities.find(e => e.type === 'text').text === longText);
 const escBoundary = 'a'.repeat(249) + '{' + 'b'.repeat(100);
