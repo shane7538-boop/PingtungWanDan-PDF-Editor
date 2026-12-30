@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SignPath artifact configuration for PWD-Editor (#444).
+  Paste this into the SignPath project (Artifact configurations) after the
+  SignPath Foundation application is approved; this file is the reviewed source.
+
+  The GitHub workflow uploads exactly one file, PWD-Editor.exe, as a workflow
+  artifact (a ZIP archive), so the root element is zip-file. Only that exe —
+  built from this repository — is signed. Upstream binaries bundled in the
+  release ZIP (llama.cpp, WebView2Loader.dll) are NOT part of this artifact
+  and must not be signed with this project's certificate.
+
+  Before enabling the SIGNPATH_* variables, upload one unsigned sample in
+  SignPath and compare the generated configuration: product-name must be
+  PWD-Editor and product-version must match the version parameter format
+  the workflow passes (package.json version, e.g. 12.10.44). If the exe
+  metadata uses a four-part version, adjust the parameter the workflow
+  passes — do not weaken the restriction.
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file-set product-name="PWD-Editor" product-version="${version}">
+      <include path="PWD-Editor.exe" />
+      <for-each>
+        <authenticode-sign description="PWD-Editor" description-url="https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor" />
+      </for-each>
+    </pe-file-set>
+  </zip-file>
+</artifact-configuration>

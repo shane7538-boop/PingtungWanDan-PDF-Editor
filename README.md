@@ -72,6 +72,7 @@
 | v12.10.0 | 書籤複選改層級、瀏覽四模式、標註框四邊調整與直線／折線引線、漫畫對話框樣式、編輯區貼上剪貼簿圖片文字、VRAM 正確偵測 |
 
 > 下載 Tauri ZIP 後解壓即可使用，免安裝。執行檔未簽章，首次執行若出現 SmartScreen 警告，請點「更多資訊」→「仍要執行」。
+> 來源證明：本段合併後的新版 Release 會附 `.zip.sigstore.json`，可用 `gh attestation verify <ZIP> -R shane7538-boop/PingtungWanDan-PDF-Editor` 驗證 ZIP 確實由本 repo 的 GitHub Actions 建置。來源證明不等於 Windows 執行檔簽章，見下方 Code signing policy。
 > ⚠️ 請勿使用已撤回的 v12.9.0（無法開啟檔案）。
 
 ## 截圖
@@ -146,8 +147,17 @@ npm run build:win                      # 打包 Windows x64 ZIP
 - 無虛擬印表機驅動（以「傳送到」整合、監看資料夾轉換替代）
 - 無雲端協作；數位簽章為自簽憑證，非 CA 信任鏈
 - PDF/A、PDF/X 為轉換加檢查清單，非官方驗證認證
-- Windows 執行檔未簽章（SmartScreen 警告見上方下載說明）
+- Windows 執行檔目前未簽章（SmartScreen 警告見上方下載說明）；SignPath Foundation 免費簽章申請準備中，來源證明見 Code signing policy
 - 寄送 Email 需手動拖入附件；3D 窗格只列清單、不即時渲染；拼字檢查僅英文
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org)（申請通過並啟用後適用；**目前執行檔尚未簽章**，進度與啟用清單見 [docs/SIGNING.md](docs/SIGNING.md)）。
+
+- 團隊角色：Authors／Reviewers 為 repo 協作者（`shane7538-boop`、`pcat8633-design`、`shane7538-spec`），外部 PR 須經協作者複驗才整合；Approvers（簽章核准）為 repo 擁有者 `shane7538-boop`，每次發版人工核准。
+- 只簽本專案由公開原始碼自動建置的 `PWD-Editor.exe`；封裝內的上游元件（如 llama.cpp）不以本專案憑證簽章。
+- 隱私：本程式不收集遙測；只有使用者主動使用 AI API、模型下載、上網搜尋等功能時，才會連到使用者指定的服務。免安裝版移除方式為刪除解壓資料夾。
+- 來源證明：main 發版的 ZIP 以 GitHub Artifact Attestations（Sigstore）產生 SLSA build provenance，驗證指令見上方下載說明。
 
 ## 授權
 
