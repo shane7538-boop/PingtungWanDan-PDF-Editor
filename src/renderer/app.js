@@ -370,7 +370,9 @@ async function loadSource(name, bytes, path) {
   }
   let fields = [];
   try { fields = await window.ExportCore.getFormFields(PDFLib, bytes); } catch (e) { /* 無表單 */ }
-  return { name, bytes, path: path || null, doc, pageCount: doc.numPages, fields, dims, textCache: new Map() };
+  let tables = [];
+  try { tables = await window.ExportCore.readTables(PDFLib, bytes); } catch (e) { /* 無表格物件 */ }
+  return { name, bytes, path: path || null, doc, pageCount: doc.numPages, fields, dims, tables, textCache: new Map() };
 }
 
 
@@ -509,6 +511,11 @@ async function openDocument(name, bytes, path, newTab) {
       extras: freshExtras(), undoStack: [], redoStack: [], scale: 1.2
     };
     src.fields.forEach(f => { d.formValues[0][f.name] = f.value; });
+    /* #435 重開還原表格物件：整張可再編輯（向量已在來源頁） */
+    (src.tables || []).forEach(it => {
+      if (d.pages[it.page]) d.pages[it.page].anns.push(
+        Object.assign({}, it.ann, { id: uid++ }));
+    });
     try {
       const md = await src.doc.getMetadata();
       d.metadata.title = (md.info && md.info.Title) ||
@@ -594,6 +601,10 @@ async function mergeDocuments(files, insertAt) {
     src.fields.forEach(fl => { formValues[srcIdx][fl.name] = fl.value; });
     const newPages = Array.from({ length: src.pageCount }, (_, i) =>
       ({ id: uid++, src: srcIdx, srcIndex: i, blank: false, rot: 0, anns: [] }));
+    (src.tables || []).forEach(it => {
+      if (newPages[it.page]) newPages[it.page].anns.push(
+        Object.assign({}, it.ann, { id: uid++ }));
+    });
     pages.splice(at, 0, ...newPages);
     at += newPages.length;
   }
@@ -994,6 +1005,17 @@ async function altCreateAnn(pageIdx, kind, data) {
     await createFieldFlow(kind, data.rect, pageIdx);
     return null;
   }
+  if (kind === 'table') {
+    const pend = window.TableUI && window.TableUI.pending
+      ? window.TableUI.pending() : { rows: 3, cols: 3, style: 'grid' };
+    const r = data.rect;
+    const created = addAnn(window.TableCore.create(
+      r.x, r.y, Math.max(40, r.w), Math.max(30, r.h),
+      pend.rows, pend.cols, pend.style), pageIdx);
+    if (window.TableUI && window.TableUI.afterCreate)
+      window.TableUI.afterCreate(pageIdx, created, data.ctx || {});
+    return created;
+  }
   if (kind === 'callout') {
     // #91 連續/雙頁/分割空白新增：與單頁同一流程（先點目標、拖出文字框、原地打字）
     const cst = window.CalloutCore.styleByName(calloutStyleName);
@@ -1039,7 +1061,7 @@ async function altClickAnn(pageIdx, px, py, ctx) {
   }
   return null;
 }
-const ALT_DRAG_TOOLS = ['rect', 'ellipse', 'cloud', 'cover', 'redact', 'link', 'callout',
+const ALT_DRAG_TOOLS = ['rect', 'ellipse', 'cloud', 'cover', 'redact', 'link', 'callout', 'table',
   'highlight', 'underline', 'strikethrough', 'line', 'arrow', 'freehand',
   'fieldText', 'fieldCheck', 'fieldDropdown', 'fieldRadio', 'fieldButton',
   'fieldList', 'fieldSignature', 'snapshot', 'crop'];
@@ -1610,6 +1632,12 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
           styleName: cst.name, lineWidth: o.lineWidth, size: 12,
           arrowStyle: calloutArrowStyle, arrowSize: calloutArrowSize,
           leaderStyle: calloutLeaderStyle, leaderShape: calloutLeaderShape };
+      }
+      else if (drag.tool === 'table') {
+        const pend = window.TableUI && window.TableUI.pending
+          ? window.TableUI.pending() : { rows: 3, cols: 3, style: 'grid' };
+        altDraft = window.TableCore.create(r.x, r.y,
+          Math.max(4, r.w), Math.max(4, r.h), pend.rows, pend.cols, pend.style);
       }
       else if (drag.tool.startsWith('field'))
         altDraft = { type: 'formfield', fieldType: 'text', name: '欄位', ...r };
@@ -2381,6 +2409,106 @@ function drawAnn(ctx, a) {
       }
       if (a.dataUrl) drawImageAnn(ctx, a, rotRad);
       break;
+    case 'table': {
+      /* #435 表格繪製（與匯出同一幾何）：底色、框線、每格文字；
+         選取格藍色標示＋四角控制點，與既有 PDF 表格區分。
+         重開還原且未修改：來源頁已有向量，不重畫避免疊字；
+         已修改先白底遮舊向量再畫新表。 */
+      const TC = window.TableCore;
+      if (!TC) break;
+      const tbl = TC.normalize(a);
+      const unchanged = a._restoredData && TC.dataEquals(tbl, a._restoredData);
+      if (!unchanged) {
+        if (a._restoredRect) {
+          const rr = a._restoredRect;
+          ctx.fillStyle = '#ffffff';
+          poly([[rr.x - 1, rr.y - 1], [rr.x + rr.w + 1, rr.y - 1],
+            [rr.x + rr.w + 1, rr.y + rr.h + 1], [rr.x - 1, rr.y + rr.h + 1]], true, 1);
+        }
+        const borderSeg = (x1, y1, x2, y2, bd) => {
+          if (!bd || bd.style === 'none') return;
+          ctx.save();
+          ctx.strokeStyle = bd.color || '#333333';
+          ctx.lineWidth = Math.max(0.4, (bd.width || 0.75) * scale);
+          if (bd.style === 'dashed') ctx.setLineDash([6 * scale, 4 * scale]);
+          else if (bd.style === 'dotted') ctx.setLineDash([Math.max(1, scale), 3 * scale]);
+          const seg = (ax, ay, bx, by) => {
+            const v0 = pdfToView(ax, ay), v1 = pdfToView(bx, by);
+            ctx.beginPath(); ctx.moveTo(v0[0], v0[1]); ctx.lineTo(v1[0], v1[1]); ctx.stroke();
+          };
+          if (bd.style === 'double') {
+            const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy) || 1;
+            const nx = -dy / len * 1.4, ny = dx / len * 1.4;
+            seg(x1 + nx, y1 + ny, x2 + nx, y2 + ny);
+            seg(x1 - nx, y1 - ny, x2 - nx, y2 - ny);
+          } else seg(x1, y1, x2, y2);
+          ctx.restore();
+        };
+        tbl.cells.forEach((row, r) => row.forEach((cell, c) => {
+          if (cell.covered) return;
+          const rect = TC.cellRect(tbl, r, c);
+          if (cell.bg && cell.bg !== 'transparent') {
+            ctx.fillStyle = cell.bg;
+            poly([[rect.x, rect.y], [rect.x + rect.w, rect.y],
+              [rect.x + rect.w, rect.y + rect.h], [rect.x, rect.y + rect.h]], true, 1);
+          }
+        }));
+        tbl.cells.forEach((row, r) => row.forEach((cell, c) => {
+          if (cell.covered) return;
+          const rect = TC.cellRect(tbl, r, c), bd = cell.borders || {};
+          borderSeg(rect.x, rect.y + rect.h, rect.x + rect.w, rect.y + rect.h, bd.top);
+          borderSeg(rect.x, rect.y, rect.x + rect.w, rect.y, bd.bottom);
+          borderSeg(rect.x, rect.y, rect.x, rect.y + rect.h, bd.left);
+          borderSeg(rect.x + rect.w, rect.y, rect.x + rect.w, rect.y + rect.h, bd.right);
+        }));
+        tbl.cells.forEach((row, r) => row.forEach((cell, c) => {
+          if (cell.covered || !cell.text) return;
+          const rect = TC.cellRect(tbl, r, c);
+          const size = cell.size || 12;
+          const lines = TC.estimateLines(cell.text, size, rect.w);
+          const textH = lines * size * 1.3;
+          const yTop = cell.valign === 'top' ? rect.y + rect.h - 3
+            : cell.valign === 'bottom' ? rect.y + textH + 3
+            : rect.y + (rect.h + textH) / 2;
+          textAt(cell.text, rect.x + 4, yTop, size, cell.color || '#000',
+            Math.max(10, rect.w - 8),
+            { bold: cell.bold, italic: cell.italic, underline: cell.underline,
+              align: cell.align, fontFamily: cell.fontFamily, lineSpacing: 1.3 });
+        }));
+      }
+      const selKeys = window.TableUI && window.TableUI.selectionFor
+        ? window.TableUI.selectionFor(a.id) : null;
+      if (selKeys && selKeys.length) {
+        selKeys.forEach(k => {
+          const p = TC.parseKey(k);
+          if (!tbl.cells[p.r] || !tbl.cells[p.r][p.c]) return;
+          const rect = TC.cellRect(tbl, p.r, p.c);
+          ctx.fillStyle = 'rgba(47,111,237,.18)';
+          poly([[rect.x, rect.y], [rect.x + rect.w, rect.y],
+            [rect.x + rect.w, rect.y + rect.h], [rect.x, rect.y + rect.h]], true, 1);
+          ctx.save();
+          ctx.strokeStyle = '#2f6fed'; ctx.lineWidth = 1.6;
+          const pts = [[rect.x, rect.y], [rect.x + rect.w, rect.y],
+            [rect.x + rect.w, rect.y + rect.h], [rect.x, rect.y + rect.h]]
+            .map(q => pdfToView(q[0], q[1]));
+          ctx.beginPath();
+          pts.forEach((q, i) => i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]));
+          ctx.closePath(); ctx.stroke();
+          ctx.restore();
+        });
+      }
+      if (selectedId === a.id) {
+        ctx.save();
+        ctx.fillStyle = '#ffffff'; ctx.strokeStyle = '#2f6fed'; ctx.lineWidth = 1.5;
+        [[a.x, a.y], [a.x + a.w, a.y], [a.x + a.w, a.y + a.h], [a.x, a.y + a.h]]
+          .forEach(q => {
+            const v = pdfToView(q[0], q[1]);
+            ctx.beginPath(); ctx.rect(v[0] - 4, v[1] - 4, 8, 8); ctx.fill(); ctx.stroke();
+          });
+        ctx.restore();
+      }
+      break;
+    }
     case 'barcode': {
       try {
         const enc = (a.modules && a.modules.length) ? { kind: 'linear', modules: a.modules, text: a.text || '' } : window.BarcodeCore.encode(a.format || 'qr', a.text || '');
@@ -3312,7 +3440,7 @@ const ANN_LABEL = { text: '文字框', typewriter: '打字機', cover: '覆蓋�
   underline: '底線', strikethrough: '刪除線', note: '便利貼', callout: '標註', stamp: '圖章',
   rect: '矩形', ellipse: '橢圓', line: '直線', arrow: '箭頭', polygon: '多邊形', polyline: '折線',
   cloud: '雲朵', freehand: '手繪', image: '圖片', signature: '簽名', link: '連結', formfield: '表單欄位',
-  placeholder: '簽名提示框', measure: '測量', redact: '遮蔽標記', attachment: '附件註解', barcode: '條碼/QR', proof: '校對標記', freehighlight: '自由螢光' };
+  placeholder: '簽名提示框', table: '表格', measure: '測量', redact: '遮蔽標記', attachment: '附件註解', barcode: '條碼/QR', proof: '校對標記', freehighlight: '自由螢光' };
 function buildAnnotList() {
   const box = $('#annot-list');
   if (!box) return;
@@ -3330,6 +3458,11 @@ function buildAnnotList() {
       del.addEventListener('click', e => {
         e.stopPropagation(); pushHistory();
         pg.anns = pg.anns.filter(x => x.id !== a.id);
+        if (a.type === 'table' && a._restoredRect)
+          pg.anns.push({ id: uid++, type: 'cover', text: '', size: 12,
+            color: '#000000', bg: '#ffffff',
+            x: a._restoredRect.x - 1, y: a._restoredRect.y - 1,
+            w: a._restoredRect.w + 2, h: a._restoredRect.h + 2 });
         buildAnnotList(); drawOverlay();
       });
       div.appendChild(del);
@@ -3472,6 +3605,11 @@ function updateVectorProps() {
 function updateProps() {
   const panel = $('#props');
   const a = selectedAnn();
+  if (a && a.type === 'table' && window.TableUI && window.TableUI.renderProps) {
+    panel.hidden = false;
+    window.TableUI.renderProps(a);
+    return;
+  }
   if (!a) { if (updateVectorProps()) return; panel.hidden = true; return; }
   panel.hidden = false;
   const body = $('#props-body');
@@ -3763,6 +3901,11 @@ function updateProps() {
       }
       if (a.eraseRect) a.eraseRect = { x: mapX(a.eraseRect.x), y: mapY(a.eraseRect.y),
         w: a.eraseRect.w * sx, h: a.eraseRect.h * sy };
+      if (a.type === 'table' && window.TableCore) {
+        a.cols = a.cols.map(v => Math.max(8, v * sx));
+        a.rows = a.rows.map(v => Math.max(8, v * sy));
+        window.TableCore.syncSize(a);
+      }
     }
     if ($('#prop-blend')) a.blendMode = $('#prop-blend').value;
     if ($('#prop-size')) { a.size = parseFloat($('#prop-size').value) || 14;
@@ -4745,7 +4888,7 @@ function bindOverlay() {
         }
         break;
       }
-      case 'rect': case 'ellipse': case 'cloud': case 'cover': case 'redact': case 'link':
+      case 'rect': case 'ellipse': case 'cloud': case 'cover': case 'redact': case 'link': case 'table':
       case 'fieldText': case 'fieldCheck': case 'fieldDropdown': case 'fieldRadio': case 'fieldButton': case 'fieldList': case 'fieldSignature':
         drag = { kind: 'rect', start: [px, py] };
         break;
@@ -4804,6 +4947,12 @@ function bindOverlay() {
       } else if (tool.startsWith('field')) {
         draftAnn = { type: 'formfield', fieldType: 'text', name: '欄位', ...r };
       } else if (tool === 'highlight') draftAnn = { type: 'highlight', ...r, color: o.color, opacity: o.opacity };
+      else if (tool === 'table') {
+        const pend = window.TableUI && window.TableUI.pending
+          ? window.TableUI.pending() : { rows: 3, cols: 3, style: 'grid' };
+        draftAnn = window.TableCore.create(r.x, r.y,
+          Math.max(4, r.w), Math.max(4, r.h), pend.rows, pend.cols, pend.style);
+      }
       else if (tool === 'cover') draftAnn = { type: 'cover', ...r, text: '', size: o.size, color: o.color };
       else if (tool === 'ellipse') draftAnn = { type: 'ellipse', ...r, color: o.color, lineWidth: o.lineWidth, opacity: o.opacity, fill: o.fill, fillOpacity: o.fillOpacity };
       else if (tool === 'cloud') draftAnn = { type: 'cloud', points: [[r.x, r.y]], ...r, color: o.color, lineWidth: o.lineWidth, opacity: o.opacity, fill: o.fill, fillOpacity: o.fillOpacity };
@@ -4899,7 +5048,9 @@ function bindOverlay() {
         ann.targetPage = Math.max(0, Math.min(pages.length - 1, parseInt($('#link-page').value, 10) - 1 || 0));
       }
     }
-    addAnn(ann);
+    const createdAnn = addAnn(ann);
+    if (ann.type === 'table' && window.TableUI && window.TableUI.afterCreate)
+      window.TableUI.afterCreate(current, createdAnn, {});
     if (ann.type === 'redact') status('已標記遮蔽區。用「保護 → 套用遮蔽」永久移除內容');
   });
 }
@@ -5720,7 +5871,7 @@ const TOOL_LABEL = { select: '選取工具', editannot: '編輯註解工具（�
   measurePerim: '測量周長（逐點點擊）', measureArea: '測量面積（逐點點擊）',
   fieldText: '建立文字欄位（拖曳）', fieldCheck: '建立勾選框（拖曳）', fieldDropdown: '建立下拉選單（拖曳）',
   fieldRadio: '建立單選鈕（拖曳）', fieldButton: '建立按鈕（拖曳）', fieldList: '建立清單方塊（拖曳）', fieldSignature: '建立簽名欄位（拖曳）',
-  proofInsert: '校對：插入文字（點插入位置）', proofReplace: '校對：取代文字（拖曳框選原文）', proofDelete: '校對：刪除文字（拖曳框選）', proofCorrect: '校對：修正文字（拖曳框選）', freehighlight: '自由螢光（自由拖曳塗抹）' };
+  table: '表格（拖曳畫出表格，點格打字）', proofInsert: '校對：插入文字（點插入位置）', proofReplace: '校對：取代文字（拖曳框選原文）', proofDelete: '校對：刪除文字（拖曳框選）', proofCorrect: '校對：修正文字（拖曳框選）', freehighlight: '自由螢光（自由拖曳塗抹）' };
 function syncToolHighlight(t) {
   // 同一 tool 在同一面板有多顆按鈕（如選取工具/編輯註解工具/選擇）時，
   // 每個面板只亮第一顆，避免同時高亮（#15）；split-item 不參與高亮。
@@ -5813,7 +5964,16 @@ async function deleteSelected() {
   }
   pushHistory();
   const ids = multiSel.size ? multiSel : new Set([selectedId]);
-  pages.forEach(pg => { pg.anns = pg.anns.filter(a => !ids.has(a.id)); });
+  pages.forEach(pg => {
+    /* #435 刪除重開還原的表格：來源向量還在，留白底遮蓋才真的消失 */
+    const covers = (pg.anns || [])
+      .filter(a => ids.has(a.id) && a.type === 'table' && a._restoredRect)
+      .map(a => ({ id: uid++, type: 'cover', text: '', size: 12,
+        color: '#000000', bg: '#ffffff',
+        x: a._restoredRect.x - 1, y: a._restoredRect.y - 1,
+        w: a._restoredRect.w + 2, h: a._restoredRect.h + 2 }));
+    pg.anns = pg.anns.filter(a => !ids.has(a.id)).concat(covers);
+  });
   selectedId = null; multiSel.clear();
   drawOverlay(); buildAnnotList(); buildFormPanel(); updateProps();
   status('已刪除');
@@ -10344,7 +10504,7 @@ window.AppBridge = {
   opts, addAnnToPage: (ann, i) => addAnn(ann, i),
   addAnnNoHistory: (ann, i) => addAnn(ann, i, { noHistory: true }),
   snapshotState: () => snapshot(), restoreState: (j) => restore(j),
-  altCreateAnn, altClickAnn, drawAnnsToCanvas, viewToPdfAlt, hitTestPage, hitCalloutBox, smartEditObjectAt,
+  altCreateAnn, altClickAnn, drawAnnsToCanvas, drawAltOverlay, viewToPdfAlt, hitTestPage, hitCalloutBox, smartEditObjectAt,
   get calloutStyleName() { return calloutStyleName; },
   editTextAt, inlineEditAt, inlineNewText, inlineCoverAt, inlineEditAnn, pdfToViewAlt, createFieldFlow, textModal, stampText, annBBox, translateAnn,
   get pendingPlace() { return pendingPlace; },

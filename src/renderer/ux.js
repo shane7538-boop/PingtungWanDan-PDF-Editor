@@ -70,6 +70,7 @@
   }
   function duplicate(a, dx, dy) {
     const c = JSON.parse(JSON.stringify(a));
+    if (c.type === 'table') { delete c._restoredRect; delete c._restoredData; }
     c.id = Date.now() + Math.random();
     translate(c, dx, dy);
     return c;
@@ -130,7 +131,8 @@
        [bb.x, cy, 'w'], [bb.x + bb.w, cy, 'e'],
        [bb.x, bb.y, 'sw'], [cx, bb.y, 's'], [bb.x + bb.w, bb.y, 'se']]
         .forEach(([x, y, dir]) => pts.push({ kind: 'resize', dir, x, y }));
-      pts.push({ kind: 'rotate', x: cx, y: bb.y + bb.h + 24 / B.scale });
+      if (a.type !== 'table')
+        pts.push({ kind: 'rotate', x: cx, y: bb.y + bb.h + 24 / B.scale });
     }
     pts.forEach(pt => {
       const v = B.pdfToView(pt.x, pt.y);
@@ -188,7 +190,13 @@
             y + (ptY(q) - ob.y) * (ob.h ? h / ob.h : 1)
           ]);
         } else {
+          if (a.type === 'table' && window.TableCore && orig.cols) {
+            const ob2 = bbox(orig);
+            a.cols = orig.cols.map(v => Math.max(8, v * (ob2.w ? w / ob2.w : 1)));
+            a.rows = orig.rows.map(v => Math.max(8, v * (ob2.h ? h / ob2.h : 1)));
+          }
           a.x = x; a.y = y; a.w = w; a.h = h;
+          if (a.type === 'table' && window.TableCore) window.TableCore.syncSize(a);
           if (a.yTop != null) a.yTop = y + h;
           if (a.type === 'cloud' && a.points && a.points.length) a.points = [[x, y]];
           // callout 只改註解框，目標點 points[0] 不動

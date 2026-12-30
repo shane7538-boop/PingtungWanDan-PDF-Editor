@@ -2646,3 +2646,34 @@ body.rb-fit-3 .rb-lg.office-convert-btn{min-width:76px}
 #ai-dock.ai-maximized .ai-win-resize{display:none}
 body.ai-win-dragging{user-select:none}
 body.ai-win-dragging iframe{pointer-events:none}
+
+/* ===== 表格（#435）===== */
+#table-menu{min-width:264px;padding:10px}
+.tbl-menu-title{font-size:12px;font-weight:700;color:var(--accent);margin:4px 0 6px}
+.tbl-grid{display:grid;grid-template-columns:repeat(8,24px);gap:3px}
+.tbl-grid-cell{width:24px;height:20px;padding:0;border:1px solid var(--border);
+  background:var(--panel,#fff);border-radius:2px;cursor:pointer}
+.tbl-grid-cell.on{background:rgba(47,111,237,.35);border-color:#2f6fed}
+.tbl-grid-label{font-size:12.5px;margin:6px 0;color:var(--muted)}
+.tbl-menu-row{display:flex;align-items:center;gap:6px;margin:6px 0}
+.tbl-menu-row input{width:56px;min-height:30px}
+.tbl-btnrow{display:flex;flex-wrap:wrap;gap:5px}
+.tbl-btn{padding:5px 9px;border:1px solid var(--border);border-radius:6px;
+  background:var(--panel,#fff);color:inherit;cursor:pointer;font-size:12.5px}
+.tbl-btn:hover:not(:disabled){background:rgba(47,111,237,.14)}
+.tbl-btn.on{background:#2f6fed;color:#fff;border-color:#2f6fed}
+.tbl-btn.danger{color:#c62828}
+.tbl-btn:disabled{opacity:.42;cursor:not-allowed}
+.tbl-swatches{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:6px}
+.tbl-swatch{width:22px;height:22px;padding:0;border:1px solid #9aa3ad;
+  border-radius:4px;cursor:pointer}
+.table-cell-editor{position:absolute;z-index:40;box-sizing:border-box;
+  border:2px solid #2f6fed;outline:none;resize:none;overflow:auto;
+  padding:3px 4px;line-height:1.3;font-family:"Microsoft JhengHei","Noto Sans TC",sans-serif}
+.table-ctx-menu{background:var(--panel,#fff);color:inherit;border:1px solid #888;
+  border-radius:6px;box-shadow:0 4px 16px rgba(0,0,0,.3);padding:4px 0;
+  min-width:170px;font-size:12.5px}
+.table-ctx-menu .ux-menu-item{padding:6px 14px;cursor:pointer;white-space:nowrap}
+.table-ctx-menu .ux-menu-item:hover:not(.disabled){background:rgba(21,101,192,.15)}
+.table-ctx-menu .ux-menu-item.danger{color:#c62828}
+.table-ctx-menu .ux-menu-item.disabled{opacity:.42;cursor:not-allowed}

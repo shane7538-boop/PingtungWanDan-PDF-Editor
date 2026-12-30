@@ -242,7 +242,7 @@ function updateScrollVisible() {
 }
 /* 連續捲動直接編輯：每頁 overlay 以目前工具操作，註解建立在被點的頁面。
    與雙頁右頁/分割區共用 AppBridge.altCreateAnn/altClickAnn。 */
-const SCROLL_DRAG_TOOLS = ['rect', 'ellipse', 'cloud', 'cover', 'redact', 'link', 'callout',
+const SCROLL_DRAG_TOOLS = ['rect', 'ellipse', 'cloud', 'cover', 'redact', 'link', 'callout', 'table',
   'highlight', 'underline', 'strikethrough', 'line', 'arrow', 'freehand',
   'fieldText', 'fieldCheck', 'fieldDropdown', 'fieldRadio', 'fieldButton',
   'fieldList', 'fieldSignature', 'crop'];
@@ -514,6 +514,12 @@ function bindScrollPageEdit(holder, idx) {
         styleName: cst.name, lineWidth: o.lineWidth, size: 12,
         arrowStyle: o.arrowStyle, arrowSize: o.arrowSize,
         leaderStyle: o.leaderStyle, leaderShape: o.leaderShape };
+    }
+    else if (drag.tool === 'table') {
+      const pend = window.TableUI && window.TableUI.pending
+        ? window.TableUI.pending() : { rows: 3, cols: 3, style: 'grid' };
+      draft = window.TableCore.create(r.x, r.y,
+        Math.max(4, r.w), Math.max(4, r.h), pend.rows, pend.cols, pend.style);
     }
     else if (drag.tool.startsWith('field'))
       draft = { type: 'formfield', fieldType: 'text', name: '欄位', ...r };

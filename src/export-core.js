@@ -12,6 +12,10 @@
     (typeof require !== 'undefined' ? require('./v8-core.js') : null);
   var V9Core = global.V9Core ||
     (typeof require !== 'undefined' ? require('./v9-core.js') : null);
+  function tableCore() {
+    return global.TableCore ||
+      (typeof require !== 'undefined' ? require('./table-core.js') : null);
+  }
   /* image-core 在瀏覽器載入順序可能晚於本檔，呼叫時才取 */
   function imageCore() {
     return global.ImageCore ||
@@ -850,6 +854,92 @@
           ann.color || '#c62828', 260, { bg: ann.bg === 'transparent' ? 'transparent' : (ann.bg || '#ffffff'), opacity: op });
         break;
       }
+      case 'table': {
+        /* #435 表格向量輸出：底色矩形、框線（含虛線/點線分段、雙線兩條）、
+           每格文字（自動換行、水平/垂直對齊）。重開還原且未修改的表格
+           來源頁已有相同向量，不重畫避免疊字；已修改先以白底遮舊向量
+           （舊表格底下原內容無法還原，誠實限制見 PR）。 */
+        var TC = tableCore();
+        if (!TC) throw new Error('表格模組未載入');
+        var tbl = TC.normalize(JSON.parse(JSON.stringify(ann)));
+        if (ann._restoredData && TC.dataEquals(tbl, ann._restoredData)) break;
+        if (ann._restoredRect) {
+          var rr = ann._restoredRect;
+          page.drawRectangle({ x: rr.x - 1, y: rr.y - 1,
+            width: rr.w + 2, height: rr.h + 2,
+            color: PDFLib.rgb(1, 1, 1), opacity: op });
+        }
+        var drawBorder = function (x1, y1, x2, y2, bd) {
+          if (!bd || bd.style === 'none') return;
+          var bc = hexToRgb(PDFLib, bd.color || '#333333');
+          var bw = Math.max(0.25, bd.width || 0.75);
+          var seg = function (ax, ay, bx, by, dash, gap) {
+            var len = Math.hypot(bx - ax, by - ay);
+            if (!dash) {
+              page.drawLine({ start: { x: ax, y: ay }, end: { x: bx, y: by },
+                thickness: bw, color: bc, opacity: op });
+              return;
+            }
+            var step = dash + gap;
+            for (var d = 0; d < len; d += step) {
+              var e = Math.min(len, d + dash);
+              page.drawLine({
+                start: { x: ax + (bx - ax) * d / len, y: ay + (by - ay) * d / len },
+                end: { x: ax + (bx - ax) * e / len, y: ay + (by - ay) * e / len },
+                thickness: bw, color: bc, opacity: op });
+            }
+          };
+          if (bd.style === 'dashed') seg(x1, y1, x2, y2, 6, 4);
+          else if (bd.style === 'dotted') seg(x1, y1, x2, y2, Math.max(1, bw), 3);
+          else if (bd.style === 'double') {
+            var dx = x2 - x1, dy = y2 - y1, len2 = Math.hypot(dx, dy) || 1;
+            var nx = -dy / len2 * 1.4, ny = dx / len2 * 1.4;
+            seg(x1 + nx, y1 + ny, x2 + nx, y2 + ny, 0, 0);
+            seg(x1 - nx, y1 - ny, x2 - nx, y2 - ny, 0, 0);
+          } else seg(x1, y1, x2, y2, 0, 0);
+        };
+        tbl.cells.forEach(function (row, r) {
+          row.forEach(function (cell, c) {
+            if (cell.covered) return;
+            var rect = TC.cellRect(tbl, r, c);
+            if (cell.bg && cell.bg !== 'transparent')
+              page.drawRectangle({ x: rect.x, y: rect.y,
+                width: rect.w, height: rect.h,
+                color: hexToRgb(PDFLib, cell.bg), opacity: op });
+          });
+        });
+        tbl.cells.forEach(function (row, r) {
+          row.forEach(function (cell, c) {
+            if (cell.covered) return;
+            var rect = TC.cellRect(tbl, r, c);
+            var bd = cell.borders || {};
+            drawBorder(rect.x, rect.y + rect.h, rect.x + rect.w, rect.y + rect.h, bd.top);
+            drawBorder(rect.x, rect.y, rect.x + rect.w, rect.y, bd.bottom);
+            drawBorder(rect.x, rect.y, rect.x, rect.y + rect.h, bd.left);
+            drawBorder(rect.x + rect.w, rect.y, rect.x + rect.w, rect.y + rect.h, bd.right);
+          });
+        });
+        tbl.cells.forEach(function (row, r) {
+          row.forEach(function (cell, c) {
+            if (cell.covered || !cell.text) return;
+            var rect = TC.cellRect(tbl, r, c);
+            var size = Math.max(6, cell.size || 12);
+            var lines = wrapLines(font, sanitizeText(cell.text), size,
+              Math.max(10, rect.w - 8));
+            var lh = size * 1.3;
+            var textH = lines.length * lh;
+            var yTop = cell.valign === 'top' ? rect.y + rect.h - 3
+              : cell.valign === 'bottom' ? rect.y + textH + 3
+              : rect.y + (rect.h + textH) / 2;
+            drawTextBlock(page, font, PDFLib, cell.text, rect.x + 4, yTop,
+              size, cell.color || '#000000', Math.max(10, rect.w - 8),
+              { bold: cell.bold, italic: cell.italic,
+                underline: cell.underline, align: cell.align,
+                lineSpacing: 1.3, opacity: op });
+          });
+        });
+        break;
+      }
       case 'link': case 'formfield':
         break; // 由 buildPdf 另外處理（真連結/真欄位）；壓平模式在 buildPdf 畫值
     }
@@ -1513,7 +1603,15 @@
     if (!ContentRewrite || pg.blank || pg.imageDataUrl) return result;
     var anns = pg.anns || [];
     var eraseAnns = anns.filter(function (a) {
-      return (a.type === 'textblock' && a.cover !== false) || a.type === 'cover';
+      if ((a.type === 'textblock' && a.cover !== false) || a.type === 'cover')
+        return true;
+      /* #435 重開還原且已修改的表格：舊向量文字真移除，
+         不只白底遮蓋（擷取仍讀得到舊字）。框線/底色由繪製端白底遮。 */
+      if (a.type === 'table' && a._restoredRect && a._restoredData) {
+        var TC2 = tableCore();
+        return TC2 && !TC2.dataEquals(a, a._restoredData);
+      }
+      return false;
     });
     /* #415 未編輯不底層替換 */
     var imageAnns = anns.filter(function (a) { return a.type === 'imageedit' && a.orig && a.dataUrl && !isUneditedImageEdit(a); });
@@ -1532,6 +1630,10 @@
     // 每個編輯區塊同時擦原文處（eraseRect）與目前位置，避免拖移後原文殘留（#53）
     var eraseRects = [], eraseRectAnn = [];
     eraseAnns.forEach(function (a, ai) {
+      if (a.type === 'table') {
+        eraseRects.push(a._restoredRect); eraseRectAnn.push(ai);
+        return;
+      }
       if (a.eraseRect) { eraseRects.push(a.eraseRect); eraseRectAnn.push(ai); }
       eraseRects.push({ x: a.x, y: a.y, w: a.w, h: a.h }); eraseRectAnn.push(ai);
     });
@@ -1636,6 +1738,7 @@
     eraseAnns.forEach(function (a, i) {
       if (erasedPerRect[i] > 0 && remainingPerAnn[i] === 0)
         result.erasedAnns.add(a);
+      else if (a.type === 'table') { /* 無文字表格不警告，白底遮框線 */ }
       else if (onWarning) onWarning(erasedPerRect[i] > 0
         ? '有一處編輯區塊的舊文字只移除一部分（其餘可能在表單物件內或與鄰欄同行），已保留遮蓋避免新舊疊字；機密內容請用遮蔽。'
         : '有一處編輯區塊的舊文字無法自底層移除（可能是表單物件內文字），已保留遮蓋；機密內容請用遮蔽。');
@@ -1678,6 +1781,56 @@
       }
     }
     return result;
+  }
+
+  /* #435 表格物件往返：向量之外，表格資料存文件目錄 PieceInfo，
+     重開可整張再編輯。壓平/清理模式不嵌入（定版不可再編輯）。 */
+  function embedTables(out, PDFLib, opts, indices) {
+    var TC = tableCore();
+    if (!TC || opts.flattenAll || opts.sanitize) return 0;
+    var list = [];
+    indices.forEach(function (idx, k) {
+      var pg = opts.pages[idx];
+      (pg.anns || []).forEach(function (a) {
+        if (a.type === 'table') list.push({ page: k, ann: TC.serialize(a) });
+      });
+    });
+    if (!list.length) return 0;
+    var json = JSON.stringify({ app: 'PWD-Editor', kind: 'tables',
+      version: 1, tables: list });
+    var piece = out.context.obj({});
+    var entry = out.context.obj({});
+    entry.set(PDFLib.PDFName.of('Version'), PDFLib.PDFNumber.of(1));
+    entry.set(PDFLib.PDFName.of('Data'), PDFLib.PDFHexString.fromText(json));
+    piece.set(PDFLib.PDFName.of('PWDTable'), entry);
+    out.catalog.set(PDFLib.PDFName.of('PieceInfo'), piece);
+    return list.length;
+  }
+  async function readTables(PDFLib, bytes) {
+    var TC = tableCore();
+    if (!TC) return [];
+    try {
+      var doc = await PDFLib.PDFDocument.load(bytes, { ignoreEncryption: true });
+      var piece = doc.catalog.lookup(PDFLib.PDFName.of('PieceInfo'));
+      if (!piece || !piece.lookup) return [];
+      var entry = piece.lookup(PDFLib.PDFName.of('PWDTable'));
+      if (!entry || !entry.lookup) return [];
+      var data = entry.lookup(PDFLib.PDFName.of('Data'));
+      if (!data || !data.decodeText) return [];
+      var parsed = JSON.parse(data.decodeText());
+      if (!parsed || parsed.kind !== 'tables' || !Array.isArray(parsed.tables))
+        return [];
+      return parsed.tables.filter(function (it) {
+        return it && typeof it.page === 'number' && it.ann &&
+          it.ann.type === 'table' && Array.isArray(it.ann.rows) &&
+          Array.isArray(it.ann.cols) && Array.isArray(it.ann.cells);
+      }).map(function (it) {
+        var ann = TC.normalize(JSON.parse(JSON.stringify(it.ann)));
+        ann._restoredRect = { x: ann.x, y: ann.y, w: ann.w, h: ann.h };
+        ann._restoredData = TC.serialize(ann);
+        return { page: it.page, ann: ann };
+      });
+    } catch (e) { return []; }
   }
 
   async function buildPdf(opts) {
@@ -1960,6 +2113,9 @@
       try { V9Core.writeBasicTags(out, PDFLib, opts.tags.pagesBlocks, opts.tags.lang); }
       catch (e) { if (opts.onWarning) opts.onWarning('標籤樹寫入失敗：' + e.message); }
     }
+    try { embedTables(out, PDFLib, opts, indices); } catch (e) {
+      if (opts.onWarning) opts.onWarning('表格資料嵌入失敗，重開將無法整張編輯：' + e.message);
+    }
     out.setProducer('PWD-Editor');
     out.setCreator(opts.organization ? ('PWD-Editor（' + opts.organization + '）') : 'PWD-Editor');
     if (opts.encrypt && out.encrypt) {
@@ -2053,6 +2209,7 @@
   var api = {
     buildPdf: buildPdf, getFormFields: getFormFields, hexToRgb: hexToRgb, wrapLines: wrapLines,
     batchTransform: batchTransform, imposePdf: imposePdf, bookletOrder: bookletOrder,
+    readTables: readTables,
     createFormFields: createFormFields, formatPageText: formatPageText, flattenSourceAnnots: flattenSourceAnnots
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
