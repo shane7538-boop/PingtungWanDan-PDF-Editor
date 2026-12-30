@@ -155,16 +155,6 @@ body.dark #panzoom{background:#2a2d34;color:#eee}
 .te-resize{position:absolute;right:-6px;top:0;bottom:0;width:10px;cursor:ew-resize}
 .te-resize::after{content:'';position:absolute;right:3px;top:50%;width:4px;height:28px;
   margin-top:-14px;background:#2f6fed;border-radius:2px}
-.te-toolbar{position:fixed;z-index:80;display:flex;flex-wrap:wrap;gap:4px;align-items:center;
-  max-width:calc(100vw - 16px);background:var(--card,#fff);color:var(--text,#222);
-  border:1px solid var(--border,#bbb);border-radius:8px;
-  box-shadow:0 4px 16px rgba(0,0,0,.3);padding:5px 7px}
-.te-toolbar input[type=number]{width:56px}
-.te-toolbar input[type=color]{width:34px;padding:1px}
-body.dark .te-toolbar{background:#2a2d34;color:#eee;border-color:#4a505c}
-.te-bg-label,.te-border-label{font-size:12px;white-space:nowrap;display:inline-flex;align-items:center;gap:2px}
-.te-toolbar .te-border-w{width:52px}
-.te-toolbar .te-bg-none{white-space:nowrap}
 
 /* ===== v4 介面（參考編輯器 v11 版面結構；原創圖示與配色） ===== */
 :root{
@@ -1058,14 +1048,6 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
 #ai-chat-send:hover:not(:disabled),
 #ai-tr-plan:hover:not(:disabled),#ai-llama-start:hover:not(:disabled){
   background:var(--accent-dark)}
-/* 原地工具列：對齊圖示選定狀態、箭頭控制 */
-.te-toolbar{border-radius:var(--radius-md);box-shadow:var(--shadow-pop);gap:var(--sp-1)}
-.te-toolbar button{min-height:32px;min-width:32px;display:inline-flex;
-  align-items:center;justify-content:center}
-.te-toolbar button.active{background:var(--btn-active);border-color:var(--accent);
-  color:var(--accent-dark);font-weight:700}
-.te-arrow-label{font-size:var(--fs-xs);white-space:nowrap}
-.te-arrow-size{width:56px}
 
 /* ===== #98 本機模型管理重新設計：簡潔易懂好操作 =====
    依據：Nielsen 漸進揭露（第一屏三件事、進階摺疊）、Fluent 2
@@ -2050,7 +2032,7 @@ html[lang="ru"] .rb-lg .rb-label{font-size:11px;line-height:1.08}
    頁籤列、功能區（預設基準大圖示 28→24、小圖示 14→12、文字
    12→11.5px）、文件分頁列、左側圖示列與窗格、右屬性/AI 窗格、
    狀態列、歡迎頁、檔案後台、對話框、選單、偏好設定、模型管理、
-   圖片編輯、浮動工具列。
+   圖片編輯。
    不藏字、不裁切：標籤照常完整顯示（英/俄三行 clamp 保留、字級
    同步下修），下拉箭頭仍緊貼主按鈕正下方，窄視窗仍由群組收合與
    rb-fit 接手，深色模式只改尺寸不改顏色。
@@ -2301,8 +2283,7 @@ html[lang="ru"] .rb-lg .rb-label{font-size:10.5px;line-height:1.08}
 .rail-set-label{font-size:13px}
 .rail-set-drag{font-size:14px}
 #ai-device-seg button{min-height:36px}
-/* 浮動工具列與提示 */
-.te-toolbar button{min-height:28px;min-width:28px}
+/* 提示 */
 #model-loaded-toast{padding:10px 20px;font-size:13.5px}
 /* #330 窄視窗對齊：上方覆寫不得蓋掉既有窄視窗縮小規則。
    狀態列 1120px 以下維持小間距（否則 900px 狀態訊息被擠出視窗）；
@@ -2580,11 +2561,9 @@ body.rb-fit-3 .rb-lg.office-convert-btn{min-width:76px}
 .clc-field select,.clc-field input{min-height:30px}
 .cs-box{width:36px;height:27px}
 #ai-device-seg button{min-height:32px}
-.te-toolbar button{min-height:24px;min-width:24px}
 #model-loaded-toast{padding:8px 16px}
 /* #358 Windows 內建字型：選單窄視窗不擠不裁切（select 可縮、文字省略） */
-#prop-font,.te-font,#ie-text-font{max-width:100%;min-width:0;text-overflow:ellipsis}
-.te-toolbar .te-font{flex:0 1 150px}
+#prop-font,#ie-text-font{max-width:100%;min-width:0;text-overflow:ellipsis}
 #modal .v8-prefs .row select{min-width:0}
 
 .thumb canvas,.thumb .pnum{-webkit-user-drag:none;pointer-events:none}

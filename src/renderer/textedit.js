@@ -1,7 +1,9 @@
 /* 原地文字編輯（比照參考編輯器文字編輯 工作流程）
    - 編輯文字工具：滑鼠移過即時框出文字區塊，點一下原地編輯（游標、選取、換行重排）
    - 新增文字工具：點空白處直接打字，或拖曳框出範圍
-   - 浮動工具列：字型/字級/粗斜底線/顏色/背景色（可透明）/邊框（開關/顏色/線寬）/對齊/行距，所有文字路徑一致，區塊可拖曳移動與調整寬度 */
+   - 無浮動工具列（wang 2026-12-30：紅框那條編輯時很礙事，移除）：
+     字型/字級/粗斜底線/顏色/背景色（可透明）/邊框/對齊/行距/刪除
+     一律在右側屬性面板調整；區塊可拖曳移動與調整寬度，Esc 或點外面完成 */
 const B = window.AppBridge;
 const Core3 = window.Core3;
 const $ = (s) => document.querySelector(s);
@@ -11,7 +13,7 @@ let blocksPage = -1;
 let blocksPageObj = null;
 const gridByPage = new WeakMap(); // pg -> {vLines,hLines} 表格格線快取
 let hoverBox = null;
-let editor = null; // {el, toolbar, ann|null, block, pageIdx}
+let editor = null; // {el, wrap, ann|null, block, pageIdx}
 
 /* 擷取頁面表格格線（wang 2026-12-27）：解析向量形狀 segments，
    m/l 直線段與 re 矩形四邊，依方向分類垂直/水平線。解析失敗退回
@@ -148,6 +150,9 @@ function hideHover() { if (hoverBox) { hoverBox.remove(); hoverBox = null; } }
 function normText(t) {
   return String(t || '').replace(/\u00a0/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
 }
+/* 移除浮動工具列後樣式一律在右側屬性面板調整（屬性面板同步
+   顯示編輯中/完成後區塊由停 PR #412 負責，本分支不重複做）；
+   完成編輯用 Esc 或點編輯框外面。 */
 function commitEditor(save) {
   if (!editor) return;
   const ed = editor;
@@ -155,7 +160,6 @@ function commitEditor(save) {
   const text = normText(ed.el.innerText);
   ed.wrap.remove();
   if (ed.coverEl) ed.coverEl.remove();
-  ed.toolbar.remove();
   if (!save) { B.drawOverlay(); return; }
   const pg = B.pages[ed.pageIdx];
   if (!pg) return;
@@ -185,7 +189,7 @@ function commitEditor(save) {
     align: ed.style.align, lineHeight: ed.style.lineHeight,
     fontFamily: ed.style.fontFamily, cover: ed.cover,
     lineSpacing: ed.style.lineHeight,
-    bg: ed.style.bg, // 浮動工具列背景色/透明，隨選即時、存檔保留
+    bg: ed.style.bg, // 背景色/透明（右側屬性面板調整），存檔保留
     preserveBackground: !!(ed.preserveBackground && !ed.bgTouched),
     coverRects: (ed.preserveBackground && !ed.bgTouched) ? ed.coverRects : null,
     borderColor: ed.style.borderColor, // null/'none'=無邊框，hex=邊框色
@@ -206,7 +210,7 @@ function commitEditor(save) {
   }
   if (ed.ann) {
     if (!text && ed.cover === false) {
-      // 自己新增的文字框清空 = 刪掉它
+      // 自己新增的文字框清空 = 刪掉它（刪除改走右側屬性面板或清空文字）
       pg.anns = pg.anns.filter(a => a.id !== ed.ann.id);
       B.status('文字區塊已刪除');
     } else {
@@ -324,53 +328,8 @@ function openEditor(block, opts) {
     .map(elm => ({ elm, l: elm.scrollLeft, t: elm.scrollTop }));
   holderEl.appendChild(wrap);
 
-  const toolbar = document.createElement('div');
-  toolbar.className = 'te-toolbar';
-  toolbar.innerHTML =
-    '<select class="te-font" title="Windows 內建字型，畫面即時套用；存檔時以內建繁中字型嵌入，選非預設字型存檔前會提醒替代">' +
-    (window.V8Core ? window.V8Core.fontOptions(
-        window.FontDetect ? window.FontDetect.available() : null)
-      : [['jhenghei', '微軟正黑體']])
-      .map(([v, t]) => '<option value="' + v + '">' + t + '</option>').join('') +
-    '</select>' +
-    '<input class="te-size" type="number" min="6" max="96" title="字級">' +
-    '<button type="button" class="te-b" title="粗體"><b>B</b></button>' +
-    '<button type="button" class="te-i" title="斜體"><i>I</i></button>' +
-    '<button type="button" class="te-u" title="底線"><u>U</u></button>' +
-    '<input class="te-color" type="color" title="文字顏色">' +
-    '<label class="te-bg-label" title="背景色">背景</label>' +
-    '<input class="te-bg" type="color" title="背景色（隨選即時生效）">' +
-    '<button type="button" class="te-bg-none" title="透明背景（無背景色）">透明</button>' +
-    '<label class="te-border-label" title="邊框"><input class="te-border-on" type="checkbox">邊框</label>' +
-    (annType === 'callout' ? '' : '<input class="te-border" type="color" title="邊框顏色（隨選即時生效）">') +
-    '<input class="te-border-w" type="number" min="0.5" max="20" step="0.5" title="邊框線寬">' +
-    '<button type="button" class="te-al" title="靠左" aria-label="靠左">' +
-    '<svg class="ic ic-sm" aria-hidden="true"><use href="#i-alignL"/></svg></button>' +
-    '<button type="button" class="te-ac" title="置中" aria-label="置中">' +
-    '<svg class="ic ic-sm" aria-hidden="true"><use href="#i-alignC"/></svg></button>' +
-    '<button type="button" class="te-ar" title="靠右" aria-label="靠右">' +
-    '<svg class="ic ic-sm" aria-hidden="true"><use href="#i-alignR"/></svg></button>' +
-    '<select class="te-lh" title="行距"><option value="1.15">行距 1.15</option>' +
-    '<option value="1.3">行距 1.3</option><option value="1.5">行距 1.5</option>' +
-    '<option value="1.8">行距 1.8</option></select>' +
-    (annType === 'callout'
-      ? '<label class="te-arrow-label" title="箭頭樣式">箭頭</label>' +
-        '<select class="te-arrow-style" title="箭頭樣式（隨選即時生效）">' +
-        (window.CalloutCore ? window.CalloutCore.ARROW_STYLES : [])
-          .map(st => '<option value="' + st.value + '">' + st.label + '</option>').join('') +
-        '</select>' +
-        '<input class="te-arrow-size" type="number" min="0.4" max="3" step="0.1" title="箭頭大小倍率">' +
-        '<select class="te-leader-style" title="引線線型（隨選即時生效）">' +
-        (window.CalloutCore ? window.CalloutCore.LEADER_STYLES : [])
-          .map(st => '<option value="' + st.value + '">' + st.label + '</option>').join('') +
-        '</select>'
-      : '') +
-    '<button type="button" class="te-del" title="刪除整個區塊">🗑</button>' +
-    '<button type="button" class="te-done primary" title="完成（Esc）">✓ 完成</button>';
-  document.body.appendChild(toolbar);
-
   const coverOrig = coverEdit;
-  editor = { el, wrap, toolbar, coverEl, hideUnderlying,
+  editor = { el, wrap, coverEl, hideUnderlying,
     coverBg: coverEl ? coverEl.style.background : null,
     ann: block.ann || null, pageIdx,
     scaleVal: opts.scaleVal || null, toPdf: opts.toPdf || null, onCommit: opts.onCommit || null,
@@ -399,16 +358,6 @@ function openEditor(block, opts) {
     el.style.textAlign = style.align;
     el.style.fontFamily = window.V8Core ? window.V8Core.fontCss(style.fontFamily)
       : '"Microsoft JhengHei","Noto Sans TC",sans-serif';
-    toolbar.querySelector('.te-b').classList.toggle('active', style.bold);
-    toolbar.querySelector('.te-i').classList.toggle('active', style.italic);
-    toolbar.querySelector('.te-u').classList.toggle('active', style.underline);
-    toolbar.querySelector('.te-al').classList.toggle('active', style.align === 'left');
-    toolbar.querySelector('.te-ac').classList.toggle('active', style.align === 'center');
-    toolbar.querySelector('.te-ar').classList.toggle('active', style.align === 'right');
-    ['.te-al', '.te-ac', '.te-ar'].forEach(sel => {
-      const b = toolbar.querySelector(sel);
-      if (b) b.setAttribute('aria-pressed', b.classList.contains('active') ? 'true' : 'false');
-    });
     wrap.style.background = style.bg === 'transparent'
       ? (editor.hideUnderlying ? (editor.coverBg || '#ffffff') : 'transparent')
       : (style.bg || '#fff');
@@ -420,22 +369,9 @@ function openEditor(block, opts) {
     wrap.style.border = hasBorder
       ? Math.max(0.5, style.borderWidth || 1) + 'px solid ' + style.borderColor
       : '2px dashed rgba(47,111,237,.55)'; // 無邊框時虛線只標示編輯範圍，不存入文件
-    const bOn = toolbar.querySelector('.te-border-on');
-    if (bOn) bOn.checked = hasBorder;
-    const bIn = toolbar.querySelector('.te-border');
-    if (bIn && hasBorder) bIn.value = style.borderColor;
-    const bW = toolbar.querySelector('.te-border-w');
-    if (bW) bW.value = style.borderWidth || 1;
-    const bgNone = toolbar.querySelector('.te-bg-none');
-    if (bgNone) bgNone.classList.toggle('active', style.bg === 'transparent');
-    const bgInput = toolbar.querySelector('.te-bg');
-    if (bgInput && /^#[0-9a-f]{6}$/i.test(style.bg || '')) bgInput.value = style.bg;
-    positionToolbar();
+    updateRect();
   };
-  const positionToolbar = () => {
-    const wr = wrap.getBoundingClientRect();
-    toolbar.style.left = Math.max(8, Math.min(wr.left, window.innerWidth - toolbar.offsetWidth - 8)) + 'px';
-    toolbar.style.top = Math.max(8, wr.top - 46) + 'px';
+  const updateRect = () => {
     editor.currentRect = { left: parseFloat(wrap.style.left), top: parseFloat(wrap.style.top),
       width: wrap.offsetWidth, height: Math.max(wrap.offsetHeight, r.height) };
   };
@@ -466,79 +402,7 @@ function openEditor(block, opts) {
       applyStyle();
     }).catch(() => {});
   }
-  toolbar.querySelector('.te-font').value = style.fontFamily;
-  if (window.FontDetect) window.FontDetect.markOptions(toolbar.querySelector('.te-font'));
-  toolbar.querySelector('.te-size').value = style.size;
-  toolbar.querySelector('.te-color').value = style.color;
-  toolbar.querySelector('.te-bg').value = /^#[0-9a-f]{6}$/i.test(style.bg || '') ? style.bg : '#fff59d';
-  if (toolbar.querySelector('.te-border')) toolbar.querySelector('.te-border').value =
-    /^#[0-9a-f]{6}$/i.test(style.borderColor || '') ? style.borderColor : '#333333';
   void bgApplicable;
-  toolbar.querySelector('.te-lh').value = String(style.lineHeight);
-  toolbar.querySelector('.te-font').addEventListener('change', e => { style.fontFamily = e.target.value; applyStyle(); el.focus({ preventScroll: true }); });
-  toolbar.querySelector('.te-size').addEventListener('input', e => { style.size = parseInt(e.target.value, 10) || style.size; applyStyle(); });
-  toolbar.querySelector('.te-color').addEventListener('input', e => { style.color = e.target.value;
-    if (annType === 'callout' && style.borderColor !== 'none') style.borderColor = style.color;
-    applyStyle(); });
-  toolbar.querySelector('.te-bg').addEventListener('input', e => { style.bg = e.target.value; editor.bgTouched = true; applyStyle(); });
-  toolbar.querySelector('.te-bg-none').addEventListener('click', () => { style.bg = 'transparent'; editor.bgTouched = true; applyStyle(); el.focus({ preventScroll: true }); });
-  toolbar.querySelector('.te-border-on').addEventListener('change', e => {
-    style.borderColor = !e.target.checked ? 'none'
-      : annType === 'callout' ? style.color
-      : toolbar.querySelector('.te-border').value;
-    applyStyle(); el.focus({ preventScroll: true });
-  });
-  if (toolbar.querySelector('.te-border'))
-    toolbar.querySelector('.te-border').addEventListener('input', e => {
-      style.borderColor = e.target.value; applyStyle();
-    });
-  toolbar.querySelector('.te-border-w').addEventListener('input', e => {
-    style.borderWidth = Math.max(0.5, Math.min(20, parseFloat(e.target.value) || 1));
-    if (!/^#[0-9a-f]{6}$/i.test(style.borderColor || ''))
-      style.borderColor = annType === 'callout' ? style.color
-        : toolbar.querySelector('.te-border').value;
-    applyStyle();
-  });
-  toolbar.querySelector('.te-lh').addEventListener('change', e => { style.lineHeight = parseFloat(e.target.value); applyStyle(); el.focus({ preventScroll: true }); });
-  if (annType === 'callout') {
-    const asEl = toolbar.querySelector('.te-arrow-style');
-    const azEl = toolbar.querySelector('.te-arrow-size');
-    const lsEl = toolbar.querySelector('.te-leader-style');
-    if (asEl) asEl.value = style.arrowStyle;
-    if (azEl) azEl.value = style.arrowSize;
-    if (lsEl) lsEl.value = style.leaderStyle;
-    const applyArrowNow = () => {
-      style.arrowStyle = asEl.value;
-      style.arrowSize = window.CalloutCore
-        ? window.CalloutCore.clampArrowSize(azEl.value) : (parseFloat(azEl.value) || 1);
-      style.leaderStyle = lsEl.value;
-      /* 隨選即時：直接寫回標註並重繪引線，不等完成按鈕 */
-      if (editor.ann) {
-        editor.ann.arrowStyle = style.arrowStyle;
-        editor.ann.arrowSize = style.arrowSize;
-        editor.ann.leaderStyle = style.leaderStyle;
-        B.drawOverlay();
-        if (editor.onCommit) editor.onCommit(editor.pageIdx);
-        if (B.updateProps) B.updateProps();
-      }
-    };
-    [asEl, azEl, lsEl].forEach(x => { if (x) {
-      x.addEventListener('change', applyArrowNow);
-      x.addEventListener('input', applyArrowNow);
-    } });
-  }
-  toolbar.querySelector('.te-b').addEventListener('click', () => { style.bold = !style.bold; applyStyle(); el.focus({ preventScroll: true }); });
-  toolbar.querySelector('.te-i').addEventListener('click', () => { style.italic = !style.italic; applyStyle(); el.focus({ preventScroll: true }); });
-  toolbar.querySelector('.te-u').addEventListener('click', () => { style.underline = !style.underline; applyStyle(); el.focus({ preventScroll: true }); });
-  toolbar.querySelector('.te-al').addEventListener('click', () => { style.align = 'left'; applyStyle(); el.focus({ preventScroll: true }); });
-  toolbar.querySelector('.te-ac').addEventListener('click', () => { style.align = 'center'; applyStyle(); el.focus({ preventScroll: true }); });
-  toolbar.querySelector('.te-ar').addEventListener('click', () => { style.align = 'right'; applyStyle(); el.focus({ preventScroll: true }); });
-  toolbar.querySelector('.te-del').addEventListener('click', () => {
-    el.innerText = '';
-    commitEditor(true);
-  });
-  toolbar.querySelector('.te-done').addEventListener('click', () => commitEditor(true));
-  toolbar.addEventListener('pointerdown', e => e.stopPropagation());
 
   // 拖曳移動 / 調寬
   const dragify = (handle, mode) => {
@@ -553,12 +417,12 @@ function openEditor(block, opts) {
         } else {
           wrap.style.width = Math.max(60, orig.width + ev.clientX - startX) + 'px';
         }
-        positionToolbar();
+        updateRect();
       };
       const up = () => {
         document.removeEventListener('pointermove', move);
         document.removeEventListener('pointerup', up);
-        positionToolbar();
+        updateRect();
       };
       document.addEventListener('pointermove', move);
       document.addEventListener('pointerup', up);
@@ -571,7 +435,7 @@ function openEditor(block, opts) {
     e.stopPropagation();
     if (e.key === 'Escape') { e.preventDefault(); commitEditor(true); }
   });
-  el.addEventListener('input', positionToolbar);
+  el.addEventListener('input', updateRect);
   applyStyle();
   el.focus({ preventScroll: true });
   // 游標落在點選位置（比照參考編輯器 點哪裡就從哪裡改），不是跳回開頭
@@ -591,7 +455,7 @@ function openEditor(block, opts) {
     try { sel.collapse(el.firstChild, 0); } catch (e) { /* ignore */ }
   }
   scrollKeep.forEach(({ elm, l, t }) => { elm.scrollLeft = l; elm.scrollTop = t; });
-  B.status('原地編輯中：直接打字修改，文字自動換行；Esc 或點外面完成');
+  B.status('原地編輯中：直接打字修改，文字自動換行；Esc 或點外面完成，樣式在右側屬性面板調整');
   void pg;
 }
 
@@ -753,10 +617,10 @@ document.addEventListener('click', (e) => {
   }
 }, true);
 document.addEventListener('pointerdown', (e) => {
-  /* #376 全域選色器彈窗掛在 body、不在工具列內：點色票不得當成點外面
-     結束編輯，否則工具列先被移除，顏色送到已移除的輸入框＝選了沒作用 */
+  /* #376 全域選色器彈窗掛在 body：點色票不得當成點外面結束編輯，
+     否則編輯器先被移除，顏色送到已移除的輸入框＝選了沒作用 */
   if (e.target.closest && e.target.closest('.color-picker-pop')) return;
-  if (editor && !editor.wrap.contains(e.target) && !editor.toolbar.contains(e.target)) {
+  if (editor && !editor.wrap.contains(e.target)) {
     commitEditor(true);
   }
 }, true);
