@@ -496,6 +496,17 @@
     });
     if (rightLimit < left + 24) rightLimit = Math.min(pageW - 18, left + Math.max(24, orig.w));
     if (bottomLimit > orig.y) bottomLimit = orig.y;
+    /* 誤判放不下（wang 2026-12-30 投影片段落，自己複製貼上明明
+       放得下）：斜置照片的軸對齊外框、設計底圖的線條本來就擦到
+       原文框，舊版把安全框切到比原框還窄（甚至只剩幾分之一寬），
+       原框大小的候選又因「壓到圖片/線條」全被拒，譯文縮到下限
+       仍判 overflow 取消勾選。原文既然印在那個框裡，安全框至少
+       保留原框寬高；障礙只限制擴出原框之外，不沒收原框本身。
+       表格內仍以格線為界，不適用。 */
+    if (!inTable) {
+      rightLimit = Math.max(rightLimit, Math.min(pageW - 18, orig.x + orig.w));
+      topLimit = Math.max(topLimit, top);
+    }
     var maxW = Math.max(24, Math.min(rightLimit - left,
       inTable ? rightLimit - left : Math.max(orig.w * 1.8, orig.w + 120)));
     /* 無下方障礙時也不能無限往下長：最多多用約兩行空白，
@@ -509,20 +520,24 @@
     var baseW = Math.min(orig.w, maxW), baseH = Math.min(orig.h, maxH);
     var origSize = Math.max(6, seg.fontSize || 12);
     var minSize = Math.max(6, Math.min(origSize, origSize >= 15 ? 9 : 6.5)); // 放寬可讀下限一級
-    function searchLayout(minS, maxWv, maxHv) {
+    function searchLayout(minS, maxWv, maxHv, opts) {
+    opts = opts || {};
     var widths = [];
-    [baseW, Math.min(maxWv, baseW * 1.25), Math.min(maxWv, baseW * 1.6), maxWv]
+    [baseW, Math.min(maxWv, baseW * 1.25), Math.min(maxWv, baseW * 1.6), maxWv,
+     opts.exactOrig ? orig.w : 0]
       .forEach(function (w) { w = Math.round(w * 10) / 10;
-        if (w >= 24 && widths.indexOf(w) < 0) widths.push(w); });
+        if (w >= 24 && w <= maxWv + 0.01 && widths.indexOf(w) < 0) widths.push(w); });
     var heights = [];
-    [baseH, Math.min(maxHv, baseH * 1.35), Math.min(maxHv, baseH * 1.8), maxHv]
+    [baseH, Math.min(maxHv, baseH * 1.35), Math.min(maxHv, baseH * 1.8), maxHv,
+     opts.exactOrig ? orig.h : 0]
       .forEach(function (h) { h = Math.round(h * 10) / 10;
-        if (h >= 8 && heights.indexOf(h) < 0) heights.push(h); });
+        if (h >= 8 && h <= maxHv + 0.01 && heights.indexOf(h) < 0) heights.push(h); });
     var best = null;
     for (var size = origSize; size >= minS - 0.01; size -= 0.25) {
       size = Math.round(size * 100) / 100;
       var lh = Math.max(1.1, Math.min(1.35, seg.lineHeight || 1.3));
       if (size < origSize * 0.85) lh = Math.min(lh, 1.16); // 放寬行距下限
+      if (opts.tight) lh = Math.min(lh, 1.08); // 原框保底輪：緊行距
       var candW = widths.slice();
       var exactW = Math.min(maxWv, Math.max.apply(null, String(translated || '')
         .split('\n').map(function (para) {
@@ -547,12 +562,14 @@
             if (o.kind === 'line' && inTable) return false;
             var ov = rectOverlap(rect, o);
             if (!ov || ov.x <= 1 || ov.y <= 1) return false;
-            if (o.kind === 'text') {
-              var origOv = rectOverlap(orig, o);
-              return ov.x > 2 && ov.y > 2 &&
-                ov.area > (origOv ? origOv.area : 0) + 4;
-            }
-            return true;
+            /* 已規劃譯文框（reserved）是硬障礙，不得重疊；其餘
+               障礙（鄰字/圖片/線條）若本來就與原文框重疊——斜置
+               照片外框、底圖線條擦到原文——只擋「擴大重疊」，
+               不擋原框本身，否則手動貼得下的段落全被誤判。 */
+            if (o.kind === 'reserved') return true;
+            var origOv = rectOverlap(orig, o);
+            return ov.x > 2 && ov.y > 2 &&
+              ov.area > (origOv ? origOv.area : 0) + 4;
           });
           if (hits.length) return;
           /* 根本修正：舊權重縮 1pt 字＝擴寬約 87pt，規劃器寧可把框
@@ -587,6 +604,13 @@
         Math.max(6, Math.min(minSize, origSize * 0.45)),
         Math.max(maxW, rightLimit - left),
         Math.max(maxH, Math.min(top, topLimit) - bottomLimit));
+    }
+    if (!best && !inTable) {
+      /* 原框保底（wang：自己複製貼上是可以的）：譯文只要塞得進
+         原文框（字級下限 6、緊行距），就不判放不下。只用原框
+         寬高、不擴框，不會新壓到鄰字/圖片/線條；表格內不適用，
+         仍以格線為界。 */
+      best = searchLayout(6, orig.w, orig.h, { exactOrig: true, tight: true });
     }
     if (best) { delete best.score; return best; }
     var lines = wrapTranslateText(translated, maxW, minSize, seg.bold);
