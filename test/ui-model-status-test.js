@@ -308,16 +308,22 @@ app.whenReady().then(async () => {
   const searchVerdict = await js(`(()=>{const T=window.ModelManagerUI._test;
     const sys={ramTotalBytes:64e9,cpuCores:20,diskFreeBytes:500e9};
     const gpu=[{name:'RTX 5070 Ti',vramBytes:16e9}];
-    return {small:T.searchResultVerdict({id:'x/Qwen3-8B-GGUF'},sys,gpu),
-      huge:T.searchResultVerdict({id:'x/Llama-405B-GGUF'},sys,gpu),
+    const repo='x/Qwen3-8B-GGUF';
+    return {q2:T.fileVerdict(repo,{name:'Qwen3-8B-Q2_K.gguf',size:2.8e9},sys,gpu),
+      q4:T.fileVerdict(repo,{name:'Qwen3-8B-Q4_K_M.gguf',size:4.9e9},sys,gpu),
+      bf16:T.fileVerdict(repo,{name:'Qwen3-8B-BF16.gguf',size:16e9},sys,gpu),
       moe:T.parseParamsB('x/Qwen3.6-35B-A3B-GGUF'),
-      none:T.searchResultVerdict({id:'x/some-model-GGUF'},sys,gpu),
-      chips:T.verdictChipsHtml(T.searchResultVerdict({id:'x/Qwen3-8B-GGUF'},sys,gpu),true)}})()`);
-  ok(searchVerdict.small && searchVerdict.small.compositeScore > searchVerdict.huge.compositeScore &&
-    searchVerdict.huge.fitLevel === 'too-tight' && searchVerdict.moe.paramsB === 35 &&
-    searchVerdict.moe.activeParamsB === 3 && searchVerdict.none === null &&
-    searchVerdict.chips.includes('綜合分') && searchVerdict.chips.includes('依參數量估算'),
-    '搜尋結果套用推薦評分：8B>405B、MoE 參數解析、無參數不亂評 ' + JSON.stringify(searchVerdict));
+      factorQ2:T.quantQualityFactor('m-Q2_K.gguf'),
+      factorQ4:T.quantQualityFactor('m-Q4_K_M.gguf'),
+      factorBf16:T.quantQualityFactor('m-BF16.gguf'),
+      chips:T.verdictChipsHtml(T.fileVerdict(repo,{name:'Qwen3-8B-Q4_K_M.gguf',size:4.9e9},sys,gpu))}})()`);
+  ok(searchVerdict.q4.compositeScore > searchVerdict.q2.compositeScore &&
+    searchVerdict.q4.compositeScore >= searchVerdict.bf16.compositeScore &&
+    searchVerdict.factorQ2 < searchVerdict.factorQ4 &&
+    searchVerdict.factorQ4 < searchVerdict.factorBf16 &&
+    searchVerdict.moe.paramsB === 35 && searchVerdict.moe.activeParamsB === 3 &&
+    searchVerdict.chips.includes('綜合分') && !searchVerdict.chips.includes('估算'),
+    '評分看量化版本：同 repo 內 Q4 平衡最高分、Q2 不因檔案小勝出、MoE 參數解析 ' + JSON.stringify(searchVerdict));
   ok(verdict.summary.includes('記憶體') && verdict.summary.includes('顯存') &&
     verdict.summary.includes('CPU') && verdict.summary.includes('磁碟'),
     '規格摘要含 RAM/GPU/CPU/磁碟：' + verdict.summary);
