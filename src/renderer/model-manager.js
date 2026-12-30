@@ -1059,6 +1059,40 @@ function modelVerdict(r, system, gpus) {
     suggestedContext, compositeScore,
     level: hardNo ? 'no' : (warnings.length ? 'tight' : 'ok') };
 }
+/* 搜尋結果也套用同一套推薦評分：repo 名常含參數量（如 7B、35B-A3B），
+   先以 Q4 約 0.6 GB/十億參數估算大小給契合/綜合分，點進檔案後
+   再以每個檔案的實際大小重新評分（見 showFiles）。估算僅供參考，
+   實際載入與速度以 llama.cpp 為準。 */
+function parseParamsB(text) {
+  const t = String(text || '');
+  const active = t.match(/[-_]A(\d+(?:\.\d+)?)B\b/i);
+  const m = t.match(/(\d+(?:\.\d+)?)\s*B\b/i);
+  if (!m) return null;
+  return { paramsB: parseFloat(m[1]),
+    activeParamsB: active ? parseFloat(active[1]) : null };
+}
+function searchResultVerdict(result, system, gpus) {
+  const p = parseParamsB(result && result.id);
+  if (!p || !p.paramsB) return null;
+  return modelVerdict({
+    sizeBytesApprox: p.paramsB * 0.6e9,
+    ramGb: Math.ceil(p.paramsB * 0.6 * 1.6 + 2),
+    paramsB: p.paramsB, activeParamsB: p.activeParamsB,
+    qualityScore: Math.min(95, 45 + Math.round(Math.log2(p.paramsB + 1) * 12))
+  }, system, gpus);
+}
+function verdictChipsHtml(v, estimated) {
+  if (!v) return '';
+  return '<span class="mm-chips">' +
+    '<span class="mm-chip">契合 ' + ({perfect:'非常合適',good:'合適',marginal:'勉強','too-tight':'太緊'}[v.fitLevel] || v.fitLevel) + '</span>' +
+    '<span class="mm-chip">綜合分 ' + v.compositeScore + '/100</span>' +
+    '<span class="mm-chip">' + ({gpu:'GPU 全速',hybrid:'GPU+CPU 混合',cpu:'CPU 執行'}[v.runMode]) + '</span>' +
+    '<span class="mm-chip">預估速度 約 ' + v.estTpsLow + '–' + v.estTpsHigh + ' tok/s（僅供參考）</span>' +
+    '<span class="mm-chip">建議上下文 ' + (v.suggestedContext / 1024) + 'K</span>' +
+    '<span class="mm-chip">預估占用 約 ' + v.estMemoryGb + ' GB</span>' +
+    (estimated ? '<span class="mm-chip">依參數量估算，點看檔案以實際大小為準</span>' : '') +
+    '</span>';
+}
 function specsSummary(system, gpus) {
   const sys = system || {};
   const gpu = (gpus || [])[0];
@@ -1563,14 +1597,19 @@ async function doSearch() {
       search: q, sort, limit: 20, token: prefs().hfToken || ''
     });
     if (!results.length) { box.textContent = '沒有找到 GGUF 模型，換個關鍵字試試。'; return; }
-    box.innerHTML = results.map((r, i) =>
-      '<div class="mm-item mm-click" data-result="' + i + '"><div class="mm-item-main">' +
+    const system = (lastStatus && lastStatus.system) || null;
+    const gpus = (lastStatus && lastStatus.gpus) || detectedGpus;
+    box.innerHTML = results.map((r, i) => {
+      const v = searchResultVerdict(r, system, gpus);
+      return '<div class="mm-item mm-click" data-result="' + i + '"><div class="mm-item-main">' +
       '<b>' + esc(r.id) + '</b>' +
       (r.gated ? ' <span class="mm-badge">需同意授權</span>' : '') + '<br>' +
       '<span class="hint">下載 ' + fmtNum(r.downloads) + '・讚 ' + fmtNum(r.likes) +
       '・授權 ' + esc(r.license || '未標示') +
-      (r.pipelineTag ? '・' + esc(r.pipelineTag) : '') + '</span></div>' +
-      '<span class="hint">看檔案 ›</span></div>').join('');
+      (r.pipelineTag ? '・' + esc(r.pipelineTag) : '') + '</span>' +
+      (v && v.warnings.length ? '<div class="hint mm-verdict-warn">⚠ ' + v.warnings.map(esc).join('；') + '</div>' : '') +
+      verdictChipsHtml(v, true) + '</div>' +
+      '<span class="hint">看檔案 ›</span></div>'; }).join('');
     box.querySelectorAll('[data-result]').forEach(el => {
       el.addEventListener('click', () => showFiles(results[Number(el.dataset.result)]));
     });
@@ -1608,9 +1647,28 @@ async function showFiles(result) {
         (isRec ? '（' + auxRecommendReason(x.f, mainName, x.cls.auxType) + '）' : '') +
         (isTinyAux(x.f) ? '，太小疑似不適用' : '');
     };
+    const fileSystem = (lastStatus && lastStatus.system) || null;
+    const fileGpus = (lastStatus && lastStatus.gpus) || detectedGpus;
+    const mainVerdicts = new Map(mains.map(x => {
+      const p = parseParamsB(result.id + ' ' + x.f.name) || {};
+      return [x.i, x.f.size ? modelVerdict({
+        sizeBytesApprox: x.f.size,
+        ramGb: Math.ceil(x.f.size / 1e9 * 1.6 + 2),
+        paramsB: p.paramsB, activeParamsB: p.activeParamsB,
+        qualityScore: p.paramsB
+          ? Math.min(95, 45 + Math.round(Math.log2(p.paramsB + 1) * 12)) : 60
+      }, fileSystem, fileGpus) : null];
+    }));
+    let bestMainIdx = null, bestMainScore = -1;
+    mainVerdicts.forEach((v, i) => {
+      if (v && v.compositeScore > bestMainScore) {
+        bestMainScore = v.compositeScore; bestMainIdx = i;
+      }
+    });
     const fileOpt = (x) => {
       const isMain = x.cls.kind === 'main';
       const on = preferred && x.i === preferred.i;
+      const v = isMain ? mainVerdicts.get(x.i) : null;
       return '<label class="mm-file-opt' + (on ? ' mm-file-on' : '') +
         (isMain ? '' : ' mm-file-aux') + '">' +
         (isMain
@@ -1621,6 +1679,11 @@ async function showFiles(result) {
         '<span class="mm-badge' + (isMain ? ' mm-badge-downloaded' : ' mm-badge-partial') + '">' +
         esc(isMain ? '主模型' : '輔助檔・可勾選下載') + '</span>' +
         '<small>' + esc(modelFileNote(x.f)) + '</small>' +
+        (isMain && x.i === bestMainIdx && mains.length > 1
+          ? '<small>★ 依這台電腦規格綜合分最高</small>' : '') +
+        (v && v.warnings.length
+          ? '<small class="mm-verdict-warn">⚠ ' + esc(v.warnings.join('；')) + '</small>' : '') +
+        verdictChipsHtml(v, false) +
         (isMain ? '' : '<small data-aux-mark="' + x.i + '">' +
           esc(preferred ? auxMark(x, preferred.f.name) : auxPriorityNote(x.cls.auxType, hasMtpFile)) +
           '</small>') + '</span>' +
@@ -2203,5 +2266,5 @@ if (typeof requestIdleCallback === 'function')
 else setTimeout(() => detectAiEnvironmentAtStartup(), 800);
 
 window.ModelManagerUI = { openPanel, refreshAll, detectAiEnvironmentAtStartup,
-  _test: { isVisionModel, pairedMmproj, pairedDflash, pairedMtp, pairedLora, hasBuiltinMtp, mmprojState, classifyModelFile, isAuxModelFile, quantInfo, modelFileNote, pickAuxPair, recommendedAux, recommendedAccel, auxPriorityNote, auxRecommendReason, isTinyAux, auxSelectHtml, auxDownloadHtml, downloadConfirmHtml, compatLabel, compatText, compatBadgeHtml, runningAuxStatusText, errText, needsVcHelp, modelVerdict, specsSummary, deviceLabel,
+  _test: { isVisionModel, pairedMmproj, pairedDflash, pairedMtp, pairedLora, hasBuiltinMtp, mmprojState, classifyModelFile, isAuxModelFile, quantInfo, modelFileNote, pickAuxPair, recommendedAux, recommendedAccel, auxPriorityNote, auxRecommendReason, isTinyAux, auxSelectHtml, auxDownloadHtml, downloadConfirmHtml, compatLabel, compatText, compatBadgeHtml, runningAuxStatusText, errText, needsVcHelp, modelVerdict, parseParamsB, searchResultVerdict, verdictChipsHtml, specsSummary, deviceLabel,
     VC_REDIST_URL, showVcHelp, showErrorDetail, showModelLoadedToast } };

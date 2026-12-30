@@ -305,6 +305,19 @@ app.whenReady().then(async () => {
     'llmfit 式四軸評分：強機契合/模式/綜合分/速度區間/上下文 ' + JSON.stringify(verdict.strong));
   ok(verdict.weak.fitLevel === 'too-tight' && verdict.weak.compositeScore < verdict.strong.compositeScore,
     'llmfit 式四軸評分：弱機太緊且綜合分較低 ' + JSON.stringify(verdict.weak));
+  const searchVerdict = await js(`(()=>{const T=window.ModelManagerUI._test;
+    const sys={ramTotalBytes:64e9,cpuCores:20,diskFreeBytes:500e9};
+    const gpu=[{name:'RTX 5070 Ti',vramBytes:16e9}];
+    return {small:T.searchResultVerdict({id:'x/Qwen3-8B-GGUF'},sys,gpu),
+      huge:T.searchResultVerdict({id:'x/Llama-405B-GGUF'},sys,gpu),
+      moe:T.parseParamsB('x/Qwen3.6-35B-A3B-GGUF'),
+      none:T.searchResultVerdict({id:'x/some-model-GGUF'},sys,gpu),
+      chips:T.verdictChipsHtml(T.searchResultVerdict({id:'x/Qwen3-8B-GGUF'},sys,gpu),true)}})()`);
+  ok(searchVerdict.small && searchVerdict.small.compositeScore > searchVerdict.huge.compositeScore &&
+    searchVerdict.huge.fitLevel === 'too-tight' && searchVerdict.moe.paramsB === 35 &&
+    searchVerdict.moe.activeParamsB === 3 && searchVerdict.none === null &&
+    searchVerdict.chips.includes('綜合分') && searchVerdict.chips.includes('依參數量估算'),
+    '搜尋結果套用推薦評分：8B>405B、MoE 參數解析、無參數不亂評 ' + JSON.stringify(searchVerdict));
   ok(verdict.summary.includes('記憶體') && verdict.summary.includes('顯存') &&
     verdict.summary.includes('CPU') && verdict.summary.includes('磁碟'),
     '規格摘要含 RAM/GPU/CPU/磁碟：' + verdict.summary);
