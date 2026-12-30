@@ -90,7 +90,15 @@ app.whenReady().then(async () => {
     return {text:box.textContent,
       order:opts.map(o=>o.querySelector('b').textContent),
       disabled:opts.map(o=>o.querySelector('input').disabled),
-      checkedName:checked?checked.closest('.mm-file-opt').querySelector('b').textContent:''}})()`);
+      checkedName:checked?checked.closest('.mm-file-opt').querySelector('b').textContent:'',
+      fontSizes:{box:parseFloat(getComputedStyle(box).fontSize),
+        name:parseFloat(getComputedStyle(opts[0].querySelector('.mm-file-meta b')).fontSize),
+        note:parseFloat(getComputedStyle(opts[0].querySelector('.mm-file-meta small')).fontSize),
+        group:parseFloat(getComputedStyle(box.querySelector('.mm-file-group')).fontSize),
+        download:parseFloat(getComputedStyle(document.getElementById('mm-file-download')).fontSize)}}})()`);
+  ok(st.fontSizes.box<=13 && st.fontSizes.name<=13 && st.fontSizes.note<=12
+    && st.fontSizes.group<=13 && st.fontSizes.download<=13,
+    '下載選檔字體不大（wang：不用那麼大）' + JSON.stringify(st.fontSizes));
   ok(st.text.includes('主模型（可獨立下載啟動）') && st.text.includes('輔助檔案（自行勾選要下載的'),
     '主輔分組標題');
   ok(st.order[0].includes('UD-IQ2') && st.order[2].includes('MTP-Q8')
