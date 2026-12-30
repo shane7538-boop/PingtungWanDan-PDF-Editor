@@ -674,15 +674,24 @@ function pageViewSize(pg) {
 }
 /* 把 PDF 頁畫到 ctx（identity transform，dest 為裝置像素）；
    有真分割 crop 時先畫整頁到暫存、只裁該塊貼上。 */
-async function renderPdfPageCropped(ctx, page, vs, scaleFactor, destW, destH) {
+async function renderPdfPageCropped(ctx, page, vs, scaleFactor, destW, destH, opts) {
   const vp = page.getViewport({ scale: scaleFactor, rotation: vs.rot });
+  /* #428：渲染工作必須交回呼叫端保存，下一次縮放才能真的取消舊渲染。
+     以前 pageRenderTask 從未賦值，取消永遠沒生效；大圖面渲染慢時
+     舊倍率畫面晚到、蓋在新尺寸 canvas 上，頁面就被裁掉一塊。 */
+  const start = (c) => {
+    const task = page.render({ canvasContext: c, viewport: vp });
+    if (opts && opts.onTask) opts.onTask(task);
+    return task.promise;
+  };
   if (!vs.cropRect) {
-    await page.render({ canvasContext: ctx, viewport: vp }).promise;
+    await start(ctx);
     return vp;
   }
   const tmp = document.createElement('canvas');
   tmp.width = Math.ceil(vp.width); tmp.height = Math.ceil(vp.height);
-  await page.render({ canvasContext: tmp.getContext('2d'), viewport: vp }).promise;
+  await start(tmp.getContext('2d'));
+  if (opts && opts.isCurrent && !opts.isCurrent()) return vp; // 舊倍率不貼上畫面
   const c = vs.cropRect, fw = vs.fullW, fh = vs.fullH;
   const toView = (x, y) => {
     x -= vs.fullOx || 0; y -= vs.fullOy || 0;
@@ -704,6 +713,8 @@ async function renderPdfPageCropped(ctx, page, vs, scaleFactor, destW, destH) {
 async function renderPage() {
   if (!pages.length) return;
   const token = ++renderToken;
+  // #428：先取消上一倍率還在畫的渲染，再改 canvas 尺寸（順序不可反）
+  if (pageRenderTask) { try { pageRenderTask.cancel(); } catch (e) { /* ignore */ } pageRenderTask = null; }
   const pg = curPage();
   const vs = pageViewSize(pg);
   curDims = { w: vs.baseW, h: vs.baseH, rot: vs.rot, ox: vs.ox || 0, oy: vs.oy || 0 };
@@ -742,9 +753,9 @@ async function renderPage() {
     const page = await sources[pg.src].doc.getPage(pg.srcIndex + 1);
     if (token !== renderToken) return;
     curViewport = vs.cropRect ? null : page.getViewport({ scale, rotation: vs.rot });
-    if (pageRenderTask) { try { pageRenderTask.cancel(); } catch (e) { /* ignore */ } }
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    try { await renderPdfPageCropped(ctx, page, vs, scale * dpr, cssW * dpr, cssH * dpr); }
+    try { await renderPdfPageCropped(ctx, page, vs, scale * dpr, cssW * dpr, cssH * dpr,
+      { onTask: t => { pageRenderTask = t; }, isCurrent: () => token === renderToken }); }
     catch (e) {
       if (token !== renderToken || /cancel/i.test(e.message || '')) return;
       status('頁面渲染失敗：' + e.message); return;
@@ -782,6 +793,7 @@ let secondRenderTask = null, secondRenderSeq = 0;
 async function renderSecondPage() {
   const myToken = renderToken;
   const mySeq = ++secondRenderSeq;
+  if (secondRenderTask) { try { secondRenderTask.cancel(); } catch (e) { /* ignore */ } secondRenderTask = null; }
   const scaleUsed = scale; // v12.1：與主頁同一 scale 來源，途中變倍率就重畫
   const idx = secondPageIndex();
   const holder = $('#page-holder2');
@@ -805,14 +817,15 @@ async function renderSecondPage() {
   ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cssW, cssH);
   if (pg.imageDataUrl) {
     const img = await loadImage(pg.imageDataUrl);
+    if (mySeq !== secondRenderSeq) return;
     ctx.drawImage(img, 0, 0, cssW, cssH);
   } else if (!pg.blank && sources[pg.src]) {
     const page = await sources[pg.src].doc.getPage(pg.srcIndex + 1);
     if (mySeq !== secondRenderSeq) return;
     if (scale !== scaleUsed) { renderSecondPage(); return; }
-    if (secondRenderTask) { try { secondRenderTask.cancel(); } catch (e) { /* ignore */ } }
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    try { await renderPdfPageCropped(ctx, page, vs, scaleUsed * dpr, cssW * dpr, cssH * dpr); }
+    try { await renderPdfPageCropped(ctx, page, vs, scaleUsed * dpr, cssW * dpr, cssH * dpr,
+      { onTask: t => { secondRenderTask = t; }, isCurrent: () => mySeq === secondRenderSeq }); }
     catch (e) { return; }
     if (myToken !== renderToken) return;
   }
@@ -5468,6 +5481,9 @@ async function renderSplitContPage(holder) {
   const pg = pages[idx];
   if (!pg || holder.dataset.rendered === String(scale)) return;
   holder.dataset.rendered = String(scale);
+  const scaleUsed = scale;
+  const mySeq = (holder._renderSeq = (holder._renderSeq || 0) + 1);
+  if (holder._renderTask) { try { holder._renderTask.cancel(); } catch (e) { /* ignore */ } holder._renderTask = null; }
   const vs = pageViewSize(pg);
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   const cssW = Math.round(vs.w * scale), cssH = Math.round(vs.h * scale);
@@ -5482,13 +5498,17 @@ async function renderSplitContPage(holder) {
   try {
     if (pg.imageDataUrl) {
       const img = await loadImage(pg.imageDataUrl);
+      if (holder._renderSeq !== mySeq) return;
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
     } else if (!pg.blank && sources[pg.src]) {
       const page = await sources[pg.src].doc.getPage(pg.srcIndex + 1);
-      await renderPdfPageCropped(ctx, page, vs, scale * dpr, canvas.width, canvas.height);
+      if (holder._renderSeq !== mySeq) return;
+      await renderPdfPageCropped(ctx, page, vs, scaleUsed * dpr, canvas.width, canvas.height,
+        { onTask: t => { holder._renderTask = t; }, isCurrent: () => holder._renderSeq === mySeq });
     }
-  } catch (e) { holder.dataset.rendered = ''; }
-  drawAnnsToCanvas(ann, idx, scale);
+  } catch (e) { if (holder._renderSeq === mySeq) holder.dataset.rendered = ''; return; }
+  if (holder._renderSeq !== mySeq) return;
+  drawAnnsToCanvas(ann, idx, scaleUsed);
 }
 function buildSplitContPane(paneName, parent) {
   let box = splitContContainer(paneName);

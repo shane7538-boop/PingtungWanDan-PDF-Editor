@@ -145,6 +145,8 @@ async function renderScrollPage(idx, holder) {
   if (!pg) return;
   const size = pageSizeOf(pg);
   const scaleUsed = scrollScale;
+  const mySeq = (holder._renderSeq = (holder._renderSeq || 0) + 1);
+  if (holder._renderTask) { try { holder._renderTask.cancel(); } catch (e) { /* ignore */ } holder._renderTask = null; }
   const canvas = holder.querySelector('canvas.page');
   const overlay = holder.querySelector('canvas.ann');
   const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -160,15 +162,20 @@ async function renderScrollPage(idx, holder) {
     if (pg.imageDataUrl) {
       const img = new Image();
       await new Promise(r => { img.onload = r; img.src = pg.imageDataUrl; });
+      if (holder._renderSeq !== mySeq) return;
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
     } else if (!pg.blank) {
       const src = B.sources[pg.src];
       const page = await src.doc.getPage(pg.srcIndex + 1);
+      if (holder._renderSeq !== mySeq) return;
       const viewport = page.getViewport({ scale: scaleUsed * dpr, rotation: (page.rotate + (pg.rot || 0)) % 360 });
-      await page.render({ canvasContext: ctx, viewport }).promise;
+      const task = page.render({ canvasContext: ctx, viewport });
+      holder._renderTask = task;
+      await task.promise;
       if (scrollScale !== scaleUsed) { holder.dataset.dirty = '1'; updateScrollVisible(); return; }
     }
   } catch (e) { /* 渲染取消或失敗時留白，捲動回來會重畫 */ }
+  if (holder._renderSeq !== mySeq) return;
   // 註解完整繪製（與單頁同一套 drawAnn，含填滿/箭頭形式/圖片/表單）
   if (B.drawAnnsToCanvas) B.drawAnnsToCanvas(overlay, idx, scaleUsed);
   holder.querySelector('.scroll-pnum').textContent =
