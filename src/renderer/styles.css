@@ -2590,6 +2590,13 @@ body.rb-fit-3 .rb-lg.office-convert-btn{min-width:76px}
 .doctab.drop-target{cursor:copy}
 .thumb{cursor:grab}
 .thumb:active{cursor:grabbing}
+/* #462 縮圖依大小並列：欄寬＝目前縮圖大小，窗格寬決定欄數；
+   小縮圖多欄、大縮圖一欄，跟著滑桿與窗格拖寬即時變。 */
+#side-thumbs.active{display:grid;grid-template-columns:repeat(auto-fill,minmax(calc(var(--thumb-w,140px) + 12px),1fr));align-content:start}
+#side-thumbs .thumb-tools{grid-column:1/-1}
+#side-thumbs .thumb{padding:5px 6px;min-width:0}
+#side-thumbs.thumb-multi .thumb.drop-before{box-shadow:inset 3px 0 0 var(--accent,#1565c0)}
+#side-thumbs.thumb-multi .thumb.drop-after{box-shadow:inset -3px 0 0 var(--accent,#1565c0)}
 
 /* 翻譯取代範圍/頁數/譯成欄位統一樣式（wang 截圖：下拉與頁數框高度圓角不一致） */
 .ai-tr-controls{align-items:start}

@@ -541,6 +541,7 @@ function copyPagesToClipboard(indices) {
   const sorted = [...new Set(indices)].sort((a, b) => a - b);
   const items = pageItemsFromDoc(d, sorted);
   if (!items.length) return 0;
+  clearAnnClipboard();
   pageClipboard = { name: d.name, items };
   /* 系統剪貼簿寫標記：Ctrl+V 時辨認是頁面剪貼簿；使用者之後複製
      外部圖片/文字標記就被蓋掉，不會誤貼頁面。 */
@@ -554,11 +555,86 @@ function copyPagesToClipboard(indices) {
 }
 /* 最後一次複製贏：複製文字/圖片後頁面剪貼簿失效，
    Ctrl+V 貼剛複製的內容，不被舊頁面標記綁死（wang 實機）。 */
-function clearPageClipboard() { pageClipboard = null; pageClipboardMarkerOk = false; }
+function clearPageClipboard() {
+  pageClipboard = null; pageClipboardMarkerOk = false;
+  if (typeof clearAnnClipboard === 'function') clearAnnClipboard();
+}
 async function pastePagesFromClipboard(at) {
   if (!pageClipboard) { status('尚未複製頁面'); return 0; }
   return insertPageItems(pageClipboard.items, activeDoc,
     at == null ? current + 1 : at);
+}
+
+/* #460 註解剪貼簿（Ctrl+C 複製註解 / Ctrl+X 剪下 / Ctrl+V 貼上）：
+   與頁面剪貼簿同一套標記機制，最後一次複製贏。 */
+let annClipboard = null; // {items:[{ann,pageIdx}]}
+function clearAnnClipboard() { annClipboard = null; }
+function selectedAnnsWithPage() {
+  const out = [];
+  pages.forEach((pg, pi) => (pg.anns || []).forEach(a => {
+    if (multiSel.size ? multiSel.has(a.id) : a.id === selectedId)
+      out.push({ ann: a, pageIdx: pi });
+  }));
+  return out;
+}
+function copyAnnSelection(cut) {
+  const sel = selectedAnnsWithPage();
+  if (!sel.length) { status('請先選取註解/圖片再' + (cut ? '剪下' : '複製')); return 0; }
+  clearPageClipboard();
+  annClipboard = { items: sel.map(x => ({
+    ann: JSON.parse(JSON.stringify(x.ann)), pageIdx: x.pageIdx })) };
+  if (window.api.clipboardText)
+    window.api.clipboardText('PWD-Editor註解剪貼簿:' + sel.length + '個').catch(() => {});
+  if (cut) {
+    pushHistory();
+    sel.forEach(({ ann, pageIdx }) => {
+      const pg = pages[pageIdx];
+      const i = pg.anns.indexOf(ann);
+      if (i >= 0) pg.anns.splice(i, 1);
+      leaveImageCover(pg, ann);
+      if (ann.type === 'table' && ann._restoredRect)
+        pg.anns.push({ id: uid++, type: 'cover', text: '', size: 12,
+          color: '#000000', bg: '#ffffff',
+          x: ann._restoredRect.x - 1, y: ann._restoredRect.y - 1,
+          w: ann._restoredRect.w + 2, h: ann._restoredRect.h + 2 });
+    });
+    selectedId = null; multiSel.clear();
+    drawOverlay(); buildAnnotList(); buildFormPanel(); updateProps();
+    if (window.ScrollView && window.ScrollView.refreshAnns) window.ScrollView.refreshAnns();
+    if (window.UxLayer && window.UxLayer.drawHandles) window.UxLayer.drawHandles();
+  }
+  status('已' + (cut ? '剪下' : '複製') + ' ' + sel.length +
+    ' 個註解/圖片，換頁按 Ctrl+V 貼上' + (cut ? '（Ctrl+Z 可復原）' : ''));
+  return sel.length;
+}
+function pasteAnnSelection(pageIdx) {
+  if (!annClipboard || !annClipboard.items.length) {
+    status('尚未複製註解'); return 0;
+  }
+  const pi = pageIdx == null ? current : pageIdx;
+  if (!pages[pi]) return 0;
+  pushHistory();
+  const samePage = annClipboard.items.every(x => x.pageIdx === pi);
+  const dims = pageDimsOf(pi);
+  const pasted = annClipboard.items.map(({ ann }) => {
+    const c = JSON.parse(JSON.stringify(ann));
+    c.id = uid++;
+    detachImageEdit(c); // 貼上的是副本，不跟原頁底層圖片綁定
+    if (samePage) translateAnn(c, 14, -14);
+    const [ax, ay] = annAnchor(c);
+    const nx = Math.max(0, Math.min(Math.max(0, dims.w - (c.w || 0)), ax));
+    const ny = Math.max(0, Math.min(Math.max(0, dims.h - (c.h || 0)), ay));
+    translateAnn(c, nx - ax, ny - ay);
+    pages[pi].anns.push(c);
+    return c;
+  });
+  selectedId = pasted[pasted.length - 1].id;
+  multiSel.clear(); pasted.forEach(c => multiSel.add(c.id));
+  drawOverlay(); buildAnnotList(); updateProps();
+  if (window.ScrollView && window.ScrollView.refreshAnns) window.ScrollView.refreshAnns();
+  if (window.UxLayer && window.UxLayer.drawHandles) window.UxLayer.drawHandles();
+  status('已貼上 ' + pasted.length + ' 個註解/圖片到第 ' + (pi + 1) + ' 頁');
+  return pasted.length;
 }
 
 /* 編輯文字進行中若縮放/換頁/開新檔，先以目前倍率完成編輯，
@@ -1668,6 +1744,48 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
     const [px, py] = viewToPdfAlt(vx, vy, pages[idx], scale);
     return { idx, vx, vy, px, py };
   };
+  /* #461 註解拖曳在 document 追蹤，拖到主頁/上下頁放開都收得到 */
+  const startAltMoveDoc = (d) => {
+    d.docBound = true;
+    const posFor = (ev) => {
+      const r = ov.getBoundingClientRect();
+      return viewToPdfAlt(ev.clientX - r.left, ev.clientY - r.top,
+        pages[d.idx], scale);
+    };
+    const move = (ev) => {
+      if (drag !== d) return;
+      const [px, py] = posFor(ev);
+      const dx = px - d.last[0], dy = py - d.last[1];
+      if (dx || dy) {
+        if (!d.moved && d.ownsHistory === false) {
+          pushHistory(); d.ownsHistory = true;
+        }
+        translateAnn(d.ann, dx, dy);
+        d.last = [px, py]; d.moved = true;
+        redrawFn();
+      }
+    };
+    const up = (ev) => {
+      document.removeEventListener('pointermove', move);
+      document.removeEventListener('pointerup', up);
+      document.removeEventListener('pointercancel', up);
+      if (drag !== d) return;
+      drag = null;
+      if (!d.moved && d.ownsHistory !== false) undoStack.pop();
+      else if (d.moved && d.grab) {
+        const [px, py] = posFor(ev);
+        const t = annDropTarget(d.ann, d.idx, px, py, d.grab[0], d.grab[1],
+          ev.clientX, ev.clientY);
+        if (t && moveAnnsToPage([d.ann], d.idx, t.idx, t.px, t.py,
+            d.grab[0], d.grab[1]))
+          drawOverlay();
+      }
+      redrawFn(); updateProps();
+    };
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', up);
+    document.addEventListener('pointercancel', up);
+  };
   ov.addEventListener('pointerdown', async (e) => {
     if (e.button !== 0 || !pages.length) return;
     const idx = getIdx();
@@ -1701,7 +1819,9 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
       if (res && res.ann && !res.additive && wasTool === 'editobjects' && down) {
         if (!res.created) pushHistory();
         drag = { kind: 'move', ann: res.ann, last: [px, py], moved: false, idx,
-          ownsHistory: !res.created };
+          ownsHistory: !res.created,
+          grab: [px - annAnchor(res.ann)[0], py - annAnchor(res.ann)[1]] };
+        startAltMoveDoc(drag);
       }
       return;
     }
@@ -1720,7 +1840,9 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
         multiSel.clear();
         if (hit) {
           pushHistory();
-          drag = { kind: 'move', ann: hit, last: [px, py], moved: false, idx, ownsHistory: true };
+          drag = { kind: 'move', ann: hit, last: [px, py], moved: false, idx, ownsHistory: true,
+            grab: [px - annAnchor(hit)[0], py - annAnchor(hit)[1]] };
+          startAltMoveDoc(drag);
           redrawFn(); updateProps();
           status('已選取第 ' + (idx + 1) + ' 頁註解，可拖曳移動、右側改屬性');
           return;
@@ -1746,7 +1868,8 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
       const hit = hitTestPage(idx, px, py);
       selectedId = hit ? hit.id : null;
       multiSel.clear();
-      if (hit) { pushHistory(); drag = { kind: 'move', ann: hit, last: [px, py], moved: false, idx, ownsHistory: true }; }
+      if (hit) { pushHistory(); drag = { kind: 'move', ann: hit, last: [px, py], moved: false, idx, ownsHistory: true,
+            grab: [px - annAnchor(hit)[0], py - annAnchor(hit)[1]] }; startAltMoveDoc(drag); }
       redrawFn(); updateProps();
       if (hit) status('已選取第 ' + (idx + 1) + ' 頁註解，可拖曳移動、右側改屬性');
       return;
@@ -1806,6 +1929,7 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
     if (drag.kind === 'callout-leader') {
       drag.ann.points[0] = [px, py]; drag.moved = true; drawOverlay();
     } else if (drag.kind === 'move') {
+      if (drag.docBound) return;
       const dx = px - drag.last[0], dy = py - drag.last[1];
       if (dx || dy) {
         /* #415 選取新建的未編輯圖片沒寫歷史，真的拖動才寫 */
@@ -1857,7 +1981,15 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
     const d = drag; drag = null;
     const { px, py } = pos(e);
     if (d.kind === 'move') {
+      if (d.docBound) { drag = d; return; }
       if (!d.moved && d.ownsHistory !== false) undoStack.pop();
+      else if (d.moved && d.grab) {
+        /* #461 放開落在另一頁/拖出上下緣＝移到上下頁 */
+        const t = annDropTarget(d.ann, d.idx, px, py, d.grab[0], d.grab[1],
+          e.clientX, e.clientY);
+        if (t && moveAnnsToPage([d.ann], d.idx, t.idx, t.px, t.py, d.grab[0], d.grab[1]))
+          drawOverlay();
+      }
       redrawFn(); updateProps();
       return;
     }
@@ -2076,6 +2208,85 @@ function translateAnn(a, dx, dy) {
   if (a.x != null && !(a.points && a.type !== 'callout')) a.x += dx;
   if (a.type === 'text' || a.type === 'typewriter') a.yTop += dy;
   else if (a.y != null && !(a.points && a.type !== 'callout')) a.y += dy;
+}
+/* #461 註解跨頁移動：錨點＝x/y（無則 points/rects 首點）。
+   既有圖片（imageedit）離開原頁時，原位置留背景遮蓋、圖片轉一般
+   圖片註解，否則原圖還在、遮蓋貼片跟著跑到別頁。 */
+function annAnchor(a) {
+  if (a.x != null && a.y != null) return [a.x, a.y];
+  if (a.points && a.points[0]) return a.points[0];
+  if (a.rects && a.rects[0]) return [a.rects[0].x, a.rects[0].y];
+  return [0, 0];
+}
+function leaveImageCover(page, a) {
+  if (!page || !a || a.type !== 'imageedit' || !a.orig) return;
+  if (a.bgPatch) {
+    const r = a.bgPatchRect || a.orig;
+    page.anns.push({ id: uid++, type: 'image', dataUrl: a.bgPatch,
+      x: r.x, y: r.y, w: r.w, h: r.h, opacity: 1 });
+  } else {
+    page.anns.push({ id: uid++, type: 'cover', text: '', size: 12,
+      color: '#000000', bg: '#ffffff',
+      x: a.orig.x, y: a.orig.y, w: a.orig.w, h: a.orig.h });
+  }
+}
+function detachImageEdit(a) {
+  if (a.type !== 'imageedit') return;
+  a.type = 'image';
+  delete a.orig; delete a.bgPatch; delete a.bgPatchRect;
+  delete a.origDataHash; delete a.origHasAlpha;
+}
+/* 把一組註解移到另一頁：primary 落在 (targetPx-grabDX, targetPy-grabDY)，
+   其餘保持相對位置。回傳是否真的換頁。 */
+function moveAnnsToPage(list, fromIdx, toIdx, targetPx, targetPy, grabDX, grabDY) {
+  if (!list || !list.length || fromIdx === toIdx || !pages[toIdx] || !pages[fromIdx])
+    return false;
+  const from = pages[fromIdx];
+  const present = list.filter(a => from.anns.includes(a));
+  if (!present.length) return false;
+  const primary = present[0];
+  const [ax, ay] = annAnchor(primary);
+  const dims = pageDimsOf(toIdx);
+  let nx = targetPx - (grabDX || 0), ny = targetPy - (grabDY || 0);
+  nx = Math.max(0, Math.min(Math.max(0, dims.w - (primary.w || 0)), nx));
+  ny = Math.max(0, Math.min(Math.max(0, dims.h - (primary.h || 0)), ny));
+  const dx = nx - ax, dy = ny - ay;
+  present.forEach(a => {
+    from.anns.splice(from.anns.indexOf(a), 1);
+    leaveImageCover(from, a);
+    detachImageEdit(a);
+    translateAnn(a, dx, dy);
+    pages[toIdx].anns.push(a);
+  });
+  selectedId = primary.id;
+  status('已把' + (present.length > 1 ? present.length + ' 個物件' : '物件') +
+    '移到第 ' + (toIdx + 1) + ' 頁（Ctrl+Z 可復原）');
+  return true;
+}
+/* 拖曳放開落點：落在另一頁（雙頁右頁/分割區/主頁）＝該頁座標；
+   拖出頁面上緣＝上一頁下緣、下緣＝下一頁上緣（單頁拉到上下頁）。 */
+function annDropTarget(ann, fromIdx, px, py, grabDX, grabDY, clientX, clientY) {
+  const holders = [
+    { el: $('#page-holder'), ov: $('#overlay'), idx: current },
+    { el: $('#page-holder2'), ov: $('#overlay2'), idx: secondPageIndex() }
+  ];
+  for (const h of holders) {
+    if (!h.el || h.el.hidden || h.idx < 0 || h.idx === fromIdx || !pages[h.idx]) continue;
+    const r = h.ov.getBoundingClientRect();
+    if (clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom) {
+      const [tx, ty] = viewToPdfAlt(clientX - r.left, clientY - r.top, pages[h.idx], scale);
+      return { idx: h.idx, px: tx, py: ty };
+    }
+  }
+  const dims = pageDimsOf(fromIdx);
+  if (py > dims.h + 10 && fromIdx > 0)
+    return { idx: fromIdx - 1, px, py: (grabDY || 0) + 24 };
+  if (py < -10 && fromIdx < pages.length - 1) {
+    const d2 = pageDimsOf(fromIdx + 1);
+    return { idx: fromIdx + 1, px,
+      py: Math.max(grabDY || 0, d2.h - (ann.h || 0) - 24 + (grabDY || 0)) };
+  }
+  return null;
 }
 
 let draftAnn = null;
@@ -2894,6 +3105,15 @@ function setThumbSize(px) {
 function buildThumbs() {
   const box = $('#side-thumbs');
   if (store.prefs && store.prefs.thumbSize) thumbSize = store.prefs.thumbSize;
+  /* #462 縮圖依大小並列：欄寬跟著縮圖大小，窗格寬決定欄數 */
+  box.style.setProperty('--thumb-w', thumbSize + 'px');
+  const syncThumbMulti = () => box.classList.toggle('thumb-multi',
+    box.clientWidth >= (thumbSize + 12) * 2 - 4);
+  syncThumbMulti();
+  if (!box.dataset.resizeBound && window.ResizeObserver) {
+    box.dataset.resizeBound = '1';
+    new ResizeObserver(() => syncThumbMulti()).observe(box);
+  }
   box.innerHTML = '<div class="thumb-tools" style="display:flex;gap:4px;align-items:center;padding:6px;position:sticky;top:0;background:var(--surface,#fff);z-index:2">' +
     '<button id="thumb-smaller" title="縮小縮圖">−</button>' +
     '<input id="thumb-size" type="range" min="60" max="320" step="10" value="' + thumbSize + '" style="flex:1;min-width:0" title="縮圖大小（Ctrl+滾輪也可）">' +
@@ -2987,22 +3207,25 @@ function buildThumbs() {
           else if (ev.clientY > pr.bottom - 40) pane.scrollTop += 24;
         }
         thumbEl = under && under.closest ? under.closest('.thumb') : null;
+        /* #462 多欄並列時插入判定改左右，一欄時上下 */
+        const multi = pane && pane.classList.contains('thumb-multi');
+        const isAfter = (r) => multi
+          ? ev.clientX > r.left + r.width / 2
+          : ev.clientY > r.top + r.height / 2;
         if (!thumbEl && under && under.closest && under.closest('#side-thumbs')) {
           /* 放在縮圖之間的空隙/最後一張下方也要能重排：以前只認
              正好壓在縮圖上，空隙放開＝沒反應（實機回報真因之一）。
              以最近縮圖中心判定插入位置。 */
           const thumbs = [...document.querySelectorAll('.thumb')];
-          thumbEl = thumbs.find(t => {
+          thumbEl = thumbs.reduce((best, t) => {
             const r = t.getBoundingClientRect();
-            return ev.clientY < r.top + r.height / 2;
-          }) || thumbs[thumbs.length - 1] || null;
-          if (thumbEl) {
-            const r = thumbEl.getBoundingClientRect();
-            after = ev.clientY > r.top + r.height / 2;
-          }
+            const d = Math.hypot(ev.clientX - (r.left + r.width / 2),
+              ev.clientY - (r.top + r.height / 2));
+            return !best || d < best.d ? { t, d } : best;
+          }, null)?.t || null;
+          if (thumbEl) after = isAfter(thumbEl.getBoundingClientRect());
         } else if (thumbEl) {
-          const r = thumbEl.getBoundingClientRect();
-          after = ev.clientY > r.top + r.height / 2;
+          after = isAfter(thumbEl.getBoundingClientRect());
         }
         if (thumbEl) thumbEl.classList.add(after ? 'drop-after' : 'drop-before');
       };
@@ -3067,7 +3290,9 @@ function buildThumbs() {
     div.addEventListener('dragover', e => {
       e.preventDefault();
       const r = div.getBoundingClientRect();
-      const after = e.clientY > r.top + r.height / 2;
+      const after = box.classList.contains('thumb-multi')
+        ? e.clientX > r.left + r.width / 2
+        : e.clientY > r.top + r.height / 2;
       div.classList.toggle('drop-after', after);
       div.classList.toggle('drop-before', !after);
     });
@@ -5111,6 +5336,50 @@ async function finishPoly() {
 
 function bindOverlay() {
   const ov = $('#overlay');
+  /* #461 註解拖曳在 document 追蹤：拖出頁面/到另一頁後起始
+     overlay 收不到 move/up（pointer capture 不可靠），舊版圖片
+     拉到上下頁放開沒反應。 */
+  const startMainMoveDoc = (d) => {
+    d.docBound = true;
+    const fromIdx = current;
+    const move = (ev) => {
+      if (drag !== d) return;
+      const [px, py] = viewToPdf(...overlayPos(ev));
+      const dx = px - d.last[0], dy = py - d.last[1];
+      if (dx || dy) {
+        if (!d.moved && d.ownsHistory === false) {
+          pushHistory(); d.ownsHistory = true;
+        }
+        const targets = multiSel.size && multiSel.has(d.ann.id)
+          ? pages[fromIdx].anns.filter(a => multiSel.has(a.id)) : [d.ann];
+        targets.forEach(a => translateAnn(a, dx, dy));
+        d.last = [px, py]; d.moved = true; drawOverlay();
+      }
+    };
+    const up = (ev) => {
+      document.removeEventListener('pointermove', move);
+      document.removeEventListener('pointerup', up);
+      document.removeEventListener('pointercancel', up);
+      if (drag !== d) return;
+      drag = null;
+      if (!d.moved && d.ownsHistory !== false) undoStack.pop();
+      else if (d.moved) {
+        const [upx, upy] = viewToPdf(...overlayPos(ev));
+        const t = d.grab && annDropTarget(d.ann, fromIdx, upx, upy,
+          d.grab[0], d.grab[1], ev.clientX, ev.clientY);
+        const targets = multiSel.size && multiSel.has(d.ann.id)
+          ? pages[fromIdx].anns.filter(a => multiSel.has(a.id)) : [d.ann];
+        if (!t || !moveAnnsToPage(targets, fromIdx, t.idx, t.px, t.py,
+            d.grab[0], d.grab[1]))
+          snapToGuides(d.ann);
+        else if (viewMode !== 'single') renderSecondPage();
+      }
+      drawOverlay(); updateProps();
+    };
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', up);
+    document.addEventListener('pointercancel', up);
+  };
   ov.addEventListener('pointerdown', async e => {
     /* v7 參考線：尺規開啟時，從上/左邊緣拖出參考線；拖曳既有參考線移動，拖出頁面刪除 */
     if (rulersOn && pages.length) {
@@ -5168,7 +5437,7 @@ function bindOverlay() {
           drawOverlay(); updateProps();
           break;
         }
-        multiSel.clear();
+        if (!hit || !multiSel.has(hit.id)) multiSel.clear();
         selectedId = hit ? hit.id : null;
         // #60 引線目標點可拖：點在 callout 箭頭端附近時拖引線
         const leaderAnn = curPage().anns.find(a => a.type === 'callout' && a.points && a.points[0] &&
@@ -5181,7 +5450,9 @@ function bindOverlay() {
           const pristine = window.ImageCore && window.ImageCore.isUneditedImageEdit(hit);
           if (!pristine) pushHistory();
           drag = { kind: 'move', ann: hit, last: [px, py], moved: false,
-            ownsHistory: !pristine };
+            ownsHistory: !pristine,
+            grab: [px - annAnchor(hit)[0], py - annAnchor(hit)[1]] };
+          startMainMoveDoc(drag);
         }
         else if (tool === 'select') startTextDrag(px, py, 'select', clickCount);
         drawOverlay(); updateProps();
@@ -5291,6 +5562,7 @@ function bindOverlay() {
     if (drag.kind === 'callout-leader') {
       drag.ann.points[0] = [px, py]; drag.moved = true; drawOverlay();
     } else if (drag.kind === 'move') {
+      if (drag.docBound) return; // document 追蹤處理，避免重複移動
       const dx = px - drag.last[0], dy = py - drag.last[1];
       if (dx || dy) {
         if (!drag.moved && drag.ownsHistory === false) {
@@ -5359,9 +5631,21 @@ function bindOverlay() {
     if (!drag) return;
     const d = drag; drag = null;
     const o = opts();
+    if (d.kind === 'move' && d.docBound) { drag = d; return; } // document up 處理
     if (d.kind === 'move' || d.kind === 'callout-leader') {
       if (!d.moved && d.ownsHistory !== false) undoStack.pop();
-      else if (d.kind === 'move') snapToGuides(d.ann);
+      else if (d.kind === 'move') {
+        /* #461 放開落在另一頁/拖出上下緣＝移到上下頁（多選整組） */
+        const [upx, upy] = viewToPdf(...overlayPos(e));
+        const t = d.grab && annDropTarget(d.ann, current, upx, upy,
+          d.grab[0], d.grab[1], e.clientX, e.clientY);
+        const targets = multiSel.size && multiSel.has(d.ann.id)
+          ? curPage().anns.filter(a => multiSel.has(a.id)) : [d.ann];
+        if (!t || !moveAnnsToPage(targets, current, t.idx, t.px, t.py,
+            d.grab[0], d.grab[1]))
+          snapToGuides(d.ann);
+        else if (viewMode !== 'single') renderSecondPage();
+      }
       drawOverlay();
       return;
     }
@@ -6296,7 +6580,13 @@ function setViewMode(mode) {
       : '單頁檢視：第 ' + (current + 1) + ' 頁');
 }
 
-function refreshAll() { buildThumbs(); renderPage(); }
+function refreshAll() {
+  buildThumbs(); renderPage();
+  /* #459 連續捲動版面不會自己重算：新增/刪除/插入/移動頁面後，
+     新頁不在版面內就不會顯示（雙頁連續右邊空白）。頁面清單有變
+     才重建版面並捲到目前頁，沒變不動（見 ScrollView.refreshPages）。 */
+  if (window.ScrollView && window.ScrollView.refreshPages) window.ScrollView.refreshPages();
+}
 /* v12.1 工作階段還原：舊版直接套用儲存倍率（103%）且不歸零捲動，
    實機一打開頁頂/右側被切。還原只保留頁碼，倍率一律重新符合寬度。 */
 function restoreView(page, storedScale) {
@@ -7595,6 +7885,10 @@ async function pasteClipboardAt(pageIdx, px, py) {
   /* Ctrl+V 以系統剪貼簿實際內容為準：標記在或剪貼簿空才貼頁面；
      有其他文字/圖片＝使用者後來複製了那個，文字/圖片優先貼那個，
      不被頁面剪貼簿綁死（wang 實機：複製文字貼上變頁面標記）。 */
+  if (annClipboard && (!clip || (!clip.imageDataUrl &&
+      (!(clip.text || '').trim() || (clip.text || '').startsWith('PWD-Editor註解剪貼簿:'))))) {
+    return pasteAnnSelection(pageIdx == null ? current : pageIdx);
+  }
   if (pageClipboard && (!clip || (!clip.imageDataUrl &&
       (!(clip.text || '').trim() || (clip.text || '').startsWith('PWD-Editor頁面剪貼簿:'))))) {
     return pastePagesFromClipboard(current + 1);
@@ -9442,6 +9736,23 @@ Object.assign(actions, {
   copyPagesToDoc: (indices, toIdx, insertAt) =>
     copyPagesToDoc(activeDoc, indices && indices.length ? indices : [current], toIdx, insertAt),
   hasPageClipboard: () => !!pageClipboard,
+  /* #460 剪下/複製/貼上註解與剪下頁面（Ctrl+X/C/V、右鍵選單） */
+  copyAnn: () => copyAnnSelection(false),
+  cutAnn: () => copyAnnSelection(true),
+  pasteAnn: (pi) => pasteAnnSelection(pi),
+  hasAnnClipboard: () => !!annClipboard,
+  cutPages: (indices) => {
+    const sel = [...new Set(indices && indices.length ? indices : [current])]
+      .filter(i => pages[i]).sort((a, b) => a - b);
+    if (!sel.length) return 0;
+    if (sel.length >= pages.length) {
+      status('不能剪下全部頁面，至少保留一頁'); return 0;
+    }
+    copyPagesToClipboard(sel);
+    actions.deletePages(sel);
+    status('已剪下 ' + sel.length + ' 頁，換文件/位置按 Ctrl+V 貼上（Ctrl+Z 可復原）');
+    return sel.length;
+  },
   /* 刪除多頁（縮圖多選＋右鍵/Delete鍵）：至少保留一頁，可 Ctrl+Z 復原 */
   deletePages: (indices) => {
     const sel = [...new Set(indices && indices.length ? indices : [current])]
@@ -11426,6 +11737,7 @@ window.AppBridge = {
   get polyPoints() { return polyPoints; },
   get calloutStyleName() { return calloutStyleName; },
   editTextAt, inlineEditAt, inlineNewText, inlineCoverAt, inlineEditAnn, pdfToViewAlt, createFieldFlow, textModal, stampText, annBBox, translateAnn,
+  annAnchor, moveAnnsToPage, annDropTarget, viewToPdfAlt,
   get pendingPlace() { return pendingPlace; },
   get splitOrient() { return splitOrient; },
   get coverAlone() { return coverAlone; }

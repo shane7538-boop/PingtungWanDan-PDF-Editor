@@ -294,6 +294,7 @@
       ...((a.dataUrl && a.w > 0 && a.h > 0)
         ? [{ label: '複製圖片（保留大小）',
              fn: () => B.actions.copyImage && B.actions.copyImage() }] : []),
+      { label: '剪下', fn: () => B.actions.cutAnn && B.actions.cutAnn() },
       { label: '刪除', fn: () => B.deleteSelected() },
       { label: '屬性（右側面板）', fn: () => B.updateProps() },
       '-',
@@ -410,6 +411,8 @@
       const crossItems = [
         { label: '複製頁面',
           fn: () => B.actions.copyPages && B.actions.copyPages(selIdx) },
+        { label: '剪下頁面',
+          fn: () => B.actions.cutPages && B.actions.cutPages(selIdx) },
         ...(B.actions.hasPageClipboard && B.actions.hasPageClipboard()
           ? [{ label: '貼上頁面',
               fn: () => B.actions.pastePages && B.actions.pastePages(idx + 1) }] : []),
@@ -586,6 +589,33 @@
       e.preventDefault();
       const sel = thumbSel.size ? [...thumbSel].sort((x, y) => x - y) : [B.current];
       if (B.actions.copyPages) B.actions.copyPages(sel);
+      return;
+    }
+    /* #460 Ctrl+C 複製選取註解（圖片單選走 app.js 系統剪貼簿，
+       多選/一般註解走註解剪貼簿，Ctrl+V 貼到上下頁） */
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && !textSel &&
+        (a || B.multiSel.size) && !(a && a.dataUrl && B.multiSel.size <= 1)) {
+      e.preventDefault();
+      if (B.actions.copyAnn) B.actions.copyAnn();
+      return;
+    }
+    /* #460 Ctrl+X 剪下：優先序比照 Ctrl+C（縮圖區剪頁面、
+       選取註解/圖片剪註解、文字選取只能複製） */
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'x') {
+      if (textSel) {
+        e.preventDefault();
+        if (B.actions.copySel) B.actions.copySel();
+        B.status('原文文字不能剪下，已複製到剪貼簿');
+        return;
+      }
+      const pageCut = B.pages && B.pages.length &&
+        (thumbSel.size > 0 || inThumbs || (!a && !B.multiSel.size));
+      e.preventDefault();
+      if (pageCut) {
+        const sel = thumbSel.size ? [...thumbSel].sort((x, y) => x - y) : [B.current];
+        if (B.actions.cutPages) B.actions.cutPages(sel);
+        thumbSel.clear(); paintThumbSel();
+      } else if (B.actions.cutAnn) B.actions.cutAnn();
       return;
     }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
@@ -851,8 +881,11 @@
       B.selectedId = hit.id;
       if (group.length === 1) { B.multiSel.clear(); B.multiSel.add(hit.id); }
       B.drawOverlay(); B.updateProps(); drawHandles();
-      objDrag = { startX: e.clientX, startY: e.clientY, lastPdf: pdfPoint(e),
-        copyFrom: group, targets: null, started: false, historyPushed: false };
+      const startPdf = pdfPoint(e);
+      objDrag = { startX: e.clientX, startY: e.clientY, lastPdf: startPdf,
+        copyFrom: group, targets: null, started: false, historyPushed: false,
+        fromIdx: B.current,
+        grab: [startPdf.x - B.annAnchor(hit)[0], startPdf.y - B.annAnchor(hit)[1]] };
     }
   }, true);
   document.addEventListener('pointermove', e => {
@@ -891,8 +924,20 @@
   document.addEventListener('pointerup', e => {
     if (objDrag) {
       const wasStarted = objDrag.started;
+      const od = objDrag;
       objDrag = null;
-      if (wasStarted) { B.drawOverlay(); drawHandles(); B.updateProps(); }
+      if (wasStarted) {
+        /* #461 放開落在另一頁/拖出上下緣＝移到上下頁 */
+        if (od.targets && od.targets.length && od.grab && B.annDropTarget) {
+          const p = pdfPoint(e);
+          const t = B.annDropTarget(od.targets[0], od.fromIdx, p.x, p.y,
+            od.grab[0], od.grab[1], e.clientX, e.clientY);
+          if (t) B.moveAnnsToPage(od.targets, od.fromIdx, t.idx, t.px, t.py,
+            od.grab[0], od.grab[1]);
+        }
+        B.drawOverlay(); drawHandles(); B.updateProps();
+        if (od.onMove) od.onMove();
+      }
     }
     if (panDrag) { panDrag = null; $('#overlay').style.cursor = 'grab'; }
     if (zoomDrag) {
@@ -1123,7 +1168,9 @@
       if (opts.pending && opts.pending.down) {
         objDrag = { startX: opts.pending.startX, startY: opts.pending.startY,
           lastPdf: opts.pending.startPdf, copyFrom: null, targets: [ann],
-          started: false, historyPushed,
+          started: false, historyPushed, fromIdx: pageIdx,
+          grab: [opts.pending.startPdf.x - B.annAnchor(ann)[0],
+            opts.pending.startPdf.y - B.annAnchor(ann)[1]],
           onMove: opts.onCommit || null };
       }
     };

@@ -117,7 +117,19 @@ async function textToPdf(text, title) {
 
 /* ---------- 連續捲動 ---------- */
 let scrollMode = false, scrollScale = 1.1, scrollLayout = null, scrollColumns = 1;
+let scrollPageSig = ''; // #459 版面對應的頁面清單簽名，變了才重建
+let scrollKeepCurrentUntil = 0;
 const scrollPool = new Map();
+/* 頁面身分＋尺寸＋旋轉簽名：新增/刪除/插入/移動/旋轉/裁切都會變，
+   註解編輯不會變（不觸發重建，畫面不亂跳）。 */
+function scrollPagesSignature() {
+  return (B.pages || []).map(pg => {
+    const s = pageSizeOf(pg);
+    return [pg.id, pg.src, pg.srcIndex, pg.blank ? 1 : 0,
+      pg.imageDataUrl ? pg.imageDataUrl.length : 0,
+      Math.round(s.w * 10), Math.round(s.h * 10), pg.rot || 0].join(':');
+  }).join('|');
+}
 let scrollAnnTimer = null, scrollAnnHash = '';
 function exitScroll(opts) {
   const keepScale = scrollScale; // 離開連續保留倍率，不跳回符合寬度放大
@@ -205,6 +217,10 @@ function updateScrollVisible() {
   const sv = $('#scroll-view');
   if (!sv || !scrollLayout) return;
   const range = Core3.visibleRange(scrollLayout, sv.scrollTop, sv.clientHeight, scrollColumns === 2 ? 3 : 1);
+  /* #459 明確跳頁/新增頁後短時間內不讓捲動位置覆寫目前頁：
+     雙欄一列兩頁同 offset，visibleRange 永遠取右頁，新增空白頁
+     在左邊時目前頁會被跳到右邊那頁。 */
+  if (Date.now() < scrollKeepCurrentUntil) range.current = B.current;
   if (range.current !== B.current) {
     B.setCurrent(range.current);
     $('#page-input').value = range.current + 1;
@@ -293,6 +309,56 @@ function bindScrollPageEdit(holder, idx) {
   const rectFrom = (p0, p1) => ({
     x: Math.min(p0[0], p1[0]), y: Math.min(p0[1], p1[1]),
     w: Math.abs(p1[0] - p0[0]), h: Math.abs(p1[1] - p0[1]) });
+  /* #461 註解拖曳在 document 追蹤：指標移到另一頁後起始 canvas
+     收不到 move/up（pointer capture 在 WebView2 不可靠），
+     舊版圖片拉到上下頁放開沒反應。 */
+  const startMoveDoc = (d) => {
+    d.docBound = true;
+    const move = (ev) => {
+      if (drag !== d) return;
+      const { px, py } = pos(ev);
+      const dx = px - d.last[0], dy = py - d.last[1];
+      if (dx || dy) {
+        if (!d.moved && d.ownsHistory === false) {
+          B.pushHistory(); d.ownsHistory = true;
+        }
+        B.translateAnn(d.ann, dx, dy);
+        d.last = [px, py]; d.moved = true;
+        refreshScrollAnns(idx);
+      }
+      const sv = $('#scroll-view');
+      if (sv) {
+        const r = sv.getBoundingClientRect();
+        if (ev.clientY < r.top + 48) { sv.scrollTop -= 18; updateScrollVisible(); }
+        else if (ev.clientY > r.bottom - 48) { sv.scrollTop += 18; updateScrollVisible(); }
+      }
+    };
+    const up = (ev) => {
+      document.removeEventListener('pointermove', move);
+      document.removeEventListener('pointerup', up);
+      document.removeEventListener('pointercancel', up);
+      if (drag !== d) return;
+      drag = null;
+      if (!d.moved && d.ownsHistory && B.undoStack) B.undoStack.pop();
+      else if (d.moved && d.grab && B.moveAnnsToPage) {
+        const target = scrollPageAtClient(ev.clientX, ev.clientY);
+        if (target && target.idx !== idx &&
+            B.moveAnnsToPage([d.ann], idx, target.idx, target.px, target.py,
+              d.grab[0], d.grab[1])) {
+          B.setCurrent(target.idx);
+          scrollKeepCurrentUntil = Date.now() + 900;
+          $('#page-input').value = target.idx + 1;
+          scrollPool.forEach((h, i) => h.classList.toggle('active', i === target.idx));
+          refreshScrollAnns(target.idx);
+        }
+      }
+      refreshScrollAnns(idx);
+      B.updateProps();
+    };
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', up);
+    document.addEventListener('pointercancel', up);
+  };
   /* 跨頁選字拖曳：move/up 掛 document，不靠 pointer capture
      （指標移到另一頁 canvas 後，起始 canvas 收不到事件，舊版選取就停在起始頁）。
      指標靠捲動區上下緣時自動捲動，下一頁還沒露出也能拖過去。 */
@@ -407,7 +473,9 @@ function bindScrollPageEdit(holder, idx) {
       if (res && res.ann && tool === 'editobjects' && down) {
         if (!res.created) B.pushHistory();
         drag = { kind: 'move', ann: res.ann, last: [px, py], moved: false,
-          ownsHistory: !res.created };
+          ownsHistory: !res.created,
+          grab: [px - B.annAnchor(res.ann)[0], py - B.annAnchor(res.ann)[1]] };
+        startMoveDoc(drag);
       }
       return;
     }
@@ -428,7 +496,9 @@ function bindScrollPageEdit(holder, idx) {
         if (B.multiSel) B.multiSel.clear();
         if (hit) {
           B.pushHistory();
-          drag = { kind: 'move', ann: hit, last: [px, py], moved: false, ownsHistory: true };
+          drag = { kind: 'move', ann: hit, last: [px, py], moved: false, ownsHistory: true,
+            grab: [px - B.annAnchor(hit)[0], py - B.annAnchor(hit)[1]] };
+          startMoveDoc(drag);
           refreshScrollAnns(idx);
           B.updateProps();
           B.status('已選取第 ' + (idx + 1) + ' 頁註解，可拖曳移動、右側改屬性');
@@ -457,7 +527,8 @@ function bindScrollPageEdit(holder, idx) {
       const hit = B.hitTestPage(idx, px, py);
       B.selectedId = hit ? hit.id : null;
       if (B.multiSel) B.multiSel.clear();
-      if (hit) { B.pushHistory(); drag = { kind: 'move', ann: hit, last: [px, py], moved: false, ownsHistory: true }; }
+      if (hit) { B.pushHistory(); drag = { kind: 'move', ann: hit, last: [px, py], moved: false, ownsHistory: true,
+            grab: [px - B.annAnchor(hit)[0], py - B.annAnchor(hit)[1]] }; startMoveDoc(drag); }
       refreshScrollAnns(idx);
       B.updateProps();
       B.status(hit ? '已選取第 ' + (idx + 1) + ' 頁註解，可拖曳移動、右側改屬性'
@@ -514,11 +585,19 @@ function bindScrollPageEdit(holder, idx) {
     if (drag.kind === 'textsel') return; // document 層級處理（跨頁）
     const { px, py } = pos(e);
     if (drag.kind === 'move') {
+      if (drag.docBound) return; // document 追蹤處理，避免重複移動
       const dx = px - drag.last[0], dy = py - drag.last[1];
       if (dx || dy) {
         B.translateAnn(drag.ann, dx, dy);
         drag.last = [px, py]; drag.moved = true;
         refreshScrollAnns(idx);
+      }
+      /* #461 拖到捲動區上下緣自動捲動，下一頁還沒露出也拉得到 */
+      const sv = $('#scroll-view');
+      if (sv) {
+        const r = sv.getBoundingClientRect();
+        if (e.clientY < r.top + 48) { sv.scrollTop -= 18; updateScrollVisible(); }
+        else if (e.clientY > r.bottom - 48) { sv.scrollTop += 18; updateScrollVisible(); }
       }
       return;
     }
@@ -561,7 +640,20 @@ function bindScrollPageEdit(holder, idx) {
     const d = drag; drag = null;
     const { px, py } = pos(e);
     if (d.kind === 'move') {
+      if (d.docBound) { drag = d; return; } // 交 document up 處理跨頁落點
       if (!d.moved && d.ownsHistory && B.undoStack) B.undoStack.pop();
+      else if (d.moved && d.grab && B.moveAnnsToPage) {
+        /* #461 放開落在另一頁＝移到該頁落點 */
+        const target = scrollPageAtClient(e.clientX, e.clientY);
+        if (target && target.idx !== idx &&
+            B.moveAnnsToPage([d.ann], idx, target.idx, target.px, target.py,
+              d.grab[0], d.grab[1])) {
+          B.setCurrent(target.idx);
+          $('#page-input').value = target.idx + 1;
+          scrollPool.forEach((h, i) => h.classList.toggle('active', i === target.idx));
+          refreshScrollAnns(target.idx);
+        }
+      }
       refreshScrollAnns(idx);
       B.updateProps();
       return;
@@ -666,10 +758,33 @@ function enterScroll(columns) {
       sv.scrollTop = Math.max(0, scrollLayout.offsets[idx] - 50);
       sv.scrollLeft = 0;
       B.setCurrent(idx);
+      scrollKeepCurrentUntil = Date.now() + 900;
       $('#page-input').value = idx + 1;
       updateScrollVisible();
     },
     refreshAnns: () => { scrollPool.forEach((holder, idx) => refreshScrollAnns(idx)); },
+    /* #459 頁面清單變了（新增空白頁/刪除/插入/移動/旋轉/復原）重建版面，
+       新頁馬上顯示並捲到目前頁；沒變只更新可見範圍，不亂跳。 */
+    refreshPages: () => {
+      const sig = scrollPagesSignature();
+      if (sig === scrollPageSig) { updateScrollVisible(); return false; }
+      scrollPageSig = sig;
+      /* 先記目前頁：layoutScroll 內的 updateScrollVisible 會依舊捲動
+         位置把目前頁改回舊可見頁，之後再讀就捲錯列（#459 實測）。 */
+      const idx = Math.max(0, Math.min(B.pages.length - 1, B.current));
+      scrollPool.forEach(holder => holder.remove());
+      scrollPool.clear();
+      layoutScroll();
+      sv.scrollTop = Math.max(0, scrollLayout.offsets[idx] - 50);
+      sv.scrollLeft = 0;
+      B.setCurrent(idx);
+      scrollKeepCurrentUntil = Date.now() + 900;
+      $('#page-input').value = idx + 1;
+      $('#page-total').textContent = B.pages.length;
+      updateScrollVisible();
+      scrollPool.forEach((holder, i) => holder.classList.toggle('active', i === idx));
+      return true;
+    },
     getColumns: () => scrollColumns,
     setColumns: (c) => enterScroll(c)
   };
@@ -688,6 +803,7 @@ function enterScroll(columns) {
     requestAnimationFrame(() => { ticking = false; updateScrollVisible(); });
   });
   layoutScroll();
+  scrollPageSig = scrollPagesSignature();
   sv.scrollLeft = 0;
   sv.scrollTop = Math.max(0, scrollLayout.offsets[B.current] - 50);
   updateScrollVisible();
