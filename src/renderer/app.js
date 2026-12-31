@@ -147,36 +147,82 @@ document.addEventListener('input', e => {
 function escapeAttr(s) { return String(s || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;'); }
 
 /* ---------- 歷史 ---------- */
-function snapshot() {
-  const ex = JSON.parse(JSON.stringify(extras, (k, v) => (v && v.type === 'Buffer') ? v : v));
-  ex.attachments = (extras.attachments || []).map(a => ({
-    name: a.name, mime: a.mime,
-    bytesB64: a.bytes ? btoa(String.fromCharCode.apply(null, Array.from(new Uint8Array(a.bytes).subarray(0, 0)))) : null
+function serializeExtras(ex0) {
+  const ex = JSON.parse(JSON.stringify(ex0 || freshExtras(),
+    (k, v) => (v && v.type === 'Buffer') ? v : v));
+  ex.attachments = ((ex0 && ex0.attachments) || []).map(a => ({
+    name: a.name, mime: a.mime, bytesB64: null
   }));
   // 大附件分段轉 base64，避免 apply 參數過多
   ex.attachments.forEach((a, i) => {
-    const src = extras.attachments[i].bytes;
+    const src = ex0.attachments[i].bytes;
     if (!src) return;
     const u8 = new Uint8Array(src); let bin = '';
     for (let j = 0; j < u8.length; j += 32768) bin += String.fromCharCode.apply(null, u8.subarray(j, j + 32768));
     a.bytesB64 = btoa(bin);
   });
-  markDirty();
-  return JSON.stringify({ pages, formValues, metadata, current, extras: ex });
+  return ex;
+}
+function snapshot() {
+  /* #474 snapshot 只序列化、不得有 markDirty 副作用：undo/redo 會先把
+     目前狀態存進另一邊的歷史，若這裡標 dirty，復原回已存狀態星號
+     永遠清不掉（貼上後 Ctrl+Z 星號還在）。標 dirty 改由 pushHistory
+     （真的要編輯）與各編輯入口負責。 */
+  return JSON.stringify({ pages, formValues, metadata, current,
+    extras: serializeExtras(extras) });
 }
 /* #413 未存狀態每份文件各自記（docs[i]._dirty），docDirty 只鏡射目前文件。
    舊版只有全域旗標且 closeDoc 無條件跳「未儲存的修改會遺失」，
-   已存檔/未編輯關閉也警示，切換頁籤狀態還會串到別份文件。 */
+   已存檔/未編輯關閉也警示，切換頁籤狀態還會串到別份文件。
+   #474 每份文件另記已存狀態簽名 docs[i]._savedKey（開啟/存檔成功時
+   的內容簽名，不含目前頁碼）：復原/重做後拿目前簽名比對，回到已存
+   狀態就清星號、離開就亮星號。新建未存文件 _savedKey 為 null，
+   任何復原都仍是未存，直到第一次存檔成功。 */
 let docDirty = false;
-function markDirty() {
-  docDirty = true;
-  if (docs[activeDoc]) docs[activeDoc]._dirty = true;
-  const el = $('#docname'); if (el && el.textContent && !el.textContent.endsWith(' *')) el.textContent += ' *';
+const sourceIds = new WeakMap();
+let sourceIdSeq = 1;
+function sourceId(src) {
+  if (!src || typeof src !== 'object') return 0;
+  if (!sourceIds.has(src)) sourceIds.set(src, sourceIdSeq++);
+  return sourceIds.get(src);
 }
+function stateKeyFor(pgs, fv, md, ex, srcs) {
+  return JSON.stringify({ pages: pgs, formValues: fv, metadata: md,
+    extras: serializeExtras(ex),
+    sources: (srcs || []).map(sourceId) });
+}
+function currentStateKey() {
+  return stateKeyFor(pages, formValues, metadata, extras, sources);
+}
+/* #474 標題列唯一同步點：目前檔名＋目前總頁數＋未存星號。
+   插頁/刪頁/拖頁/復原/另存改名/切分頁都經這裡重算，
+   不再只在切分頁時寫一次（插頁後標題頁數停在舊值）。 */
+function updateDocTitle() {
+  const el = $('#docname');
+  const d = docs[activeDoc];
+  if (!el) return;
+  if (!d) { el.textContent = ''; return; }
+  el.textContent = d.name + '（' + pages.length + ' 頁）' + (docDirty ? ' *' : '');
+  const total = $('#page-total');
+  if (total) total.textContent = pages.length;
+}
+function setDirty(v) {
+  docDirty = !!v;
+  if (docs[activeDoc]) docs[activeDoc]._dirty = docDirty;
+  updateDocTitle();
+}
+function markDirty() { setDirty(true); }
 function markClean() {
-  docDirty = false;
-  if (docs[activeDoc]) docs[activeDoc]._dirty = false;
-  const el = $('#docname'); if (el) el.textContent = el.textContent.replace(/ \*$/, '');
+  /* 存檔成功：目前內容就是已存狀態，記下簽名供復原比對 */
+  if (docs[activeDoc]) docs[activeDoc]._savedKey = currentStateKey();
+  setDirty(false);
+}
+/* 復原/重做/整批回復後依已存簽名重算未存狀態 */
+function recomputeDirty() {
+  const d = docs[activeDoc];
+  if (!d) return;
+  if (d._savedKey == null) { setDirty(true); return; }
+  setDirty(currentStateKey() !== d._savedKey);
 }
 function docIsDirty(i) { return i === activeDoc ? docDirty : !!(docs[i] && docs[i]._dirty); }
 function hasUnsavedDocs() { return docs.some((d, i) => docIsDirty(i)); }
@@ -188,6 +234,7 @@ function pushHistory() {
   undoStack.push(historyEntry());
   if (undoStack.length > 60) undoStack.shift();
   redoStack = [];
+  markDirty(); // #474 編輯前先記歷史＝即將改內容，標未存（snapshot 本身不標）
 }
 function restore(entry) {
   let json = entry;
@@ -202,6 +249,7 @@ function restore(entry) {
   });
   current = pages.length ? Math.max(0, Math.min(s.current, pages.length - 1)) : 0;
   selectedId = null; multiSel.clear();
+  recomputeDirty(); // #474 回到已存狀態清星號，離開已存狀態亮星號
   refreshAll(); buildFormPanel(); buildAnnotList(); renderOutline(); updateProps();
 }
 function undo() { if (activeDoc < 0 || !undoStack.length) return; redoStack.push(historyEntry()); restore(undoStack.pop()); status('已復原'); }
@@ -230,7 +278,7 @@ async function switchDoc(i) {
   } else clearCompareState();
   selectedId = null; multiSel.clear(); selection = null; selectedBookmark = -1; selectedBookmarks.clear(); bookmarkAnchor = -1;
   if (typeof disarmDrawingTool === 'function') disarmDrawingTool();
-  $('#docname').textContent = d.name + '（' + pages.length + ' 頁）' + (docDirty ? ' *' : '');
+  updateDocTitle();
   $('#welcome').hidden = true; $('#viewer').hidden = false;
   renderDocTabs(); buildFormPanel(); buildAnnotList(); renderOutline(); buildAttachPanel();
   refreshAll(); updateProps();
@@ -683,6 +731,10 @@ async function openDocument(name, bytes, path, newTab) {
       annots: window.IncrementalSaveCore
         ? window.IncrementalSaveCore.annotSnapshot(d.pages) : []
     };
+    /* #474 開啟當下就是已存狀態：記簽名，編輯後復原回來星號要清 */
+    d.path = path || null;
+    d._dirty = false;
+    d._savedKey = stateKeyFor(d.pages, d.formValues, d.metadata, d.extras, d.sources);
     const genBeforeSwitch = viewModeGen;
     if (newTab || !docs.length) {
       saveDocState();
@@ -3348,6 +3400,7 @@ function setThumbSize(px) {
   status('縮圖大小：' + thumbSize + 'px');
 }
 function buildThumbs() {
+  updateDocTitle(); // #474 頁數變了（插/刪/拖/復原）標題跟著變
   const box = $('#side-thumbs');
   if (store.prefs && store.prefs.thumbSize) thumbSize = store.prefs.thumbSize;
   /* #462 縮圖依大小並列：欄寬跟著縮圖大小，窗格寬決定欄數 */
@@ -6877,6 +6930,7 @@ function setViewMode(mode) {
 }
 
 function refreshAll() {
+  updateDocTitle(); // #474 標題檔名/頁數/星號與目前狀態同步
   buildThumbs(); renderPage();
   /* #459 連續捲動版面不會自己重算：新增/刪除/插入/移動頁面後，
      新頁不在版面內就不會顯示（雙頁連續右邊空白）。頁面清單有變
@@ -7047,9 +7101,41 @@ async function buildOutput(onlyIndices, extraOpts) {
     onlyIndices: onlyIndices || null
   }, extraOpts || {}));
 }
+/* #474 預設檔名以「目前文件檔名」為準，不用 PDF 內嵌標題：
+   空白文件另存成 PWD-test-save.pdf 後內嵌標題仍是「空白文件」，
+   舊版轉 Word 預設名就變回「空白文件-編輯後.docx」。
+   suffix 省略＝另存加「-編輯後」；suffix=''＝轉檔同名不加後綴
+   （舊版 '' 是 falsy 被當省略，轉 Word/Excel/txt…全多加「-編輯後」）。 */
+function currentDocBaseName() {
+  const d = docs[activeDoc];
+  const raw = (d && d.name) || (sources[0] && sources[0].name) ||
+    metadata.title || '文件';
+  const base = String(raw).split(/[\\/]/).pop()
+    .replace(/\.pdf$/i, '').replace(/[\\/:*?"<>|]/g, '_').trim();
+  return base || '文件';
+}
 function defaultSaveName(suffix) {
-  const base = metadata.title || (sources[0] ? sources[0].name.replace(/\.pdf$/i, '') : '文件');
-  return base + (suffix || '-編輯後') + '.pdf';
+  return currentDocBaseName() + (suffix == null ? '-編輯後' : suffix) + '.pdf';
+}
+/* #474 存檔成功後目前文件改名同步：頁籤、標題、預設檔名、Ctrl+S 路徑
+   一起換到新檔。舊版只改 sources[0]，空白/圖片等無來源文件另存後
+   名稱永遠停在「空白文件.pdf」，有來源文件頁籤也不更新。 */
+function adoptSavedFile(saved) {
+  if (!saved || !/[\\/]/.test(String(saved))) return false;
+  const filePath = String(saved);
+  const name = filePath.split(/[\\/]/).pop();
+  const d = docs[activeDoc];
+  const renamed = !d || d.name !== name;
+  if (d) { d.name = name; d.path = filePath; }
+  if (sources[0]) { sources[0].path = filePath; sources[0].name = name; }
+  renderDocTabs();
+  updateDocTitle();
+  if (d && renamed) {
+    if (!d._docId) d._docId = 'doc-' + (uid++);
+    window.dispatchEvent(new CustomEvent('pdf-doc-changed',
+      { detail: { docId: d._docId, name: d.name, index: activeDoc } }));
+  }
+  return true;
 }
 let coverWarned = false;
 let fontSubstWarnedKey = '';
@@ -7093,11 +7179,8 @@ async function saveAs(onlyIndices, defaultName, extraOpts, transform) {
     if (transform) bytes = await transform(bytes);
     const saved = await window.api.savePdf(bytes, defaultName || defaultSaveName());
     const keepWorking = !!(extraOpts && extraOpts.keepWorkingFile);
-    if (saved && !onlyIndices && !keepWorking && sources[0] && /[\\/]/.test(String(saved))) {
-      // 另存後更新原路徑，後續 Ctrl+S 存到新位置（#7）
-      sources[0].path = String(saved);
-      sources[0].name = String(saved).split(/[\\/]/).pop();
-    }
+    // 另存後目前文件改名/改路徑，後續 Ctrl+S 存到新位置（#7/#474）
+    if (saved && !onlyIndices && !keepWorking) adoptSavedFile(saved);
     if (saved && !onlyIndices && !keepWorking) markClean();
     status(saved ? '已儲存：' + saved : '已取消儲存');
     return saved;
@@ -7816,6 +7899,7 @@ async function buildAttachPanel() {
             const newBytes = await d2.save();
             const src = await loadSource(sources[0].name, newBytes, sources[0].path);
             src.textCache = sources[0].textCache;
+            pushHistory(); // #474 圖層切換是編輯：標未存且可復原（歷史記舊來源）
             sources[0] = src;
             renderPage(); buildThumbs();
             status('圖層「' + name + '」已' + (cb.checked ? '顯示' : '隱藏') + '，另存時生效');
@@ -8689,7 +8773,10 @@ const actions = {
   openTab: () => openFlow(true),
   // #7：Ctrl+S 原地儲存（無原路徑時另存），Ctrl+Shift+S 另存新檔
   save: () => {
-    if (sources[0] && sources[0].path && actions.v8SaveOverwrite) return actions.v8SaveOverwrite();
+    /* #474 無來源文件（空白/圖片）另存過也有路徑，Ctrl+S 原地存 */
+    const savedPath = (sources[0] && sources[0].path) ||
+      (docs[activeDoc] && docs[activeDoc].path);
+    if (savedPath && actions.v8SaveOverwrite) return actions.v8SaveOverwrite();
     return saveAs(null);
   },
   saveAs: () => saveAs(null),
@@ -8814,11 +8901,8 @@ const actions = {
       if (!ok) { status('最佳化另存已取消'); return; }
       const saved = await window.api.savePdf(optRes.bytes, defaultSaveName('-最佳化'));
       if (saved) {
-        /* #413 最佳化另存也是存檔成功：清未存旗標，後續 Ctrl+S 存到新位置 */
-        if (sources[0] && /[\\/]/.test(String(saved))) {
-          sources[0].path = String(saved);
-          sources[0].name = String(saved).split(/[\\/]/).pop();
-        }
+        /* #413/#474 最佳化另存也是存檔成功：改名同步、清未存旗標 */
+        adoptSavedFile(saved);
         markClean();
       }
       status(saved ? '已儲存：' + saved : '已取消');
@@ -8867,10 +8951,7 @@ const actions = {
       if (!ok) { status('增量儲存已取消'); return; }
       const saved = await window.api.savePdf(res.bytes, defaultSaveName('-增量'));
       if (saved) {
-        if (sources[0] && /[\\/]/.test(String(saved))) {
-          sources[0].path = String(saved);
-          sources[0].name = String(saved).split(/[\\/]/).pop();
-        }
+        adoptSavedFile(saved);
         markClean();
       }
       status(saved ? '已增量儲存：' + saved : '已取消');
@@ -12060,7 +12141,8 @@ window.AppBridge = {
   get activeDocName() { return docs[activeDoc] ? docs[activeDoc].name : ''; },
   status, showModal, needDoc, goPage, setScale, buildOutput, saveAs, fitWidth, fitPage,
   openDocument, pushHistory, buildAnnotList, buildFormPanel, renderPage,
-  drawOverlay, esc, escapeAttr, defaultSaveName, renderFormLayer,
+  drawOverlay, esc, escapeAttr, defaultSaveName, currentDocBaseName,
+  adoptSavedFile, updateDocTitle, renderFormLayer,
   getFontBytes: async () => { if (!fontBytes) fontBytes = await window.api.readFont(); return fontBytes; },
   addAnn, setTool, disarmDrawingTool, syncThemeButtons, syncStampLabel, refreshAll, buildThumbs, refreshThumb, renderOutline, closeDoc, showWelcome,
   setCurrent: (i) => { current = i; },
