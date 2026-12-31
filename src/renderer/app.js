@@ -64,7 +64,8 @@ let fitMode = null; // 'width' | 'page' | null：符合模式下窗格開關/視
 const imgCache = new Map();
 
 function freshExtras() {
-  return { watermark: null, headerFooter: null, bookmarks: null, attachments: [],
+  return { watermark: null, headerFooter: null, pageNumber: null,
+    removeHeaderFooter: null, bookmarks: null, attachments: [],
     newFieldValues: {}, ocrText: {} };
 }
 function status(msg) { $('#status-msg').textContent = msg || ''; }
@@ -2168,21 +2169,35 @@ function drawWatermarkPreview(ctx) {
   if (wm.tile) { for (let y = 100; y < h; y += 220 * scale) for (let x = 140; x < w; x += 320 * scale) draw(x, y); }
   else draw(w / 2, h / 2);
   ctx.restore();
-  const hf = extras.headerFooter;
-  if (hf) {
+  /* 頁首頁尾/頁碼即時預覽（存檔才寫入 PDF）：邊距、字型、頁清單與
+     代碼展開都與匯出一致，只畫套用範圍內的頁。 */
+  [extras.headerFooter, extras.pageNumber].forEach(hf => {
+    if (!hf) return;
+    if (Array.isArray(hf.pages) && !hf.pages.includes(current + 1)) return;
+    const HF = window.HeaderFooterCore;
+    const mg = hf.marginsMm && HF ? {
+      left: HF.mmToPt(hf.marginsMm.left), right: HF.mmToPt(hf.marginsMm.right),
+      top: HF.mmToPt(hf.marginsMm.top), bottom: HF.mmToPt(hf.marginsMm.bottom)
+    } : { left: 36, right: 36, top: 30 - (hf.size || 11), bottom: 24 };
     ctx.save();
     ctx.fillStyle = hf.color || '#555';
-    ctx.font = (hf.size || 11) * scale + 'px "Microsoft JhengHei",sans-serif';
+    ctx.font = (hf.italic ? 'italic ' : '') + (hf.bold ? 'bold ' : '') +
+      (hf.size || 11) * scale + 'px ' + annFontCss(hf.fontFamily);
     const put = (tpl, y, align) => {
       if (!tpl) return;
       const text = window.ExportCore.formatPageText(tpl, current + 1, pages.length, hf);
+      if (!text) return;
       ctx.textAlign = align;
-      ctx.fillText(text, align === 'left' ? 36 * scale : align === 'right' ? w - 36 * scale : w / 2, y);
+      ctx.fillText(text, align === 'left' ? mg.left * scale
+        : align === 'right' ? w - mg.right * scale : w / 2, y);
     };
-    put(hf.headerLeft, 30 * scale, 'left'); put(hf.headerCenter, 30 * scale, 'center'); put(hf.headerRight, 30 * scale, 'right');
-    put(hf.footerLeft, h - 24 * scale, 'left'); put(hf.footerCenter, h - 24 * scale, 'center'); put(hf.footerRight, h - 24 * scale, 'right');
+    const hy = (mg.top + (hf.size || 11)) * scale;
+    put(hf.headerLeft, hy, 'left'); put(hf.headerCenter, hy, 'center'); put(hf.headerRight, hy, 'right');
+    put(hf.footerLeft, h - mg.bottom * scale, 'left');
+    put(hf.footerCenter, h - mg.bottom * scale, 'center');
+    put(hf.footerRight, h - mg.bottom * scale, 'right');
     ctx.restore();
-  }
+  });
 }
 
 /* #358 標註字型 id/舊值 -> CSS fallback 鏈（畫面真的套用所選 Windows 字型） */
@@ -6450,6 +6465,7 @@ async function buildOutput(onlyIndices, extraOpts) {
     pages, formValues, metadata,
     newFieldValues: extras.newFieldValues,
     watermark: extras.watermark, headerFooter: extras.headerFooter,
+    pageNumber: extras.pageNumber, removeHeaderFooter: extras.removeHeaderFooter,
     bookmarks: extras.bookmarks, attachments: extras.attachments,
     flattenForms: $('#opt-flatten').checked,
     optimize: !!(store.prefs && store.prefs.optimizeOnSave),
@@ -9637,31 +9653,8 @@ Object.assign(actions, {
     drawOverlay();
     status(text ? '浮水印已設定，另存時寫入' : '浮水印已移除');
   },
-  headerFooter: async () => {
-    if (!needDoc()) return;
-    const hf = extras.headerFooter || {};
-    const ok = await showModal('頁首頁尾與頁碼',
-      '<p class="hint">可用 {page} 目前頁、{total} 總頁數、{date} 日期。例如「第 {page} 頁 / 共 {total} 頁」。</p>' +
-      '<div class="row"><label>頁首左</label><input id="hf-hl" type="text" value="' + escapeAttr(hf.headerLeft || '') + '"></div>' +
-      '<div class="row"><label>頁首中</label><input id="hf-hc" type="text" value="' + escapeAttr(hf.headerCenter || '') + '"></div>' +
-      '<div class="row"><label>頁首右</label><input id="hf-hr" type="text" value="' + escapeAttr(hf.headerRight || '') + '"></div>' +
-      '<div class="row"><label>頁尾左</label><input id="hf-fl" type="text" value="' + escapeAttr(hf.footerLeft || '') + '"></div>' +
-      '<div class="row"><label>頁尾中</label><input id="hf-fc" type="text" value="' + escapeAttr(hf.footerCenter || '第 {page} 頁 / 共 {total} 頁') + '"></div>' +
-      '<div class="row"><label>頁尾右</label><input id="hf-fr" type="text" value="' + escapeAttr(hf.footerRight || '') + '"></div>' +
-      '<div class="row"><label>Bates 前綴</label><input id="hf-bates" type="text" value="' + escapeAttr(hf.batesPrefix || '') + '" placeholder="如 DOC-"></div>' +
-      '<div class="row"><label>字級</label><input id="hf-size" type="number" value="' + (hf.size || 11) + '"></div>');
-    if (!ok) return;
-    pushHistory();
-    extras.headerFooter = {
-      headerLeft: $('#hf-hl').value, headerCenter: $('#hf-hc').value, headerRight: $('#hf-hr').value,
-      footerLeft: $('#hf-fl').value, footerCenter: $('#hf-fc').value, footerRight: $('#hf-fr').value,
-      batesPrefix: $('#hf-bates').value.trim(), batesStart: 1, pad: 6,
-      size: parseInt($('#hf-size').value, 10) || 11, color: '#555555'
-    };
-    if (!Object.values(extras.headerFooter).some(v => typeof v === 'string' && v)) extras.headerFooter = null;
-    drawOverlay();
-    status('頁首頁尾已設定，另存時寫入');
-  },
+  /* 頁首頁尾/頁碼：由 header-footer.js 註冊覆寫（加入/全部移除/管理） */
+  headerFooter: async () => { status('頁首頁尾模組未載入'); },
   addBookmark: async () => {
     if (!needDoc()) return;
     const ok = await showModal('新增書籤',
@@ -9957,7 +9950,8 @@ Object.assign(actions, {
       /* 已烘進頁面的東西清掉，避免之後存檔重複套用：
          浮水印、頁首頁尾、附件、新欄位值。書籤保留（存檔時重寫大綱，不疊加）。 */
       extras = Object.assign({}, extras, {
-        watermark: null, headerFooter: null, attachments: [], newFieldValues: {}
+        watermark: null, headerFooter: null, attachments: [],
+        pageNumber: null, removeHeaderFooter: null, newFieldValues: {}
       });
       selectedId = null; multiSel.clear(); selection = null;
       markDirty();
@@ -11401,6 +11395,7 @@ window.AppBridge = {
   get fitMode() { return fitMode; },
   restoreView, fitW: fitWidth, fitP: fitPage,
   setExtrasBookmarks: (bms) => { extras.bookmarks = bms; },
+  setSources: (list) => { sources = list; },
   loadSource, markDirty, markClean, docIsDirty, hasUnsavedDocs, showProgress, setProgress, hideProgress,
   get docDirty() { return docDirty; },
   get viewMode() { return viewMode; },

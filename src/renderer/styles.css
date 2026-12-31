@@ -2771,3 +2771,33 @@ body.ai-win-dragging iframe{pointer-events:none}
   #ai-dock #ai-tab-model #ai-llama-box{break-inside:auto}
   #ai-dock #ai-tab-model #ai-llama-box>*{break-inside:avoid}
 }
+
+/* 頁首頁尾與頁碼對話框（簡潔、文字一般大小） */
+.hf-dialog{font-size:14px;display:flex;flex-direction:column;gap:9px}
+.hf-dialog p.hint{margin:0}
+.hf-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px 14px}
+.hf-cell-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:4px}
+.hf-cell input{width:100%;box-sizing:border-box;padding:6px 9px}
+.hf-insert{padding:3px 6px}
+.hf-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.hf-label{font-weight:600;flex:none}
+.hf-row select,.hf-row input[type=text],.hf-row input[type=number]{padding:6px 8px}
+.hf-margin{display:flex;align-items:center;gap:5px}
+.hf-margin input{width:64px}
+.hf-check{display:flex;align-items:center;gap:5px}
+.hf-seg{display:inline-flex;border:1px solid var(--border);border-radius:6px;overflow:hidden}
+.hf-seg button{border:none;background:transparent;padding:6px 14px;cursor:pointer;color:var(--text)}
+.hf-seg button.active{background:var(--accent);color:var(--on-accent);font-weight:700}
+.hf-preview-box{border:1px solid var(--border);border-radius:8px;padding:10px 14px}
+.hf-preview-head{display:flex;align-items:center;gap:12px;margin-bottom:8px}
+.hf-preview-head>span:first-child{font-weight:700}
+.hf-preview-nav{margin-left:auto;display:flex;align-items:center;gap:8px}
+.hf-preview-nav button{padding:5px 12px}
+#hf-preview{display:block;margin:0 auto;max-width:100%;border:1px solid var(--border);background:#fff}
+.hf-font-panel{display:flex;align-items:center;gap:8px;flex-wrap:wrap;border:1px solid var(--border);border-radius:8px;padding:10px 12px}
+.hf-font-panel input[type=number]{width:64px}
+#hf-manage-list{display:flex;flex-direction:column;gap:6px;min-height:60px}
+.hf-manage-item{text-align:left;padding:8px 12px;border:1px solid var(--border);border-radius:6px;background:transparent;color:var(--text);cursor:pointer}
+.hf-manage-item.active{border-color:var(--accent);background:var(--btn-hover);font-weight:700}
+#hf-error,#hf-manage-error{color:#c62828;min-height:1em}
+@media (max-width:760px){.hf-grid{grid-template-columns:1fr 1fr}}
