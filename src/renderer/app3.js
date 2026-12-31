@@ -422,6 +422,19 @@ function bindScrollPageEdit(holder, idx) {
       layoutScroll();
       return;
     }
+    /* #469 連續捲動：先命中已多選向量就整組移動，舊版只認註解，
+       拖已選線本身被當重新圈選、整組不動。上層註解優先。 */
+    if (['select', 'editobjects', 'rect', 'ellipse', 'cloud', 'line',
+        'arrow', 'freehand'].includes(tool) && B.vectorDragHitItem &&
+        !(B.hitTestPage && B.hitTestPage(idx, px, py))) {
+      const item = B.vectorDragHitItem(idx, px, py, scrollScale);
+      if (item) {
+        drag = { kind: 'move', ann: null, vectorItem: item,
+          start: [px, py], last: [px, py], moved: false, ownsHistory: false,
+          additive: !!(e.shiftKey || e.ctrlKey || e.metaKey) };
+        return;
+      }
+    }
     if (tool === 'editobjects' || tool === 'editimage') {
       let down = true;
       const onUp = () => { down = false; document.removeEventListener('pointerup', onUp); };
@@ -566,8 +579,14 @@ function bindScrollPageEdit(holder, idx) {
       return;
     }
     if (drag.kind === 'move') {
+      /* 點一下已多選線（未拖動）放開時收合單選，微抖不算拖曳 */
+      if (drag.vectorItem && !drag.moved &&
+          Math.hypot(px - drag.start[0], py - drag.start[1]) < 2) return;
       const dx = px - drag.last[0], dy = py - drag.last[1];
       if (dx || dy) {
+        if (!drag.moved && drag.ownsHistory === false) {
+          B.pushHistory(); drag.ownsHistory = true;
+        }
         if (B.moveSelectionGroup) B.moveSelectionGroup(idx, dx, dy, drag.ann);
         else B.translateAnn(drag.ann, dx, dy);
         drag.last = [px, py]; drag.moved = true;
@@ -615,6 +634,12 @@ function bindScrollPageEdit(holder, idx) {
     const { px, py } = pos(e);
     if (d.kind === 'move') {
       if (!d.moved && d.ownsHistory && B.undoStack) B.undoStack.pop();
+      if (!d.moved && d.vectorItem && B.selectVector) {
+        /* #469 點一下已多選線：Shift/Ctrl 取消該支，一般點選收合單選 */
+        if (d.additive) B.selectVector(idx, d.vectorItem.shape, { additive: true });
+        else if ((B.selectedVectors || []).length + (B.multiSel ? B.multiSel.size : 0) > 1)
+          B.selectVector(idx, d.vectorItem.shape);
+      }
       refreshScrollAnns(idx);
       B.updateProps();
       return;

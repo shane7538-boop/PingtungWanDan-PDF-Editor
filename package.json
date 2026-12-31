@@ -42,7 +42,8 @@
     "build:win:electron-dev": "electron-builder --win zip --x64",
     "test:ui:pr427": "xvfb-run -a npx electron --no-sandbox test/ui-visual-diff-test.js && xvfb-run -a npx electron --no-sandbox test/ui-measure-angle-radius-test.js && xvfb-run -a npx electron --no-sandbox test/ui-new-features-e2e-test.js && xvfb-run -a npx electron --no-sandbox test/ui-measure-multimode-test.js",
     "test:ui:ai-layout": "xvfb-run -a npx electron --no-sandbox test/ui-ai-panel-layout-453-test.js",
-    "test:ui:marquee": "xvfb-run -a npx electron --no-sandbox test/ui-marquee-select-465-test.js"
+    "test:ui:marquee": "xvfb-run -a npx electron --no-sandbox test/ui-marquee-select-465-test.js",
+    "test:ui:marquee-drag": "xvfb-run -a npx electron --no-sandbox test/ui-marquee-drag-469-test.js"
   },
   "dependencies": {
     "@cantoo/fontkit": "^2.0.12",

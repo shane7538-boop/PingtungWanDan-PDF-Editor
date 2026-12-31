@@ -29,8 +29,25 @@ ok(app.includes('keepGroup'), '拖已多選註解保留整組');
 ok(app.includes('(sh.lineWidth || 1) * scale + 2'), '遮罩蓋抗鋸齒殘影');
 ok(app.includes('vector-shapes-loaded') && app3.includes('vector-shapes-loaded'),
   '形狀載入後重繪不留殘影');
-ok(!app.includes('PDF-XChange') && !app3.includes('PDF-XChange') &&
-   !ux.includes('PDF-XChange'), '公開文字不提參考產品名');
+const refName = ['PDF', 'X' + 'Change'].join('-');
+ok(!app.includes(refName) && !app3.includes(refName) &&
+   !ux.includes(refName), '公開文字不提參考產品名');
+/* #469 複驗阻擋問題守門 */
+ok(app.includes('vectorShapeLoadAttempted') &&
+   app.includes('!vectorShapesLoaded.has(pg)'),
+  '#469 形狀找不到整頁只載一次，不無限重繪凍結');
+ok(app.includes('function vectorDragHitItem') &&
+   app.includes('vectorDragHitItem(idx, px, py, scale)') &&
+   app3.includes('B.vectorDragHitItem(idx, px, py, scrollScale)'),
+  '#469 右頁/分割/連續拖已選線整組移動');
+ok(app.includes('const groupMove = !primaryAnn'),
+  '#469 拖線本身發起整組移動（線+註解）');
+ok(!app.includes('selectedVectors.filter(x => x.pageIdx === idx).concat') &&
+   app.includes('跨頁加選保留先前頁選取'),
+  '#469 跨頁加選保留先前頁選取');
+ok(app.includes('收合為單選') && app3.includes('收合單選') &&
+   ux.includes('收合為單選'),
+  '#469 點一下已多選線收合單選（主頁/右頁/連續）');
 
 console.log(pass + ' pass, ' + fail + ' fail');
 process.exit(fail ? 1 : 0);

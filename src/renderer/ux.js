@@ -779,11 +779,17 @@
         };
         const up = () => { document.removeEventListener('pointermove',move);
           document.removeEventListener('pointerup',up);
-          if (!pushed && additiveAtDown && !hitDir) {
+          if (!pushed && !hitDir && additiveAtDown) {
             /* Shift/Ctrl 點已選物件但沒拖動＝取消該物件多選 */
             B.selectVector(hitItem.pageIdx, hitItem.shape, { additive: true });
             B.status('已多選 ' + ((B.selectedVectors || []).length + B.multiSel.size) +
               ' 個物件，拖曳任一個一起移動');
+          } else if (!pushed && !hitDir &&
+              group.length + groupAnns.length > 1) {
+            /* #469 一般點一下已多選線（沒拖動）收合為單選，
+               與拖曳整組移動分開判定。 */
+            B.selectVector(hitItem.pageIdx, hitItem.shape);
+            B.status('已選取既有向量形狀：拖端點改形狀、拖中點/線身移動、Shift/Ctrl 點選多條線/箭頭一起移動、Delete 刪除');
           }
           B.drawOverlay();
           if (B.updateProps) B.updateProps();
