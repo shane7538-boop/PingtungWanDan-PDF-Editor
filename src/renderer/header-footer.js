@@ -376,6 +376,10 @@ async function addDialog(kind, opts) {
   if (validateOk) $('#modal-btns').removeEventListener('click', validateOk, true);
   if (!ok) return false;
   const s = readSettings();
+  /* 舊版 Bates 前綴新對話框無欄位（設計圖未含），套用時保留不默默丟棄 */
+  if (init.batesPrefix && !s.batesPrefix) {
+    s.batesPrefix = init.batesPrefix; s.pad = init.pad || 6;
+  }
   if (opts.templateMode) {
     /* modal 關閉後 body 未清除，名稱輸入值還讀得到 */
     const nameEl = $('#hf-tpl-name');

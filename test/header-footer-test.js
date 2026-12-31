@@ -182,5 +182,10 @@ const build = (src, pages, extra) => ExportCore.buildPdf(Object.assign({
     !textsBatch.join(' ').includes('博成科技'),
     '批次加入先移除舊標記（舊格式相容）');
 
+  const bates = HF.toExport(HF.normalizeSettings(
+    { footerCenter: '&P', batesPrefix: 'DOC-', pad: 6 }, 'headerFooter'),
+    { total: 4, current: 1 });
+  ok(bates.batesPrefix === 'DOC-' && bates.pad === 6, 'Bates 前綴保留不丟棄');
+
   console.log('header-footer-test: ' + n + ' passed, 0 failed');
 })().catch(e => { console.error(e); process.exit(1); });
