@@ -535,6 +535,55 @@ async function copyPagesToDoc(fromIdx, indices, toIdx, insertAt) {
   const sorted = [...new Set(indices)].sort((a, b) => a - b);
   return insertPageItems(pageItemsFromDoc(src, sorted), toIdx, insertAt);
 }
+/* #477 縮圖右鍵「擷取選取頁面開成新文件」：單選/Ctrl 多選/Shift 連選
+   依原頁序、含註解直接開成新分頁，不必先另存再開啟。
+   沿用 #353 完整頁面深複製（註解仍可編輯、表單值跟著走）；
+   來源改成無路徑副本，Ctrl+S 走另存、不會覆寫原檔。
+   書籤只帶選取頁內的並重映射頁碼；浮水印/頁首頁尾/頁碼設定跟著帶
+   （與「擷取頁面…」另存的內容一致），附件是文件層級不帶。 */
+async function extractPagesToNewDoc(indices) {
+  if (!needDoc()) return 0;
+  saveDocState();
+  const src = docs[activeDoc];
+  if (!src) return 0;
+  const sorted = [...new Set(indices && indices.length ? indices : [current])]
+    .filter(i => src.pages[i]).sort((a, b) => a - b);
+  if (!sorted.length) { status('請先在縮圖選取要擷取的頁面'); return 0; }
+  const base = String(src.name || '文件').replace(/\.pdf$/i, '');
+  let name = base + '-擷取頁面.pdf';
+  for (let n = 2; docs.some(d => d.name === name); n++)
+    name = base + '-擷取頁面 (' + n + ').pdf';
+  const ex = freshExtras();
+  const srcEx = src.extras || {};
+  ['watermark', 'headerFooter', 'pageNumber', 'removeHeaderFooter'].forEach(k => {
+    if (srcEx[k]) ex[k] = JSON.parse(JSON.stringify(srcEx[k]));
+  });
+  const pageMap = new Map(sorted.map((p, i) => [p, i]));
+  let prevDepth = -1;
+  ex.bookmarks = (srcEx.bookmarks || [])
+    .filter(b => b && pageMap.has(b.page))
+    .map(b => {
+      const depth = Math.max(0, Math.min(b.depth || 0, prevDepth + 1));
+      prevDepth = depth;
+      return Object.assign({}, b, { page: pageMap.get(b.page), depth });
+    });
+  const d = { name, sources: [], pages: [], current: 0, _dirty: true,
+    formValues: {},
+    metadata: Object.assign({}, src.metadata || {},
+      { title: name.replace(/\.pdf$/i, '') }),
+    extras: ex, undoStack: [], redoStack: [], scale: src.scale || 1.2 };
+  d.pages = clonePageItemsInto(pageItemsFromDoc(src, sorted), d);
+  /* 來源換無路徑副本（bytes/pdf.js 文件共用）：新文件存檔一律另存，
+     不得因 sources[0].path 指向原檔而 Ctrl+S 覆寫原文件。 */
+  d.sources = d.sources.map(s => Object.assign({}, s, { path: null }));
+  docs.push(d);
+  activeDoc = -1;
+  await switchDoc(docs.length - 1);
+  fitWidth();
+  status('已擷取 ' + sorted.length + ' 頁開成新文件「' + name +
+    '」（含註解，原文件保留；存檔時另存新檔，不會覆寫原檔）');
+  return sorted.length;
+}
 function copyPagesToClipboard(indices) {
   saveDocState();
   const d = docs[activeDoc];
@@ -10219,6 +10268,8 @@ Object.assign(actions, {
     if (!idx) return;
     saveAs(idx, '擷取頁面.pdf');
   },
+  /* #477 縮圖選取頁直接開成新文件分頁（保留上方手打範圍另存） */
+  extractToNewDoc: (indices) => extractPagesToNewDoc(indices),
   splitRange: async () => {
     if (!needDoc()) return;
     const ok = await showModal('依範圍分割',

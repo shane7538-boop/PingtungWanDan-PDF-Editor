@@ -432,6 +432,8 @@
         '-',
         { label: '旋轉此頁', fn: () => B.actions.rotate && B.actions.rotate() },
         { label: '刪除頁面', fn: () => B.actions.deletePages && B.actions.deletePages(selIdx) },
+        { label: '擷取選取頁面開成新文件（' + selIdx.length + ' 頁）',
+          fn: () => B.actions.extractToNewDoc && B.actions.extractToNewDoc(selIdx) },
         { label: '擷取頁面…', fn: () => B.actions.extract && B.actions.extract() },
         { label: '取代頁面…', fn: () => B.actions.replacePage && B.actions.replacePage() },
         '-',

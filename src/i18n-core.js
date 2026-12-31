@@ -7,6 +7,11 @@
   var LOCALES = ['zh-Hant', 'en', 'ru'];
   var DICT = {
     "en": {
+      "擷取選取頁面開成新文件": "Extract selected pages into a new document",
+      "-擷取頁面 (": "-Extracted pages (",
+      "頁開成新文件": " page(s) into a new document ",
+      "含註解，原文件保留；存檔時另存新檔，不會覆寫原檔": "annotations included, original document kept; saving asks for a new file and never overwrites the original",
+      "請先在縮圖選取要擷取的頁面": "Select the pages to extract in the thumbnails first",
       "請先選取註解/圖片再": "Select an annotation/image first to ",
       "個註解/圖片，換頁按 Ctrl+V 貼上": " annotation(s)/image(s); go to another page and press Ctrl+V to paste",
       "（Ctrl+Z 可復原）": " (Ctrl+Z to undo)",
@@ -6225,6 +6230,11 @@
       "黑白": "Black and White",
     },
     "ru": {
+      "擷取選取頁面開成新文件": "Извлечь выбранные страницы в новый документ",
+      "-擷取頁面 (": "-Извлечённые страницы (",
+      "頁開成新文件": " стр. в новый документ ",
+      "含註解，原文件保留；存檔時另存新檔，不會覆寫原檔": "примечания включены, исходный документ сохранён; при сохранении будет запрошен новый файл, оригинал не перезаписывается",
+      "請先在縮圖選取要擷取的頁面": "Сначала выберите страницы для извлечения на миниатюрах",
       "請先選取註解/圖片再": "Сначала выберите примечание/изображение: ",
       "個註解/圖片，換頁按 Ctrl+V 貼上": " примечаний/изображений; перейдите на другую страницу и нажмите Ctrl+V",
       "（Ctrl+Z 可復原）": " (Ctrl+Z — отмена)",
