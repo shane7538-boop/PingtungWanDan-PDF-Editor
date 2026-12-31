@@ -201,6 +201,14 @@ ipcMain.handle('google-translate', async (_e, opts) => {
   return translateGoogle(opts && opts.text, opts && opts.source,
     opts && opts.target);
 });
+/* #479 Microsoft Bing 翻譯：沒填金鑰走 Bing 網頁端點（非官方），
+   填了 Azure 金鑰走官方 API；主機固定於 bing-translate.js。 */
+ipcMain.handle('bing-translate', async (_e, opts) => {
+  const { translateBing } = require('./bing-translate.js');
+  return translateBing(opts && opts.text, opts && opts.source,
+    opts && opts.target,
+    { apiKey: opts && opts.apiKey, region: opts && opts.region });
+});
 ipcMain.handle('web-search', async (_e, opts) => {
   const { searchWeb } = require('./web-search.js');
   return searchWeb(opts && opts.query, opts || {});

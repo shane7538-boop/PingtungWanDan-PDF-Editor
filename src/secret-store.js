@@ -11,7 +11,7 @@
    已攻陷 renderer 的攻擊者。 */
 'use strict';
 
-var SECRET_KEYS = ['llmApiKey', 'searchApiKey', 'hfToken'];
+var SECRET_KEYS = ['llmApiKey', 'searchApiKey', 'hfToken', 'bingApiKey'];
 var PREFIX = 'safestorage:v1:';
 
 function clone(v) { return v == null ? v : JSON.parse(JSON.stringify(v)); }

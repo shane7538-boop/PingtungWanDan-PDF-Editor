@@ -701,6 +701,12 @@
       return invoke('google_translate', { text: opts.text || '',
         source: opts.source || 'auto', target: opts.target || 'zh-TW' });
     },
+    bingTranslate: function (opts) {
+      opts = opts || {};
+      return invoke('bing_translate', { text: opts.text || '',
+        source: opts.source || 'auto', target: opts.target || 'zh-TW',
+        apiKey: opts.apiKey || null, region: opts.region || null });
+    },
     webSearch: function (opts) {
       opts = opts || {};
       return invoke('web_search', { query: opts.query || '',

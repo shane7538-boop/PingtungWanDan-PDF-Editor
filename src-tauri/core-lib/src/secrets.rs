@@ -10,7 +10,8 @@
 
 use serde_json::Value;
 
-pub const SECRET_KEYS: [&str; 3] = ["llmApiKey", "searchApiKey", "hfToken"];
+pub const SECRET_KEYS: [&str; 4] =
+    ["llmApiKey", "searchApiKey", "hfToken", "bingApiKey"];
 pub const PREFIX: &str = "dpapi:v1:";
 
 fn map_secrets(store: &Value, transform: &dyn Fn(&str) -> String) -> Value {

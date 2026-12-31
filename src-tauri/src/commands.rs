@@ -336,6 +336,26 @@ pub async fn google_translate(
     .map_err(|e| format!("Google 翻譯工作失敗：{}", e))?
 }
 
+/// Microsoft Bing 翻譯（#479）：沒填金鑰走 Bing 網頁端點（非官方），
+/// 填了 Azure 金鑰走官方 API；文字送到 Microsoft，介面已明示。
+#[tauri::command]
+pub async fn bing_translate(
+    text: String,
+    source: Option<String>,
+    target: Option<String>,
+    api_key: Option<String>,
+    region: Option<String>,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        llm::bing_translate(&text, source.as_deref().unwrap_or("auto"),
+            target.as_deref().unwrap_or("zh-TW"),
+            api_key.as_deref().unwrap_or(""),
+            region.as_deref().unwrap_or(""))
+    })
+    .await
+    .map_err(|e| format!("Microsoft Bing 翻譯工作失敗：{}", e))?
+}
+
 /// TSA 時間戳記（RFC 3161）：Rust 組請求、解析回應（core-lib protect）。
 #[tauri::command]
 pub async fn tsa_request(url: String, hash_hex: String) -> Result<Value, String> {

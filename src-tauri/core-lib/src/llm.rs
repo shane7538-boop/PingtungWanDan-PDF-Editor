@@ -796,6 +796,275 @@ pub fn google_translate(text: &str, source: &str, target: &str) -> Result<Value,
     }))
 }
 
+/// Microsoft Bing 翻譯（#479，與 src/bing-translate.js 同規格）。
+/// 查證（2026-12-31）：官方 API 需 Azure 金鑰；免金鑰 Edge token
+/// 端點已 404 失效；沒填金鑰走 Bing 網頁端點 ttranslatev3
+/// （非官方，可能限流/驗證碼/失效，介面已明示），填了金鑰走
+/// Azure 官方 api.cognitive.microsofttranslator.com。主機固定。
+pub fn bing_lang_code(code: &str) -> String {
+    match code.trim() {
+        "" | "auto" => "auto".to_string(),
+        "zh-TW" => "zh-Hant".to_string(),
+        "zh-CN" => "zh-Hans".to_string(),
+        other => other.to_string(),
+    }
+}
+pub fn from_bing_lang_code(code: &str) -> String {
+    match code.trim() {
+        "zh-Hant" | "zh-TW" => "zh-TW".to_string(),
+        "zh-Hans" | "zh-CN" => "zh-CN".to_string(),
+        "" => "auto".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Bing 網頁版與 Azure 官方版回應同形：
+/// [{detectedLanguage:{language},translations:[{text,to}]}]
+pub fn parse_bing_translate(data: &Value) -> Option<(String, String)> {
+    let first = data.get(0)?;
+    let translations = first.get("translations")?.as_array()?;
+    let mut text = String::new();
+    for t in translations {
+        if let Some(s) = t.get("text").and_then(|v| v.as_str()) {
+            text.push_str(s);
+        }
+    }
+    if text.is_empty() {
+        return None;
+    }
+    let detected = first
+        .get("detectedLanguage")
+        .and_then(|d| d.get("language"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("auto");
+    Some((text, from_bing_lang_code(detected)))
+}
+
+/// 從翻譯頁 HTML 取 IG 與防濫用 token/key。
+/// params_AbusePreventionHelper = [key, token, ttlMs]
+pub fn parse_bing_session(html: &str) -> Option<(String, String, String)> {
+    let ig_start = html.find("IG:\"")? + 4;
+    let ig_end = html[ig_start..].find('"')? + ig_start;
+    let ig = &html[ig_start..ig_end];
+    let marker = "params_AbusePreventionHelper";
+    let pos = html.find(marker)? + marker.len();
+    let rest = &html[pos..];
+    let open = rest.find('[')?;
+    let close = rest.find(']')?;
+    if close <= open {
+        return None;
+    }
+    let inner = &rest[open + 1..close];
+    let mut parts = inner.splitn(3, ',');
+    let key = parts.next()?.trim();
+    let token = parts.next()?.trim().trim_matches('"');
+    if ig.is_empty() || key.is_empty() || token.is_empty()
+        || !key.chars().all(|c| c.is_ascii_digit())
+    {
+        return None;
+    }
+    Some((ig.to_string(), key.to_string(), token.to_string()))
+}
+
+fn bing_http_error(code: u16, via_azure: bool) -> String {
+    if via_azure {
+        format!(
+            "Microsoft Bing 翻譯（Azure 官方）回應 {}{}",
+            code,
+            if code == 401 || code == 403 {
+                "（金鑰或 region 可能不對，請檢查後再試）"
+            } else {
+                "（可能被限流，稍後再試或改用 Google／AI 模型）"
+            }
+        )
+    } else {
+        format!(
+            "Microsoft Bing 翻譯回應 {}（非官方網頁端點，可能被限流或擋下；稍後再試、改用 Google／AI 模型，或填 Azure 金鑰走官方 API）",
+            code
+        )
+    }
+}
+
+const BING_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) \
+    AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 \
+    Safari/537.36 Edg/131.0.0.0";
+
+fn bing_translate_chunk_web(
+    chunk: &str,
+    src: &str,
+    tgt: &str,
+) -> Result<(String, String), String> {
+    // 403/驗證碼可能是 token 失效：換新 session 再試一次
+    for attempt in 0..2 {
+        let page = agent(Duration::from_secs(20))
+            .get("https://www.bing.com/translator")
+            .set("User-Agent", BING_UA)
+            .call()
+            .map_err(|e| match e {
+                ureq::Error::Status(code, _) => bing_http_error(code, false),
+                other => format!(
+                    "Microsoft Bing 翻譯連線失敗（可能離線）：{}", other),
+            })?;
+        let cookie = page
+            .all("set-cookie")
+            .iter()
+            .map(|c| c.split(';').next().unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join("; ");
+        let mut html = String::new();
+        page.into_reader()
+            .take(4 * 1024 * 1024)
+            .read_to_string(&mut html)
+            .map_err(|e| e.to_string())?;
+        let (ig, key, token) = parse_bing_session(&html).ok_or_else(|| {
+            "Microsoft Bing 翻譯頁面格式已變更（取不到工作階段），請改用 Google／AI 模型，或填 Azure 金鑰走官方 API"
+                .to_string()
+        })?;
+        let url = format!(
+            "https://www.bing.com/ttranslatev3?isVertical=1&&IG={}&IID=translator.5023.1",
+            percent_encode(&ig)
+        );
+        let body = format!(
+            "fromLang={}&text={}&to={}&token={}&key={}",
+            percent_encode(if src == "auto" { "auto-detect" } else { src }),
+            percent_encode(chunk),
+            percent_encode(tgt),
+            percent_encode(&token),
+            percent_encode(&key)
+        );
+        let mut req = agent(Duration::from_secs(20))
+            .post(&url)
+            .set("Content-Type", "application/x-www-form-urlencoded")
+            .set("User-Agent", BING_UA)
+            .set("Referer", "https://www.bing.com/translator");
+        if !cookie.is_empty() {
+            req = req.set("Cookie", &cookie);
+        }
+        let resp = match req.send_string(&body) {
+            Ok(r) => r,
+            Err(ureq::Error::Status(code, _)) => {
+                if attempt == 0 && (code == 401 || code == 403) {
+                    continue;
+                }
+                return Err(bing_http_error(code, false));
+            }
+            Err(other) => {
+                return Err(format!(
+                    "Microsoft Bing 翻譯連線失敗（可能離線）：{}", other));
+            }
+        };
+        let mut resp_body = String::new();
+        resp.into_reader()
+            .take(1024 * 1024)
+            .read_to_string(&mut resp_body)
+            .map_err(|e| e.to_string())?;
+        let json: Value = serde_json::from_str(&resp_body).map_err(|_| {
+            "Microsoft Bing 翻譯回應格式異常，請改用 Google／AI 模型再試"
+                .to_string()
+        })?;
+        if json.get("ShowCaptcha").and_then(|v| v.as_bool()) == Some(true) {
+            if attempt == 0 {
+                continue;
+            }
+            return Err("Microsoft Bing 翻譯要求驗證碼（非官方網頁端點被限流）；稍後再試、改用 Google／AI 模型，或填 Azure 金鑰走官方 API".to_string());
+        }
+        if let Some(code) = json.get("statusCode").and_then(|v| v.as_u64()) {
+            return Err(bing_http_error(code as u16, false));
+        }
+        return parse_bing_translate(&json).ok_or_else(|| {
+            "Microsoft Bing 翻譯回應格式異常，請改用 Google／AI 模型再試"
+                .to_string()
+        });
+    }
+    Err(bing_http_error(403, false))
+}
+
+fn bing_translate_chunk_azure(
+    chunk: &str,
+    src: &str,
+    tgt: &str,
+    api_key: &str,
+    region: &str,
+) -> Result<(String, String), String> {
+    let mut url = format!(
+        "https://api.cognitive.microsofttranslator.com/translate?api-version=3.0&to={}",
+        percent_encode(tgt)
+    );
+    if src != "auto" {
+        url.push_str(&format!("&from={}", percent_encode(src)));
+    }
+    let mut req = agent(Duration::from_secs(20))
+        .post(&url)
+        .set("Content-Type", "application/json;charset=UTF-8")
+        .set("Ocp-Apim-Subscription-Key", api_key);
+    if !region.trim().is_empty() {
+        req = req.set("Ocp-Apim-Subscription-Region", region.trim());
+    }
+    let resp = req
+        .send_string(&json!([{ "Text": chunk }]).to_string())
+        .map_err(|e| match e {
+            ureq::Error::Status(code, _) => bing_http_error(code, true),
+            other => format!(
+                "Microsoft Bing 翻譯（Azure 官方）連線失敗（可能離線）：{}",
+                other
+            ),
+        })?;
+    let mut body = String::new();
+    resp.into_reader()
+        .take(1024 * 1024)
+        .read_to_string(&mut body)
+        .map_err(|e| e.to_string())?;
+    let json: Value = serde_json::from_str(&body).map_err(|_| {
+        "Microsoft Bing 翻譯（Azure 官方）回應格式異常，請檢查金鑰與 region"
+            .to_string()
+    })?;
+    parse_bing_translate(&json).ok_or_else(|| {
+        "Microsoft Bing 翻譯（Azure 官方）回應格式異常，請檢查金鑰與 region"
+            .to_string()
+    })
+}
+
+pub fn bing_translate(
+    text: &str,
+    source: &str,
+    target: &str,
+    api_key: &str,
+    region: &str,
+) -> Result<Value, String> {
+    let src = bing_lang_code(source);
+    let tgt = bing_lang_code(target);
+    if tgt == "auto" {
+        return Err("Microsoft Bing 翻譯需選擇譯成語言".to_string());
+    }
+    let chunks = chunk_for_google(text, 900);
+    if chunks.is_empty() {
+        return Err("沒有可翻譯的文字".to_string());
+    }
+    let key = api_key.trim();
+    let mut out: Vec<String> = Vec::new();
+    let mut detected = "auto".to_string();
+    for (i, chunk) in chunks.iter().enumerate() {
+        if i > 0 {
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        let (translated, det) = if key.is_empty() {
+            bing_translate_chunk_web(chunk, &src, &tgt)?
+        } else {
+            bing_translate_chunk_azure(chunk, &src, &tgt, key, region)?
+        };
+        if detected == "auto" {
+            detected = det;
+        }
+        out.push(translated.trim().to_string());
+    }
+    Ok(json!({
+        "text": out.join("\n\n"),
+        "detectedLang": detected,
+        "chunks": chunks.len(),
+        "backend": if key.is_empty() { "bing" } else { "bing-azure" }
+    }))
+}
+
 fn percent_encode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
@@ -1226,6 +1495,29 @@ mod tests {
         assert!(chunks.len() >= 2);
         assert!(chunks.iter().all(|c| c.chars().count() <= 1501));
         assert!(google_translate("hi", "auto", "auto").is_err());
+    }
+
+    #[test]
+    fn bing_translate_parse_session_and_lang() {
+        let data = json!([{
+            "detectedLanguage": {"language": "en", "score": 1.0},
+            "translations": [{"text": "你好世界", "to": "zh-Hant"}]
+        }]);
+        let (text, det) = parse_bing_translate(&data).unwrap();
+        assert_eq!(text, "你好世界");
+        assert_eq!(det, "en");
+        assert!(parse_bing_translate(&json!({"ShowCaptcha": true})).is_none());
+        assert_eq!(bing_lang_code("zh-TW"), "zh-Hant");
+        assert_eq!(bing_lang_code("zh-CN"), "zh-Hans");
+        assert_eq!(bing_lang_code("auto"), "auto");
+        assert_eq!(from_bing_lang_code("zh-Hant"), "zh-TW");
+        let html = "x IG:\"ABC123\" y params_AbusePreventionHelper = [1798729084549,\"tok_abc\",3600000]; z";
+        let (ig, key, token) = parse_bing_session(html).unwrap();
+        assert_eq!(ig, "ABC123");
+        assert_eq!(key, "1798729084549");
+        assert_eq!(token, "tok_abc");
+        assert!(parse_bing_session("<html></html>").is_none());
+        assert!(bing_translate("hi", "auto", "auto", "", "").is_err());
     }
 
     #[test]
