@@ -567,6 +567,15 @@
     }
   });
 
+  /* #463 複驗：拖曳註解跨過介面文字會產生視窗文字選取，下一次拖曳
+     被原生 HTML5 拖曳（dragstart）劫持、pointercancel 後拖不動，
+     Ctrl+X 也誤走文字複製。頁面區不做原生拖曳，一律擋 dragstart，
+     註解拖曳走 pointer 事件。 */
+  document.addEventListener('dragstart', e => {
+    if (e.target.closest && e.target.closest('#overlay, #overlay2, #scroll-view, .split-cont-page'))
+      e.preventDefault();
+  });
+
   /* ---------- 鍵盤：方向鍵微移 / Esc / Ctrl+D ---------- */
   document.addEventListener('keydown', e => {
     const tag = (e.target.tagName || '').toLowerCase();
@@ -582,9 +591,16 @@
       (e.target.closest && e.target.closest('#side-thumbs'));
     const textSel = (B.selection && B.selection.text) ||
       (window.getSelection && String(window.getSelection()).trim());
+    /* #463 複驗：雙頁右頁/分割區選取的註解不在目前頁，selectedAnn()
+       只找目前頁會回 null，舊判定把 Ctrl+C/X 誤當剪/複製目前頁。
+       任一頁有選取註解（selectedId/multiSel）就不走頁面剪貼簿，
+       除非使用者正在縮圖區操作（inThumbs 優先剪頁面）。 */
+    const annSel = !!(a || B.multiSel.size ||
+      (B.selectedId != null && B.pages && B.pages.some(pg =>
+        (pg.anns || []).some(x => x.id === B.selectedId))));
     const pageCopy = B.pages && B.pages.length && !textSel &&
       !(a && a.dataUrl) &&
-      (thumbSel.size > 0 || inThumbs || !a);
+      (thumbSel.size > 0 || inThumbs || !annSel);
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && pageCopy) {
       e.preventDefault();
       const sel = thumbSel.size ? [...thumbSel].sort((x, y) => x - y) : [B.current];
@@ -594,7 +610,7 @@
     /* #460 Ctrl+C 複製選取註解（圖片單選走 app.js 系統剪貼簿，
        多選/一般註解走註解剪貼簿，Ctrl+V 貼到上下頁） */
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && !textSel &&
-        (a || B.multiSel.size) && !(a && a.dataUrl && B.multiSel.size <= 1)) {
+        annSel && !(a && a.dataUrl && B.multiSel.size <= 1)) {
       e.preventDefault();
       if (B.actions.copyAnn) B.actions.copyAnn();
       return;
@@ -609,7 +625,7 @@
         return;
       }
       const pageCut = B.pages && B.pages.length &&
-        (thumbSel.size > 0 || inThumbs || (!a && !B.multiSel.size));
+        (thumbSel.size > 0 || inThumbs || !annSel);
       e.preventDefault();
       if (pageCut) {
         const sel = thumbSel.size ? [...thumbSel].sort((x, y) => x - y) : [B.current];

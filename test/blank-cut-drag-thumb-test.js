@@ -37,4 +37,10 @@ ok(css.includes('var(--thumb-w,140px)'), 'thumb column width from size');
 ok(app.includes("box.style.setProperty('--thumb-w'"), 'thumb size var set');
 ok(app.includes("classList.contains('thumb-multi')"), 'multi-column drag判定');
 
+/* #463 複驗修復：右頁/分割選取註解 Ctrl+C/X 不誤剪頁面、
+   主頁拖曳不選介面文字、頁面區擋原生 dragstart */
+ok(ux.includes('const annSel ='), 'ann selection on any page');
+ok(ux.includes("addEventListener('dragstart'"), 'native dragstart guard');
+ok(app.includes('#463 複驗：主頁拖曳註解跨出頁面時'), 'main overlay preventDefault');
+
 console.log('blank-cut-drag-thumb-test: ' + n + ' passed, 0 failed');

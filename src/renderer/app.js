@@ -5396,6 +5396,15 @@ function bindOverlay() {
     }
     if (e.button !== 0) return; // 右鍵交給右鍵選單，不清選取
     if (!pages.length) return;
+    /* #463 複驗：主頁拖曳註解跨出頁面時，沒 preventDefault 會選到
+       介面文字，下一次拖曳被原生拖曳劫持（右頁/分割/連續路徑
+       本來就有 preventDefault，只有主頁漏了）。先把輸入框焦點
+       放掉，避免 preventDefault 後鍵盤還留在輸入框。 */
+    const ae = document.activeElement;
+    if (ae && ae !== document.body &&
+        (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' ||
+         ae.tagName === 'SELECT' || ae.isContentEditable)) ae.blur();
+    e.preventDefault();
     try { ov.setPointerCapture(e.pointerId); } catch (err) { /* 合成事件無 active pointer */ }
     const [vx, vy] = overlayPos(e);
     const [px, py] = viewToPdf(vx, vy);
