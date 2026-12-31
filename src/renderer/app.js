@@ -7788,24 +7788,22 @@ function bindConversionLossActions() {
 /* 內建 DXF 渲染出 PDF：線條/圓/弧/橢圓/文字（嵌入 NotoSansTC），
    圖面等比縮放置中於 A3 橫式。INSERT 圖塊已在 parseDxf 展開；
    誠實限制：填充圖案與線型不保留，複雜圖面請用 AutoCAD 出圖。 */
-async function renderDxfToPdf(dxfText) {
+async function renderDxfToPdf(dxfText, selectedLayoutIds) {
   const parsed = window.CadCore.parseDxf(dxfText);
-  if (!parsed.entities.length) throw new Error('DXF 內沒有可渲染的圖元（ENTITIES 為空）。');
+  /* #464 每個勾選頁籤一頁；未指定勾選時轉全部非空白頁籤 */
+  const allPages = parsed.pages && parsed.pages.length ? parsed.pages
+    : [{ id: 'model', name: '模型', kind: 'model',
+        entities: parsed.entities, bbox: parsed.bbox, empty: !parsed.entities.length }];
+  const selPages = selectedLayoutIds
+    ? allPages.filter(pg => selectedLayoutIds.includes(pg.id))
+    : allPages.filter(pg => !pg.empty);
+  if (!selPages.length)
+    throw new Error('DXF 內沒有可渲染的圖元（ENTITIES 為空）。');
   const mm = window.CadCore.insUnitsToMm(parsed.insUnits);
   const doc = await PDFLib.PDFDocument.create();
   doc.registerFontkit(window.fontkit);
   if (!fontBytes) fontBytes = await window.api.readFont();
   const font = await doc.embedFont(fontBytes, { subset: true });
-  const page = doc.addPage([1190.55, 841.89]); // A3 landscape pt
-  const margin = 36;
-  /* 等比縮放置中（fitToPage）：舊版靠左下、字級下限 4pt、線寬固定
-     0.7pt，小比例圖面文字相對放大好幾倍擠成黑團、上半頁全白。
-     現在字級/線寬都照圖面比例，放大檢視向量仍可讀。 */
-  const fit = window.CadCore.fitToPage(parsed.bbox,
-    page.getWidth(), page.getHeight(), margin, mm);
-  const X = x => fit.offsetX + (x - fit.minX) * fit.k;
-  const Y = y => fit.offsetY + (y - fit.minY) * fit.k;
-  const S = v => v * fit.k;
   const black = PDFLib.rgb(0, 0, 0);
   const hair = 0.3;
   const diag = window.CadCore.createDiagnostics();
@@ -7814,6 +7812,31 @@ async function renderDxfToPdf(dxfText) {
       { count: d.count, layer: d.layer, entityType: d.entityType }));
   diag.add('normalized', 'fit-to-page', '圖面已等比縮放置中',
     '圖面依實際範圍等比縮放，置中放在 A3 橫式頁面；PDF 內座標不是原圖座標。');
+  if (selPages.length > 1 || allPages.length > 1)
+    diag.add('info', 'layouts-rendered', '已依勾選頁籤逐頁轉換',
+      '每個勾選頁籤出 PDF 一頁，順序同頁籤順序，書籤以頁籤名稱標示。',
+      { count: selPages.length });
+  let entityCount = 0;
+  const drawPage = (pg) => {
+  entityCount += pg.entities.length;
+  /* 圖紙版面依該版面紙張尺寸出頁；模型/無尺寸資料用 A3 橫式 */
+  let pageW = 1190.55, pageH = 841.89;
+  if (pg.kind === 'layout' && pg.paperWidthMm >= 50 && pg.paperWidthMm <= 2000 &&
+      pg.paperHeightMm >= 50 && pg.paperHeightMm <= 2000) {
+    pageW = pg.paperWidthMm * 72 / 25.4;
+    pageH = pg.paperHeightMm * 72 / 25.4;
+    if (pg.rotation === 1 || pg.rotation === 3) [pageW, pageH] = [pageH, pageW];
+  }
+  const page = doc.addPage([pageW, pageH]);
+  const margin = Math.min(36, pageW * 0.05, pageH * 0.05);
+  /* 等比縮放置中（fitToPage）：舊版靠左下、字級下限 4pt、線寬固定
+     0.7pt，小比例圖面文字相對放大好幾倍擠成黑團、上半頁全白。
+     現在字級/線寬都照圖面比例，放大檢視向量仍可讀。 */
+  const fit = window.CadCore.fitToPage(pg.bbox,
+    page.getWidth(), page.getHeight(), margin, mm);
+  const X = x => fit.offsetX + (x - fit.minX) * fit.k;
+  const Y = y => fit.offsetY + (y - fit.minY) * fit.k;
+  const S = v => v * fit.k;
   const line = (a, b) => page.drawLine({ start: { x: X(a[0]), y: Y(a[1]) },
     end: { x: X(b[0]), y: Y(b[1]) }, thickness: hair, color: black });
   const drawEntity = e => {
@@ -7929,7 +7952,7 @@ async function renderDxfToPdf(dxfText) {
       }
     }
   };
-  for (const e of parsed.entities) {
+  for (const e of pg.entities) {
     if (e.clipRect && PDFLib.moveTo && PDFLib.clip && PDFLib.endPath) {
       /* 視埠裁切：模型圖元只畫在視埠框內 */
       page.pushOperators(PDFLib.pushGraphicsState(),
@@ -7942,10 +7965,75 @@ async function renderDxfToPdf(dxfText) {
       finally { page.pushOperators(PDFLib.popGraphicsState()); }
     } else drawEntity(e);
   }
+  };
+  selPages.forEach(drawPage);
+  /* 書籤以頁籤名稱標示每一頁，方便對照原圖頁籤 */
+  try {
+    if (selPages.length > 1 && PDFLib.PDFName && PDFLib.PDFHexString) {
+      const ctx = doc.context;
+      const outlineRef = ctx.nextRef();
+      const refs = selPages.map(() => ctx.nextRef());
+      selPages.forEach((pg, i) => {
+        const dict = ctx.obj({});
+        dict.set(PDFLib.PDFName.of('Title'),
+          PDFLib.PDFHexString.fromText(pg.name));
+        dict.set(PDFLib.PDFName.of('Parent'), outlineRef);
+        dict.set(PDFLib.PDFName.of('Dest'), ctx.obj(
+          [doc.getPage(i).ref, PDFLib.PDFName.of('Fit')]));
+        if (i > 0) dict.set(PDFLib.PDFName.of('Prev'), refs[i - 1]);
+        if (i < refs.length - 1)
+          dict.set(PDFLib.PDFName.of('Next'), refs[i + 1]);
+        ctx.assign(refs[i], dict);
+      });
+      const od = ctx.obj({});
+      od.set(PDFLib.PDFName.of('Type'), PDFLib.PDFName.of('Outlines'));
+      od.set(PDFLib.PDFName.of('First'), refs[0]);
+      od.set(PDFLib.PDFName.of('Last'), refs[refs.length - 1]);
+      od.set(PDFLib.PDFName.of('Count'), PDFLib.PDFNumber.of(refs.length));
+      ctx.assign(outlineRef, od);
+      doc.catalog.set(PDFLib.PDFName.of('Outlines'), outlineRef);
+      doc.catalog.set(PDFLib.PDFName.of('PageMode'),
+        PDFLib.PDFName.of('UseOutlines'));
+    }
+  } catch (e) { /* 書籤失敗不擋轉換 */ }
   const diagnostics = diag.list();
   return { bytes: await doc.save(), diagnostics,
     summary: window.CadCore.summarizeDiagnostics(diagnostics),
-    entityCount: parsed.entities.length };
+    entityCount, pageCount: selPages.length,
+    layoutNames: selPages.map(pg => pg.name) };
+}
+/* #464 頁籤勾選視窗：預設全選（空白頁籤除外），至少勾一個 */
+async function chooseCadLayouts(layouts) {
+  const rows = layouts.map((lo, i) =>
+    '<label class="row" style="justify-content:flex-start;gap:8px">' +
+    '<input type="checkbox" class="cad-layout-check" value="' + i + '"' +
+    (lo.empty ? '' : ' checked') + '>' +
+    '<span>' + esc(lo.name) + '</span>' +
+    '<span class="hint">' + (lo.kind === 'model' ? '模型' : '圖紙版面') +
+    (lo.empty ? '・空白' : '・' + lo.entityCount + ' 圖元') +
+    '</span></label>').join('');
+  const ok = await showModal('選擇要轉換的頁籤',
+    '<p class="hint">每個勾選頁籤出 PDF 一頁，順序同頁籤順序。</p>' +
+    '<div class="row" style="justify-content:flex-start;gap:8px">' +
+    '<button type="button" id="cad-layout-all">全選</button>' +
+    '<button type="button" id="cad-layout-none">全不選</button></div>' +
+    '<div style="max-height:50vh;overflow:auto">' + rows + '</div>',
+    '開始轉換', { onShow: () => {
+      const checks = [...document.querySelectorAll('.cad-layout-check')];
+      const okBtn = $('#modal-ok');
+      const sync = () => {
+        okBtn.disabled = !checks.some(c => c.checked);
+      };
+      checks.forEach(c => { c.onchange = sync; });
+      $('#cad-layout-all').onclick = () => {
+        checks.forEach(c => { c.checked = true; }); sync(); };
+      $('#cad-layout-none').onclick = () => {
+        checks.forEach(c => { c.checked = false; }); sync(); };
+      sync();
+    } });
+  if (!ok) return null;
+  return [...document.querySelectorAll('.cad-layout-check')]
+    .filter(c => c.checked).map(c => layouts[Number(c.value)].id);
 }
 /* 圖片轉 CAD 圖塊：本地 AI＋AutoCAD script、不要簡化。
    只用本機引擎（llama/Ollama）的視覺模型逐部件填固定規格，
@@ -10318,15 +10406,28 @@ Object.assign(actions, {
       status('CAD 轉 PDF：偵測引擎 ' + (st && st.engine === 'autocad' ? 'AutoCAD'
         : st && st.engine === 'oda' ? 'ODA File Converter' : '內建 DXF 渲染') + '…');
       const r = await window.api.cadDwgToPdf(f.name, f.bytes, prefs);
-      let pdfBytes, diagnostics;
+      let pdfBytes, diagnostics, layoutNames = null;
       if (r.base64) {
         pdfBytes = Uint8Array.from(atob(r.base64), c => c.charCodeAt(0));
         const diag = window.CadCore.createDiagnostics();
         diag.add('info', 'external-engine', '外部引擎出圖，無法逐項檢查',
           'PDF 由 AutoCAD 直接出圖，程式無法逐項檢查它跳過或近似了什麼；請開啟 PDF 對照原圖確認。');
+        diag.add('approx', 'autocad-current-layout', 'AutoCAD 直接出圖只出目前版面',
+          '這台電腦沒有 ODA File Converter 可橋接列出頁籤，AutoCAD 直接出圖只出目前版面一頁，其他頁籤未轉換；安裝 ODA 後即可勾選全部頁籤轉換。');
         diagnostics = diag.list();
       } else {
-        const rendered = await renderDxfToPdf(r.dxfText);
+        /* #464 先列全部頁籤，兩個以上非空白頁籤跳勾選視窗 */
+        let selectedIds = null;
+        try {
+          const probe = window.CadCore.parseDxf(r.dxfText);
+          const layouts = probe.layouts || [];
+          if (layouts.filter(lo => !lo.empty).length >= 2) {
+            selectedIds = await chooseCadLayouts(layouts);
+            if (!selectedIds) { status('CAD 轉 PDF：已取消'); return; }
+          }
+        } catch (e) { /* 列頁籤失敗就照舊全轉非空白頁籤 */ }
+        const rendered = await renderDxfToPdf(r.dxfText, selectedIds);
+        layoutNames = rendered.layoutNames;
         pdfBytes = rendered.bytes;
         diagnostics = rendered.diagnostics;
         if (r.engine === 'oda') {
@@ -10355,7 +10456,10 @@ Object.assign(actions, {
             { label: '使用引擎', translateValue: true,
               value: r.engine === 'autocad' ? 'AutoCAD'
                 : r.engine === 'oda' ? 'ODA File Converter' : '內建 DXF 渲染' },
-            { label: '備註', value: r.note || '', translateValue: true }
+            { label: '備註', value: r.note || '', translateValue: true },
+            ...(layoutNames && layoutNames.length > 1
+              ? [{ label: '轉換頁籤', value: layoutNames.join('、'),
+                  translateValue: true }] : [])
           ] }), '完成',
         { onShow: bindConversionLossActions });
     } catch (err) {
