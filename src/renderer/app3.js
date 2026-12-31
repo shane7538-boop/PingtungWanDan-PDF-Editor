@@ -258,6 +258,11 @@ function refreshScrollAnns(idx, draft) {
   if (!holder || !B.drawAnnsToCanvas) return;
   B.drawAnnsToCanvas(holder.querySelector('canvas.ann'), idx, scrollScale, draft);
 }
+/* #465 向量形狀載入後重繪連續頁，移動殘影不等人操作才消失 */
+window.addEventListener('vector-shapes-loaded', (e) => {
+  const idx = e.detail && e.detail.pageIdx;
+  if (idx != null && scrollPool.has(idx)) refreshScrollAnns(idx);
+});
 /* 跨頁選字：依視窗座標找指標所在的頁（頁間空隙取最近頁，
    雙頁連續以欄位距離分辨左右頁），換算成該頁 PDF 座標。 */
 function scrollPageAtClient(clientX, clientY) {
@@ -340,6 +345,15 @@ function bindScrollPageEdit(holder, idx) {
     doc.move = (ev) => {
       if (drag !== d) return;
       updateTextSel(d, ev.clientX, ev.clientY);
+      if (d.marquee && B.marqueeDraftAnn) {
+        const target = scrollPageAtClient(ev.clientX, ev.clientY);
+        if (target && target.idx === idx) {
+          d.last = [target.px, target.py];
+          const r = rectFrom(d.start, d.last);
+          refreshScrollAnns(idx,
+            (r.w > 2 || r.h > 2) ? B.marqueeDraftAnn(r) : null);
+        } else refreshScrollAnns(idx);
+      }
       const sv = $('#scroll-view');
       if (!sv) return;
       const r = sv.getBoundingClientRect();
@@ -362,6 +376,23 @@ function bindScrollPageEdit(holder, idx) {
       stopTextSelDoc();
       d.finished = true;
       await updateTextSel(d, ev.clientX, ev.clientY);
+      if (d.marquee && B.marqueeSelectObjects) {
+        const target = scrollPageAtClient(ev.clientX, ev.clientY);
+        if (target && target.idx === idx) {
+          const r = rectFrom(d.start, [target.px, target.py]);
+          if (r.w >= 4 && r.h >= 4) {
+            const n = await B.marqueeSelectObjects(idx, r,
+              { additive: d.additive });
+            if (n > 0) {
+              if (B.clearTextSelection) B.clearTextSelection();
+              refreshScrollAnns(idx);
+              B.updateProps();
+              return;
+            }
+          }
+        }
+        refreshScrollAnns(idx);
+      }
       if (d.ready) textSelStatus();
     };
     textSelDoc = doc;
@@ -395,16 +426,22 @@ function bindScrollPageEdit(holder, idx) {
       let down = true;
       const onUp = () => { down = false; document.removeEventListener('pointerup', onUp); };
       document.addEventListener('pointerup', onUp);
+      if (tool === 'editobjects' && B.hitTestPage && !B.hitTestPage(idx, px, py))
+        drag = { kind: 'marquee', start: [px, py], last: [px, py],
+          additive: !!(e.shiftKey || e.ctrlKey || e.metaKey) };
       const res = tool === 'editobjects' && B.smartEditObjectAt
         ? await B.smartEditObjectAt(idx, px, py,
-            { scaleVal: scrollScale, onCommit: () => refreshScrollAnns(idx) })
+            { additive: !!(e.shiftKey || e.ctrlKey || e.metaKey),
+              scaleVal: scrollScale, onCommit: () => refreshScrollAnns(idx) })
         : (window.UxLayer && window.UxLayer.editObjectAtPage
           ? await window.UxLayer.editObjectAtPage(idx, px, py,
               { openEditor: tool === 'editimage', onCommit: () => refreshScrollAnns(idx) })
           : null);
       refreshScrollAnns(idx);
       B.updateProps();
-      if (res && res.ann && tool === 'editobjects' && down) {
+      if (res && res.ann && tool === 'editobjects' && down &&
+          !(drag && drag.kind === 'marquee' &&
+            Math.hypot(drag.last[0] - px, drag.last[1] - py) >= 4)) {
         if (!res.created) B.pushHistory();
         drag = { kind: 'move', ann: res.ann, last: [px, py], moved: false,
           ownsHistory: !res.created };
@@ -424,8 +461,14 @@ function bindScrollPageEdit(holder, idx) {
       // 舊版連續（單/雙）select 只選註解，wang 實機選不到字。
       if (tool === 'select') {
         const hit = B.hitTestPage(idx, px, py);
-        B.selectedId = hit ? hit.id : null;
-        if (B.multiSel) B.multiSel.clear();
+        const additive = !hit && !!(e.shiftKey || e.ctrlKey || e.metaKey);
+        const keepGroup = hit && B.multiSel && B.multiSel.has(hit.id) &&
+          (B.multiSel.size + (B.selectedVectors || []).length > 1);
+        if (!additive && !keepGroup) {
+          B.selectedId = hit ? hit.id : null;
+          if (B.multiSel) B.multiSel.clear();
+          if (B.selectVector) B.selectVector(idx, null);
+        } else if (keepGroup) B.selectedId = hit.id;
         if (hit) {
           B.pushHistory();
           drag = { kind: 'move', ann: hit, last: [px, py], moved: false, ownsHistory: true };
@@ -440,7 +483,9 @@ function bindScrollPageEdit(holder, idx) {
       // 先同步建立 drag，文字載入期間的 move/up 不遺失（快速拖曳競態）
       drag = { kind: 'textsel', lines: null, anchor: null,
         start: [px, py], last: [px, py], lastClient: [e.clientX, e.clientY],
-        seq: 0, ready: false, finished: false };
+        seq: 0, ready: false, finished: false,
+        marquee: tool === 'select',
+        additive: !!(e.shiftKey || e.ctrlKey || e.metaKey) };
       const d = drag;
       startTextSelDoc(d); // 跨頁拖曳在 document 追蹤，見上方說明
       B.status('選取文字：拖曳選取第 ' + (idx + 1) + ' 頁文字，可跨頁，放開後 Ctrl+C 複製');
@@ -513,10 +558,18 @@ function bindScrollPageEdit(holder, idx) {
     }
     if (drag.kind === 'textsel') return; // document 層級處理（跨頁）
     const { px, py } = pos(e);
+    if (drag.kind === 'marquee') {
+      drag.last = [px, py];
+      const r = rectFrom(drag.start, [px, py]);
+      refreshScrollAnns(idx,
+        (r.w > 2 || r.h > 2) && B.marqueeDraftAnn ? B.marqueeDraftAnn(r) : null);
+      return;
+    }
     if (drag.kind === 'move') {
       const dx = px - drag.last[0], dy = py - drag.last[1];
       if (dx || dy) {
-        B.translateAnn(drag.ann, dx, dy);
+        if (B.moveSelectionGroup) B.moveSelectionGroup(idx, dx, dy, drag.ann);
+        else B.translateAnn(drag.ann, dx, dy);
         drag.last = [px, py]; drag.moved = true;
         refreshScrollAnns(idx);
       }
@@ -567,6 +620,14 @@ function bindScrollPageEdit(holder, idx) {
       return;
     }
     if (d.kind === 'pan') return;
+    if (d.kind === 'marquee') {
+      const r = rectFrom(d.start, [px, py]);
+      if (r.w >= 4 && r.h >= 4 && B.marqueeSelectObjects)
+        await B.marqueeSelectObjects(idx, r, { additive: d.additive });
+      refreshScrollAnns(idx);
+      B.updateProps();
+      return;
+    }
     const r = rectFrom(d.start, [px, py]);
     if (d.tool === 'crop') {
       B.pushHistory();

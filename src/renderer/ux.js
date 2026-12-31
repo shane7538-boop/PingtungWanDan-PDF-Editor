@@ -15,11 +15,11 @@
     measureArea: 'crosshair', perimeter: 'crosshair'
   };
   const HINTS = {
-    select: '選取工具：點物件選取，拖曳移動，控制點縮放，右鍵選單，方向鍵微移，Ctrl+拖曳複製',
+    select: '選取工具：點物件選取，空白拖曳圈選多條線/箭頭/註解（Shift 拖曳加選），拖曳移動，控制點縮放，方向鍵微移',
     editannot: '編輯註解工具：點選註解編輯，拖曳移動，控制點縮放，右鍵選單，屬性面板調整',
     hand: '手形：拖曳平移頁面',
     zoomtool: '縮放：框選放大，Alt+點選縮小',
-    editobjects: '編輯物件：點頁面文字、線條/形狀或圖片自動辨識並編輯',
+    editobjects: '編輯物件：點頁面文字、線條/形狀或圖片自動辨識並編輯，空白拖曳圈選多選',
     edittext: '編輯文字：移到文字上框出區塊，點一下原地編輯',
     text: '新增文字：點空白處直接打字，或拖曳框出寬度',
     formfield: '表單欄位：拖曳畫出欄位範圍即建立',
@@ -838,6 +838,30 @@
       const pending = { startX: e.clientX, startY: e.clientY, startPdf: pdfPoint(e), down: true };
       const onUp = () => { pending.down = false; document.removeEventListener('pointerup', onUp); };
       document.addEventListener('pointerup', onUp);
+      /* #465 編輯物件空白拖曳圈選；點一下仍走原本辨識編輯 */
+      if (B.tool === 'editobjects' && !hitAnn(e) && B.marqueeSelectObjects) {
+        const startPdf = pending.startPdf;
+        const additive = !!(e.shiftKey || e.ctrlKey || e.metaKey);
+        const move = ev => {
+          const p = pdfPoint(ev);
+          const r = { x: Math.min(startPdf.x, p.x), y: Math.min(startPdf.y, p.y),
+            w: Math.abs(p.x - startPdf.x), h: Math.abs(p.y - startPdf.y) };
+          if ((r.w > 2 || r.h > 2) && B.setMarqueeDraft) B.setMarqueeDraft(r);
+        };
+        const up = async ev => {
+          document.removeEventListener('pointermove', move);
+          document.removeEventListener('pointerup', up);
+          if (B.setMarqueeDraft) B.setMarqueeDraft(null);
+          const p = pdfPoint(ev);
+          const r = { x: Math.min(startPdf.x, p.x), y: Math.min(startPdf.y, p.y),
+            w: Math.abs(p.x - startPdf.x), h: Math.abs(p.y - startPdf.y) };
+          if (r.w >= 4 && r.h >= 4)
+            await B.marqueeSelectObjects(B.current, r, { additive });
+          B.drawOverlay(); drawHandles(); B.updateProps();
+        };
+        document.addEventListener('pointermove', move);
+        document.addEventListener('pointerup', up);
+      }
       editObjectAt(e, pending, B.tool === 'editimage');
       return;
     }
