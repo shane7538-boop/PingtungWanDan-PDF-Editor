@@ -124,6 +124,19 @@
     if (!isFinite(n)) n = def;
     return Math.max(min, Math.min(max, n));
   }
+  function intClamp(v, def, min, max) {
+    var n = parseInt(v, 10);
+    if (!isFinite(n)) n = def;
+    return Math.max(min, Math.min(max, n));
+  }
+  /* Bates 編號文字：前綴 + 起始號碼依實際頁碼遞增、補零到位數 */
+  function batesText(settings, pageNo) {
+    if (!settings || !settings.batesPrefix) return '';
+    var start = intClamp(settings.batesStart, 1, 0, 999999999);
+    var pad = intClamp(settings.pad, 6, 1, 12);
+    return settings.batesPrefix +
+      String(start + (pageNo || 1) - 1).padStart(pad, '0');
+  }
 
   /* 設定正規化：UI 表單/範本/舊資料共用同一形狀。
      kind: 'headerFooter' | 'pageNumber' */
@@ -154,11 +167,17 @@
     if (s.kind === 'pageNumber') {
       s.position = SLOTS.indexOf(raw.position) >= 0 ? raw.position : 'footerCenter';
       s.format = typeof raw.format === 'string' && raw.format ? raw.format : PAGE_NUMBER_FORMATS[0];
-      s.startPage = Math.max(0, Math.min(99999,
-        parseInt(raw.startPage, 10) || 1));
+      /* 起始頁碼：0 是有效值（不被 || 1 吃掉），負數夾到 0，空值/非數字用 1 */
+      s.startPage = intClamp(raw.startPage, 1, 0, 99999);
       SLOTS.forEach(function (k) { s[k] = k === s.position ? s.format : ''; });
     }
-    if (raw.batesPrefix) { s.batesPrefix = String(raw.batesPrefix); s.pad = raw.pad || 6; }
+    var batesPrefix = typeof raw.batesPrefix === 'string'
+      ? raw.batesPrefix.trim() : '';
+    if (batesPrefix) {
+      s.batesPrefix = batesPrefix;
+      s.batesStart = intClamp(raw.batesStart, 1, 0, 999999999);
+      s.pad = intClamp(raw.pad, 6, 1, 12);
+    }
     return s;
   }
 
@@ -179,7 +198,7 @@
     if (s.kind === 'pageNumber') {
       out.position = s.position; out.format = s.format; out.startPage = s.startPage;
     }
-    if (s.batesPrefix) { out.batesPrefix = s.batesPrefix; out.batesStart = 1; out.pad = s.pad; }
+    if (s.batesPrefix) { out.batesPrefix = s.batesPrefix; out.batesStart = s.batesStart; out.pad = s.pad; }
     return out;
   }
 
@@ -292,7 +311,7 @@
     dateText: dateText, timeText: timeText,
     displayPage: displayPage, expandTemplate: expandTemplate,
     parseCustomPages: parseCustomPages, resolvePages: resolvePages,
-    normalizeSettings: normalizeSettings, toExport: toExport,
+    normalizeSettings: normalizeSettings, toExport: toExport, batesText: batesText,
     hasAnyText: hasAnyText,
     loadTemplates: loadTemplates, saveTemplates: saveTemplates,
     upsertTemplate: upsertTemplate, removeTemplate: removeTemplate,

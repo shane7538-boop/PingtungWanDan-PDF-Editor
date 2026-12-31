@@ -1440,7 +1440,11 @@
     var kind = hf.kind === 'pageNumber' ? 'pageNumber' : 'headerFooter';
     var put = function (tpl, y, align, subtype) {
       if (!tpl) return;
-      var text = formatPageText(tpl, pageNo, total, hf);
+      putText(formatPageText(tpl, pageNo, total, hf), y, align, subtype);
+    };
+    /* 已展開的文字直接寫入（Bates 前綴是字面文字，不展開代碼），
+       同樣包 /PWDHF 標記，重新加入取代、全部移除才移除得掉 */
+    var putText = function (text, y, align, subtype) {
       if (!text) return;
       var tw = font.widthOfTextAtSize(text, fs);
       var x = align === 'left' ? mg.left
@@ -1471,9 +1475,10 @@
     put(hf.footerCenter, mg.bottom, 'center', 'Footer');
     put(hf.footerRight, mg.bottom, 'right', 'Footer');
     if (hf.batesPrefix) {
-      var bt = hf.batesPrefix + String((hf.batesStart || 1) + pageNo - 1).padStart(hf.pad || 6, '0');
-      var btw = font.widthOfTextAtSize(bt, fs);
-      page.drawText(bt, { x: size.width - mg.right - btw, y: mg.bottom + fs + 6, size: fs, font: font, color: color });
+      var bt = HF && HF.batesText ? HF.batesText(hf, pageNo)
+        : hf.batesPrefix + String((hf.batesStart == null ? 1 : hf.batesStart) + pageNo - 1)
+            .padStart(hf.pad || 6, '0');
+      putText(bt, mg.bottom + fs + 6, 'right', 'Footer');
     }
   }
 
@@ -1537,6 +1542,9 @@
   async function removeHeaderFooterFromBytes(opts) {
     var PDFLib = opts.PDFLib;
     var doc = await PDFLib.PDFDocument.load(opts.bytes, { ignoreEncryption: true });
+    /* 加密文件：內容串流解不開、存檔又會默默解密，原樣回傳並明說，
+       不要讓畫面誤報「沒有可移除的」 */
+    if (doc.isEncrypted) return { bytes: opts.bytes, removed: 0, encrypted: true };
     var removed = 0;
     doc.getPages().forEach(function (page) {
       removed += stripHeaderFooterFromPage(doc, page, PDFLib, opts.kind);

@@ -125,7 +125,7 @@ function makePreview(kind, readSettings) {
       if (!canvas.isConnected || $('#hf-preview') !== canvas) return;
     }
     const vs = B.pageViewSize(B.pages[previewIdx]);
-    const maxW = 560, maxH = 370;
+    const maxW = 560, maxH = 290; /* Bates 列+縮小提示加入後，預覽讓位避免範本列被擠出 */
     const k = Math.min(maxW / vs.w, maxH / vs.h);
     canvas.width = Math.round(vs.w * k);
     canvas.height = Math.round(vs.h * k);
@@ -163,6 +163,11 @@ function makePreview(kind, readSettings) {
     const fy = canvas.height - mb;
     put(s.footerLeft, fy, 'left'); put(s.footerCenter, fy, 'center');
     put(s.footerRight, fy, 'right');
+    if (s.batesPrefix) {
+      ctx.textAlign = 'right'; ctx.textBaseline = 'alphabetic';
+      ctx.fillText(HF.batesText(s, previewIdx + 1),
+        canvas.width - mr, fy - s.size * k - 6 * k);
+    }
     ctx.restore();
   }
   return {
@@ -196,7 +201,17 @@ async function addDialog(kind, opts) {
         c.code + '</option>').join('') + '</select></div>' +
       '<input id="hf-' + slot + '" type="text" value="' +
       escapeAttr(init[slot]) + '"></div>').join('') + '</div>' +
-      '<p class="hint">插入代碼：頁碼 &P　總頁數 &N　日期 &D　時間 &T　檔名 &F　標題 &A</p>';
+      '<p class="hint">插入代碼：頁碼 &P　總頁數 &N　日期 &D　時間 &T　檔名 &F　標題 &A</p>' +
+      '<div class="hf-row hf-bates"><span class="hf-label">Bates 前綴</span>' +
+      '<input id="hf-bates-prefix" type="text" placeholder="如 DOC-" value="' +
+      escapeAttr(init.batesPrefix || '') + '">' +
+      '<label class="hf-margin">起始號碼' +
+      '<input id="hf-bates-start" type="number" min="0" max="999999999" value="' +
+      (init.batesStart == null ? 1 : init.batesStart) + '"></label>' +
+      '<label class="hf-margin">位數' +
+      '<input id="hf-bates-pad" type="number" min="1" max="12" value="' +
+      (init.pad || 6) + '"></label>' +
+      '<span class="hint">留空表示不加 Bates 編號</span></div>';
   } else {
     const fmtKnown = HF.PAGE_NUMBER_FORMATS.includes(init.format);
     body += '<div class="hf-row"><span class="hf-label">位置</span>' +
@@ -224,7 +239,8 @@ async function addDialog(kind, opts) {
       init.marginsMm[k] + '"></label>').join('') +
     '<button type="button" id="hf-font-btn">字型…</button>' +
     '<label class="hf-check"><input id="hf-shrink" type="checkbox"' +
-    (init.shrink ? ' checked' : '') + '>縮小頁面內容，避免覆蓋</label></div>';
+    (init.shrink ? ' checked' : '') + '>縮小頁面內容，避免覆蓋</label></div>' +
+    '<p class="hint">縮小後移除頁首頁尾不會還原內容大小；重複套用縮小會再縮小一次。</p>';
   body += fontPanelHtml(init) + rangeHtml(init) + templateRowHtml(kind) +
     '<div class="hint" id="hf-error"></div>';
 
@@ -241,7 +257,12 @@ async function addDialog(kind, opts) {
       range: { mode: segValue('hf-range-mode'),
         custom: $('#hf-range-custom').value, subset: segValue('hf-subset') }
     };
-    if (!isPn) HF.SLOTS.forEach(slot => { raw[slot] = $('#hf-' + slot).value; });
+    if (!isPn) {
+      HF.SLOTS.forEach(slot => { raw[slot] = $('#hf-' + slot).value; });
+      raw.batesPrefix = $('#hf-bates-prefix').value;
+      raw.batesStart = $('#hf-bates-start').value;
+      raw.pad = $('#hf-bates-pad').value;
+    }
     else {
       raw.position = $('#hf-pn-position').value;
       raw.format = $('#hf-pn-format').value === '__custom'
@@ -252,7 +273,12 @@ async function addDialog(kind, opts) {
   };
   const applySettings = (s) => {
     s = HF.normalizeSettings(s, kind);
-    if (!isPn) HF.SLOTS.forEach(slot => { $('#hf-' + slot).value = s[slot]; });
+    if (!isPn) {
+      HF.SLOTS.forEach(slot => { $('#hf-' + slot).value = s[slot]; });
+      $('#hf-bates-prefix').value = s.batesPrefix || '';
+      $('#hf-bates-start').value = s.batesStart == null ? 1 : s.batesStart;
+      $('#hf-bates-pad').value = s.pad || 6;
+    }
     else {
       $('#hf-pn-position').value = s.position;
       if (HF.PAGE_NUMBER_FORMATS.includes(s.format)) {
@@ -359,7 +385,7 @@ async function addDialog(kind, opts) {
           if (opts.templateMode && !$('#hf-tpl-name').value.trim())
             err = '請先輸入範本名稱。';
           else if (!HF.hasAnyText(s))
-            err = isPn ? '請先選頁碼格式。' : '六格都是空的，請先輸入頁首或頁尾文字。';
+            err = isPn ? '請先選頁碼格式。' : '六格與 Bates 前綴都是空的，請先輸入頁首或頁尾文字。';
           else if (!opts.templateMode &&
               !HF.resolvePages(s.range, B.pages.length, B.current + 1,
                 selectedPages1()).length)
@@ -376,10 +402,6 @@ async function addDialog(kind, opts) {
   if (validateOk) $('#modal-btns').removeEventListener('click', validateOk, true);
   if (!ok) return false;
   const s = readSettings();
-  /* 舊版 Bates 前綴新對話框無欄位（設計圖未含），套用時保留不默默丟棄 */
-  if (init.batesPrefix && !s.batesPrefix) {
-    s.batesPrefix = init.batesPrefix; s.pad = init.pad || 6;
-  }
   if (opts.templateMode) {
     /* modal 關閉後 body 未清除，名稱輸入值還讀得到 */
     const nameEl = $('#hf-tpl-name');
@@ -419,13 +441,14 @@ async function removeAll(kind) {
   B.pushHistory();
   const hadPending = !!B.extras[slotOf(kind)];
   B.extras[slotOf(kind)] = null;
-  let removed = 0, failed = false;
+  let removed = 0, failed = false, encrypted = false;
   try {
     const newSources = [];
     for (const src of B.sources) {
       const r = await window.ExportCore.removeHeaderFooterFromBytes({
         PDFLib: window.PDFLib, bytes: src.bytes, kind });
       removed += r.removed;
+      if (r.encrypted) encrypted = true;
       newSources.push(r.removed
         ? await B.loadSource(src.name, r.bytes, src.path) : src);
     }
@@ -441,7 +464,10 @@ async function removeAll(kind) {
     B.extras.removeHeaderFooter = flags;
   }
   B.drawOverlay();
-  if (failed)
+  if (encrypted && !removed)
+    B.status('此文件已加密，無法直接移除' + label +
+      '；請先以密碼開啟或解密後再移除');
+  else if (failed)
     B.status(label + '將在存檔時移除（目前文件無法直接改寫）');
   else if (removed || hadPending)
     B.status('已移除所有' + label + '（存檔後永久生效，Ctrl+Z 可復原）');

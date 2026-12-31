@@ -2784,6 +2784,9 @@ body.ai-win-dragging iframe{pointer-events:none}
 .hf-row select,.hf-row input[type=text],.hf-row input[type=number]{padding:6px 8px}
 .hf-margin{display:flex;align-items:center;gap:5px}
 .hf-margin input{width:64px}
+.hf-bates input[type=text]{width:150px;max-width:100%}
+.hf-bates #hf-bates-start{width:96px}
+.hf-bates #hf-bates-pad{width:56px}
 .hf-check{display:flex;align-items:center;gap:5px}
 .hf-seg{display:inline-flex;border:1px solid var(--border);border-radius:6px;overflow:hidden}
 .hf-seg button{border:none;background:transparent;padding:6px 14px;cursor:pointer;color:var(--text)}

@@ -182,10 +182,52 @@ const build = (src, pages, extra) => ExportCore.buildPdf(Object.assign({
     !textsBatch.join(' ').includes('博成科技'),
     '批次加入先移除舊標記（舊格式相容）');
 
+  console.log('== Bates 編號（標記包覆：不疊加、可移除） ==');
   const bates = HF.toExport(HF.normalizeSettings(
-    { footerCenter: '&P', batesPrefix: 'DOC-', pad: 6 }, 'headerFooter'),
-    { total: 4, current: 1 });
-  ok(bates.batesPrefix === 'DOC-' && bates.pad === 6, 'Bates 前綴保留不丟棄');
+    { footerCenter: '&P', batesPrefix: 'DOC-', batesStart: 5, pad: 4 },
+    'headerFooter'), { total: 4, current: 1 });
+  ok(bates.batesPrefix === 'DOC-' && bates.batesStart === 5 && bates.pad === 4,
+    'Bates 前綴/起始號碼/位數保留不丟棄');
+  ok(HF.batesText(bates, 2) === 'DOC-0006', 'Bates 文字展開（起始+頁序、補零）');
+  ok(!HF.normalizeSettings({ batesPrefix: '  ' }, 'headerFooter').batesPrefix,
+    'Bates 前綴留空=不加編號（可清除）');
+  const batesOut1 = await build(src, 4,
+    { headerFooter: bates, pageNumber: pnExport });
+  const batesTexts1 = await extractPages(batesOut1);
+  ok(batesTexts1[0].includes('DOC-0005') && batesTexts1[3].includes('DOC-0008'),
+    'Bates 寫入 PDF 並逐頁遞增');
+  const batesOut2 = await build(batesOut1, 4, { headerFooter: bates });
+  const batesTexts2 = await extractPages(batesOut2);
+  ok(batesTexts2.every(t => (t.match(/DOC-/g) || []).length === 1),
+    'Bates 重新套用取代舊的、不疊加');
+  const rmBates = await ExportCore.removeHeaderFooterFromBytes(
+    { PDFLib, bytes: batesOut2, kind: 'headerFooter' });
+  const textsRmBates = await extractPages(rmBates.bytes);
+  ok(rmBates.removed > 0 &&
+    textsRmBates.every(t => !t.includes('DOC-')) &&
+    textsRmBates[0].includes('10 / 4') &&
+    textsRmBates[0].includes('BODY-PAGE-1'),
+    '全部移除頁首頁尾連 Bates 一起移除、頁碼與原文保留');
+  const rmPnOnly = await ExportCore.removeHeaderFooterFromBytes(
+    { PDFLib, bytes: batesOut1, kind: 'pageNumber' });
+  const textsRmPn = await extractPages(rmPnOnly.bytes);
+  ok(textsRmPn[0].includes('DOC-0005') && !textsRmPn[0].includes('10 / 4'),
+    '全部移除頁碼不影響 Bates');
+
+  console.log('== 起始頁碼 0/負數 + 加密文件移除 ==');
+  ok(HF.normalizeSettings({ startPage: 0 }, 'pageNumber').startPage === 0,
+    '起始頁碼 0 是有效值');
+  ok(HF.normalizeSettings({ startPage: -3 }, 'pageNumber').startPage === 0,
+    '起始頁碼負數夾到 0');
+  ok(HF.normalizeSettings({ startPage: '' }, 'pageNumber').startPage === 1,
+    '起始頁碼空值用 1');
+  const encDoc = await PDFLib.PDFDocument.load(batesOut1);
+  encDoc.encrypt({ userPassword: 'test1234', ownerPassword: 'owner1234' });
+  const encBytes = await encDoc.save();
+  const rmEnc = await ExportCore.removeHeaderFooterFromBytes(
+    { PDFLib, bytes: encBytes, kind: 'headerFooter' });
+  ok(rmEnc.encrypted === true && rmEnc.removed === 0 && rmEnc.bytes === encBytes,
+    '加密文件移除：原樣回傳並標記 encrypted（不默默解密、不誤報）');
 
   console.log('header-footer-test: ' + n + ' passed, 0 failed');
 })().catch(e => { console.error(e); process.exit(1); });

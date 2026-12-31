@@ -112,6 +112,23 @@ app.whenReady().then(async () => {
   await clickSel('#hf-headerRight');
   await wc.insertText('公司頁首');
   await sleep(150);
+  /* Bates 設定欄位補回：前綴/起始號碼/位數可填、列不超出對話框 */
+  check('Bates 前綴/起始/位數欄位存在且不超出對話框', await js(`(()=>{
+    const row=document.querySelector('.hf-bates');
+    const dlg=document.querySelector('.hf-dialog');
+    return !!document.getElementById('hf-bates-prefix') &&
+      !!document.getElementById('hf-bates-start') &&
+      !!document.getElementById('hf-bates-pad') && !!row && !!dlg &&
+      row.getBoundingClientRect().right <= dlg.getBoundingClientRect().right + 1;})()`));
+  await clickSel('#hf-bates-prefix');
+  await wc.insertText('DOC-');
+  await clickSel('#hf-bates-start');
+  await key('a', ['control']);
+  await wc.insertText('5');
+  await clickSel('#hf-bates-pad');
+  await key('a', ['control']);
+  await wc.insertText('4');
+  await sleep(200);
   /* 插入代碼：聚焦頁尾右插入選單，鍵盤選「日期 &D」 */
   await clickSel('.hf-insert[data-slot="footerRight"]');
   await sleep(200);
@@ -148,6 +165,10 @@ app.whenReady().then(async () => {
     const hf=window.AppBridge.extras.headerFooter;
     return hf && hf.headerRight==='公司頁首' &&
       JSON.stringify(hf.pages)==='[2,3]';})()`));
+  check('套用後 extras 記錄 Bates 前綴/起始/位數', await js(`(()=>{
+    const hf=window.AppBridge.extras.headerFooter;
+    return hf && hf.batesPrefix==='DOC-' && hf.batesStart===5 && hf.pad===4;})()`),
+    await js(`JSON.stringify(window.AppBridge.extras.headerFooter)`));
 
   /* 加入頁碼：起始 10 */
   const pnArrow = await js(`(()=>{const b=document.querySelector('[data-panel="organize"] [data-act="pageNumber"]');
