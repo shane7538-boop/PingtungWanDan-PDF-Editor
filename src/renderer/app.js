@@ -51,7 +51,10 @@ function clearCompareState() {
 function compareBoundToActive() {
   return !compareOtherSource || compareDocRef === docs[activeDoc];
 }
-let styleClipboard = null, measureScale = null; // {unitPerPt, unit}
+let styleClipboard = null;
+/* #476 校準比例不再是全域變數（舊版切換文件會串用別份文件的比例）：
+   改綁在文件物件 docs[i].measureCal = {docMmPerPt, pageMmPerPt:{頁面id:值}}，
+   本頁校準蓋過本文件校準，未校準用實際尺寸。 */
 let selectedBookmark = -1;
 let selectedBookmarks = new Set();
 let bookmarkAnchor = -1;
@@ -1913,7 +1916,7 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
     const move = (ev) => {
       if (drag !== d) return;
       const [px, py] = posFor(ev);
-      const dx = px - d.last[0], dy = py - d.last[1];
+      const [dx, dy] = dragLockDeltaFor(d, px, py, ev.shiftKey); d.last = [px, py];
       if (dx || dy) {
         if (!d.moved && d.ownsHistory === false) {
           pushHistory(); d.ownsHistory = true;
@@ -2074,7 +2077,7 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
     if (POLY_TOOLS.includes(tool)) {
       /* 雙頁右頁/分割/分割連續：多點測量綁被點的這一頁，不落左頁；
          跨頁點第二點由 handlePolyClick 取消重來並提示。 */
-      await handlePolyClick(idx, px, py, (d) => { altDraft = d; redrawFn(); });
+      await handlePolyClick(idx, px, py, (d) => { altDraft = d; redrawFn(); }, e.shiftKey);
       return;
     }
     if (ALT_DRAG_TOOLS.includes(tool)) {
@@ -2092,7 +2095,7 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
       /* 多點測量在這一頁進行中：游標預覽線段畫在這一頁的 overlay */
       if (polyPoints && polyPoints.points.length && polyPoints.pageIdx === getIdx()) {
         const { px, py } = pos(e);
-        altDraft = polyDraftAnn(polyPoints.points.concat([[px, py]]));
+        altDraft = polyDraftWithPreview(px, py, e.shiftKey);
         redrawFn();
       }
       return;
@@ -2133,7 +2136,7 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
          微小抖動不算拖曳移動。 */
       if (drag.vectorItem && !drag.moved &&
           Math.hypot(px - drag.start[0], py - drag.start[1]) < 2) return;
-      const dx = px - drag.last[0], dy = py - drag.last[1];
+      const [dx, dy] = dragLockDeltaFor(drag, px, py, e.shiftKey); drag.last = [px, py];
       if (dx || dy) {
         /* #415 選取新建的未編輯圖片沒寫歷史，真的拖動才寫 */
         if (!drag.moved && drag.ownsHistory === false) {
@@ -2148,10 +2151,13 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
     if (drag.kind === 'draw') {
       drag.points.push([px, py]);
       const r = rectFromDrag(drag.start, [px, py]);
-      if (drag.tool === 'line' || drag.tool === 'arrow')
-        altDraft = { type: drag.tool, points: [drag.start, [px, py]], color: o.color,
+      if (drag.tool === 'line' || drag.tool === 'arrow') {
+        const sn = lineSnapPoint(drag.start, px, py, e.shiftKey);
+        altDraft = { type: drag.tool, points: [drag.start, sn.point], color: o.color,
           lineWidth: o.lineWidth, opacity: o.opacity, arrowStyle: o.arrowStyle,
-          fill: o.fill, fillOpacity: o.fillOpacity };
+          fill: o.fill, fillOpacity: o.fillOpacity,
+          snapLabel: sn.snapLabel, snapAt: sn.point };
+      }
       else if (drag.tool === 'freehand')
         altDraft = { type: 'freehand', points: drag.points, color: o.color,
           lineWidth: o.lineWidth, opacity: o.opacity };
@@ -2244,7 +2250,8 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
     }
     if (d.tool === 'snapshot') { status('快照請在主區頁面框選'); redrawFn(); return; }
     if ((d.tool === 'line' || d.tool === 'arrow'))
-      await altCreateAnn(d.idx, d.tool, { points: [d.start, [px, py]] });
+      await altCreateAnn(d.idx, d.tool,
+        { points: [d.start, lineSnapPoint(d.start, px, py, e.shiftKey).point] });
     else if (d.tool === 'freehand')
       await altCreateAnn(d.idx, 'freehand', { points: d.points });
     else if (d.tool === 'callout') {
@@ -2904,6 +2911,10 @@ function drawAnn(ctx, a) {
           if (style === 'double') arrowHead(v0, ang + Math.PI, 'solid');
         }
       }
+      /* #476 Shift 吸附小標籤（僅草稿，存檔標記不帶） */
+      if (a.snapLabel && a.snapAt)
+        textAt(a.snapLabel, a.snapAt[0] + 8, a.snapAt[1] + 18, 11,
+          a.color || '#c62828', 0, { bg: '#ffffff' });
       break;
     }
     case 'freehand':
@@ -3088,6 +3099,10 @@ function drawAnn(ctx, a) {
           ? a.points[1][1] : a.points.reduce((s, q) => s + q[1], 0) / a.points.length;
         textAt(a.text, lx, ly + 14, 11, a.color || '#c62828', 0, { bg: '#ffffff' });
       }
+      /* #476 Shift 吸附小標籤（僅草稿，存檔標記不帶） */
+      if (a.snapLabel && a.snapAt)
+        textAt(a.snapLabel, a.snapAt[0] + 8, a.snapAt[1] + 18, 11,
+          a.color || '#c62828', 0, { bg: '#ffffff' });
       break;
     }
     case 'redact':
@@ -5475,33 +5490,253 @@ async function editTextAt(px, py, pageIdx, ctx) {
   return inlineEditAt(idx, px, py, ctx);
 }
 
-function measureLabel(kind, points) {
-  const dec = store.prefs && store.prefs.measureDecimals != null ? store.prefs.measureDecimals : 1;
-  if (kind === 'measureAngle') {
-    if (points.length < 3) return '角度 0°';
-    return '角度 ' + Core2.measureAngle(points[0], points[1], points[2]).toFixed(dec) + '°';
+/* ---------- #476 測量單位/校準/Shift 吸附與鎖方向 ---------- */
+const MC = () => window.MeasureCore;
+let lastMeasure = null; // {kind, points, pageIdx} 校準視窗自動帶入圖上 pt 數
+function measureDecimals() {
+  return store.prefs && store.prefs.measureDecimals != null
+    ? store.prefs.measureDecimals : 1;
+}
+function measureUnitPref() {
+  return MC().normalizeUnit(
+    store.prefs && (store.prefs.measureUnit || store.prefs.units), 'mm');
+}
+function setMeasureUnitPref(u) {
+  store.prefs = store.prefs || {};
+  store.prefs.measureUnit = u;
+  store.prefs.units = u; // #64 units 與 measureUnit 同步
+  if (window.api && window.api.storeSet)
+    window.api.storeSet({ prefs: store.prefs }).catch(() => {});
+}
+function docMeasureCal(create) {
+  const d = docs[activeDoc];
+  if (!d) return null;
+  if (!d.measureCal && create)
+    d.measureCal = { docMmPerPt: null, pageMmPerPt: {} };
+  return d.measureCal || null;
+}
+/* 本頁校準以頁面 id 為鍵：插頁/刪頁/移頁後仍跟著原頁，不串到別頁 */
+function pageCalKey(pageIdx) {
+  const pg = pageIdx != null ? pages[pageIdx] : null;
+  return pg && pg.id != null ? pg.id : null;
+}
+/* 目前頁面生效的比例：只限本頁 > 本文件 > 實際尺寸（未校準） */
+function effectiveMmPerPt(pageIdx) {
+  const cal = docMeasureCal(false);
+  if (cal) {
+    const key = pageCalKey(pageIdx);
+    if (key != null && cal.pageMmPerPt && cal.pageMmPerPt[key] > 0)
+      return { mmPerPt: cal.pageMmPerPt[key], scope: 'page' };
+    if (cal.docMmPerPt > 0) return { mmPerPt: cal.docMmPerPt, scope: 'doc' };
   }
-  if (measureScale) { // 已校正比例尺：以校正單位為準
-    const unit = measureScale.unit;
-    if (kind === 'measureRadius') {
-      const m = Core2.measureRadius(points[0], points[1], measureScale.unitPerPt);
-      return '半徑 ' + m.radius.toFixed(dec) + ' / 直徑 ' + m.diameter.toFixed(dec) + ' ' + unit;
+  return { mmPerPt: MC().ACTUAL_MM_PER_PT, scope: 'actual' };
+}
+function measureLabel(kind, points, pageIdx, unit) {
+  const eff = effectiveMmPerPt(pageIdx == null ? current : pageIdx);
+  return MC().label(kind, points, eff.mmPerPt, unit || measureUnitPref(),
+    measureDecimals());
+}
+function measureUnitOptions(selected) {
+  return MC().UNITS.map(u => '<option value="' + u + '"' +
+    (u === selected ? ' selected' : '') + '>' + MC().unitLabel(u) +
+    '</option>').join('');
+}
+/* 目前比例說明：1 pt = X 單位（本文件校準/只限本頁校準/實際尺寸，未校準） */
+function measureScaleText(pageIdx, unit) {
+  const eff = effectiveMmPerPt(pageIdx);
+  const perPt = MC().mmPerPtToUnit(eff.mmPerPt, unit);
+  const scopeText = eff.scope === 'page' ? '只限本頁校準'
+    : eff.scope === 'doc' ? '本文件校準' : '實際尺寸，未校準';
+  return '1 pt = ' + trimNum(perPt) + ' ' + MC().unitLabel(unit) +
+    '（' + scopeText + '）';
+}
+function trimNum(v) {
+  if (!isFinite(v)) return '0';
+  return String(Math.round(v * 10000) / 10000);
+}
+/* Shift 拉線吸附小標籤文字 */
+function snapLabelText(angle) {
+  return angle === 0 ? '水平 0°' : angle === 90 ? '垂直 90°'
+    : '吸附：' + angle + '°';
+}
+/* 多點測量游標預覽點：按 Shift 時吸附上一點→游標的線段（落點同路徑） */
+function polyPreviewPoint(px, py, shift) {
+  if (shift && polyPoints && polyPoints.kind.startsWith('measure') &&
+      polyPoints.points.length) {
+    const s = MC().snapPoint(
+      polyPoints.points[polyPoints.points.length - 1], [px, py]);
+    return { point: s.point, snapLabel: snapLabelText(s.angle) };
+  }
+  return { point: [px, py], snapLabel: null };
+}
+let polyPreviewState = null; // {px, py} 最近游標位置，Shift 按下/放開即時重畫預覽
+function polyDraftWithPreview(px, py, shift) {
+  polyPreviewState = { px, py };
+  const pv = polyPreviewPoint(px, py, shift);
+  const d = polyDraftAnn(polyPoints.points.concat([pv.point]));
+  if (pv.snapLabel) { d.snapLabel = pv.snapLabel; d.snapAt = pv.point; }
+  return d;
+}
+/* Shift 按下/放開（游標不動）也要即時吸附/回自由 */
+['keydown', 'keyup'].forEach(evName =>
+  document.addEventListener(evName, e => {
+    if (e.key !== 'Shift' || !polyPoints || !polyPreviewState) return;
+    const d = polyDraftWithPreview(polyPreviewState.px, polyPreviewState.py,
+      evName === 'keydown');
+    if (polyPoints.setDraft) polyPoints.setDraft(d);
+    else { draftAnn = d; drawOverlay(); }
+  }));
+/* 線條/箭頭拉線吸附（起點→游標） */
+function lineSnapPoint(start, px, py, shift) {
+  if (!shift) return { point: [px, py], snapLabel: null };
+  const s = MC().snapPoint(start, [px, py]);
+  return { point: s.point, snapLabel: snapLabelText(s.angle) };
+}
+/* Shift 拖移物件鎖方向：回傳本次應移動增量（多選整組同量） */
+function dragLockDeltaFor(d, px, py, shift) {
+  if (!d._lock) d._lock = MC().createDragLock(d.last);
+  return MC().dragLockDelta(d._lock, [px, py], !!shift);
+}
+/* 校準比例小視窗（#476 設計 B）：已知長度填法為主、保留舊填法切換、
+   套用範圍本文件（預設）/只限本頁、回復實際尺寸一鍵還原。
+   回傳 true=已套用。ptLen 為自動帶入的圖上 pt 數（可改，null=自己填）。 */
+async function openCalibrateModal(pageIdx, ptLen) {
+  if (!needDoc()) return false;
+  const idx = pageIdx == null ? current : pageIdx;
+  const unit0 = measureUnitPref() === 'pt' ? 'mm' : measureUnitPref();
+  const eff = effectiveMmPerPt(idx);
+  const state = {
+    mode: 'known', scope: 'doc', unit: unit0,
+    pt: ptLen != null ? trimNum(ptLen) : '',
+    known: '', direct: trimNum(MC().mmPerPtToUnit(eff.mmPerPt, unit0)),
+    restore: false
+  };
+  if (state.pt)
+    state.known = trimNum(parseFloat(state.pt) *
+      MC().mmPerPtToUnit(eff.mmPerPt, unit0));
+  for (;;) {
+    const body =
+      '<p class="hint">量一段已知長度（例如圖面標註的尺寸），填實際長度即可，不用自己換算比例。</p>' +
+      '<div class="row"><label><input type="radio" name="cal-mode" value="known"' +
+        (state.mode === 'known' ? ' checked' : '') + '> 已知長度</label>' +
+        '<label><input type="radio" name="cal-mode" value="direct"' +
+        (state.mode === 'direct' ? ' checked' : '') + '> 直接填比例（舊填法）</label></div>' +
+      '<div id="cal-known-box"' + (state.mode === 'known' ? '' : ' hidden') + '>' +
+        '<div class="row"><label>圖上量得</label>' +
+        '<input id="cal-pt" type="number" step="0.1" min="0" value="' + esc(state.pt) + '"> pt' +
+        '<label>= 實際長度</label>' +
+        '<input id="cal-known" type="number" step="0.1" min="0" value="' + esc(state.known) + '">' +
+        '<select id="cal-unit">' + measureUnitOptions(state.unit) + '</select></div></div>' +
+      '<div id="cal-direct-box"' + (state.mode === 'direct' ? '' : ' hidden') + '>' +
+        '<div class="row"><label>1 pt =</label>' +
+        '<input id="cal-direct" type="number" step="0.001" min="0" value="' + esc(state.direct) + '">' +
+        '<select id="cal-unit2">' + measureUnitOptions(state.unit) + '</select></div></div>' +
+      '<div class="row"><label>換算比例</label><span id="cal-readout"></span></div>' +
+      '<div class="row"><label>套用範圍</label>' +
+        '<label><input type="radio" name="cal-scope" value="doc"' +
+        (state.scope === 'doc' ? ' checked' : '') + '> 本文件（建議）</label>' +
+        '<label><input type="radio" name="cal-scope" value="page"' +
+        (state.scope === 'page' ? ' checked' : '') + '> 只限本頁（第 ' + (idx + 1) + ' 頁）</label></div>' +
+      '<div class="row"><button type="button" id="cal-restore">回復實際尺寸</button>' +
+        '<span class="hint">1 pt ≈ 0.353 mm</span></div>' +
+      '<p class="hint">只限本頁的校準會蓋過本文件校準；切換到別份文件不會串用這份文件的校準。</p>';
+    const ok = await showModal('校準測量比例', body, '套用', () => {
+      const readState = () => {
+        state.mode = (document.querySelector('input[name="cal-mode"]:checked') || {}).value || 'known';
+        state.scope = (document.querySelector('input[name="cal-scope"]:checked') || {}).value || 'doc';
+        state.pt = $('#cal-pt').value;
+        state.known = $('#cal-known').value;
+        state.direct = $('#cal-direct').value;
+        state.unit = state.mode === 'known' ? $('#cal-unit').value : $('#cal-unit2').value;
+      };
+      const currentMmPerPt = () => state.restore ? MC().ACTUAL_MM_PER_PT
+        : state.mode === 'known'
+          ? MC().knownToMmPerPt(state.pt, state.known, state.unit)
+          : MC().directToMmPerPt(state.direct, state.unit);
+      const refresh = () => {
+        readState();
+        $('#cal-known-box').hidden = state.mode !== 'known';
+        $('#cal-direct-box').hidden = state.mode !== 'direct';
+        const m = currentMmPerPt();
+        $('#cal-readout').textContent = m == null ? '請填正數'
+          : '1 pt = ' + trimNum(MC().mmPerPtToUnit(m, state.unit)) + ' ' +
+            MC().unitLabel(state.unit);
+      };
+      $$('#modal-body input, #modal-body select').forEach(el =>
+        el.addEventListener('input', () => { state.restore = false; refresh(); }));
+      $('#cal-restore').addEventListener('click', () => {
+        state.restore = true;
+        $('#cal-direct').value = trimNum(
+          MC().mmPerPtToUnit(MC().ACTUAL_MM_PER_PT, $('#cal-unit2').value));
+        refresh();
+      });
+      refresh();
+      openCalibrateModal._read = () => { readState(); return currentMmPerPt(); };
+    });
+    if (!ok) return false;
+    const mmPerPt = openCalibrateModal._read ? openCalibrateModal._read() : null;
+    if (mmPerPt == null) { status('校準數值不正確：請填正數'); continue; }
+    const cal = docMeasureCal(true);
+    if (state.restore && state.scope === 'doc') {
+      cal.docMmPerPt = null; cal.pageMmPerPt = {};
+      status('已回復實際尺寸（1 pt ≈ 0.353 mm）');
+    } else if (state.scope === 'page') {
+      cal.pageMmPerPt[pageCalKey(idx)] = mmPerPt;
+      status('測量比例已校準（只限第 ' + (idx + 1) + ' 頁）：1 pt = ' +
+        trimNum(MC().mmPerPtToUnit(mmPerPt, state.unit)) + ' ' +
+        MC().unitLabel(state.unit));
+    } else {
+      cal.docMmPerPt = mmPerPt;
+      status('測量比例已校準（本文件）：1 pt = ' +
+        trimNum(MC().mmPerPtToUnit(mmPerPt, state.unit)) + ' ' +
+        MC().unitLabel(state.unit));
     }
-    if (kind === 'measureArea')
-      return '面積 ' + Core2.measureArea(points, measureScale.unitPerPt).toFixed(dec) + ' ' + unit + '²';
-    return (kind === 'measurePerim' ? '周長 ' : '距離 ') +
-      Core2.measureDistance(points, measureScale.unitPerPt).toFixed(dec) + ' ' + unit;
+    return true;
   }
-  const unit = (store.prefs && (store.prefs.measureUnit || store.prefs.units)) || 'pt'; // #64 units 與 measureUnit 同步
-  const conv = window.V8Core.measureConvert;
-  if (kind === 'measureRadius') {
-    const m = Core2.measureRadius(points[0], points[1], 1);
-    return '半徑 ' + conv(m.radius, unit, dec, false) + ' / 直徑 ' + conv(m.diameter, unit, dec, false) + ' ' + unit;
+}
+/* 測量結果視窗（#476 設計 A）：結果大字＋圖面 pt 數＋目前比例，
+   顯示單位下拉選了立刻重算並記住，校準比例按鈕在旁邊。
+   回傳 {label, unit} 或 null（取消）。 */
+async function showMeasureResult(kind, points, pageIdx) {
+  let unit = measureUnitPref();
+  const raw = MC().rawValue(kind, points);
+  for (;;) {
+    let calibrateRequested = false;
+    const isAngle = kind === 'measureAngle';
+    const detail = () => isAngle ? ''
+      : '圖面：' + trimNum(raw.pt) + (raw.area ? ' pt²' : ' pt') +
+        (kind === 'measureRadius' ? '（半徑）' : '') +
+        '｜目前比例：' + measureScaleText(pageIdx, unit);
+    const body =
+      '<p id="mr-result" style="font-size:22px;font-weight:700;margin:4px 0">' +
+        esc(measureLabel(kind, points, pageIdx, unit)) + '</p>' +
+      (isAngle ? '' :
+        '<p class="hint" id="mr-detail">' + esc(detail()) + '</p>' +
+        '<div class="row"><label>顯示單位</label>' +
+        '<select id="mr-unit">' + measureUnitOptions(unit) + '</select>' +
+        '<button type="button" id="mr-calibrate">校準比例…</button></div>') +
+      '<p class="hint">按確定把測量標記留在第 ' + (pageIdx + 1) +
+      ' 頁上（另存時一併寫入），取消則不留。</p>';
+    const ok = await showModal('測量結果', body, null, () => {
+      if (isAngle) return;
+      $('#mr-unit').addEventListener('change', e => {
+        unit = MC().normalizeUnit(e.target.value, 'mm');
+        setMeasureUnitPref(unit);
+        $('#mr-result').textContent = measureLabel(kind, points, pageIdx, unit);
+        $('#mr-detail').textContent = detail();
+      });
+      $('#mr-calibrate').addEventListener('click', () => {
+        calibrateRequested = true;
+        $('#modal-cancel').click();
+      });
+    });
+    if (calibrateRequested) {
+      await openCalibrateModal(pageIdx, MC().calibrationPt(kind, points));
+      continue; // 校準後回結果視窗，比例與結果即時重算
+    }
+    if (!ok) return null;
+    return { label: measureLabel(kind, points, pageIdx, unit), unit };
   }
-  if (kind === 'measureArea')
-    return '面積 ' + conv(Core2.measureArea(points, 1), unit, dec, true) + ' ' + unit + '²';
-  return (kind === 'measurePerim' ? '周長 ' : '距離 ') +
-    conv(Core2.measureDistance(points, 1), unit, dec, false) + ' ' + unit;
 }
 /* 多點工具（多邊形/折線/距離/周長/面積/角度/半徑）共用點擊路徑：
    主頁 overlay、雙頁右頁/分割 alt overlay、連續捲動各頁 overlay 都走
@@ -5522,7 +5757,7 @@ function cancelPoly() {
   }
   polyPoints = null; draftAnn = null; altDraft = null;
 }
-async function handlePolyClick(pageIdx, px, py, setDraft) {
+async function handlePolyClick(pageIdx, px, py, setDraft, shift) {
   let restartNote = '';
   if (polyPoints && (polyPoints.pageIdx !== pageIdx || polyPoints.kind !== tool)) {
     const oldPage = polyPoints.pageIdx;
@@ -5534,7 +5769,8 @@ async function handlePolyClick(pageIdx, px, py, setDraft) {
   if (!polyPoints)
     polyPoints = { kind: tool, points: [], pageIdx, setDraft: setDraft || null };
   else if (setDraft) polyPoints.setDraft = setDraft;
-  polyPoints.points.push([px, py]);
+  /* #476 Shift 落點吸附：與游標預覽同一路徑，點下去的點就是吸附後的點 */
+  polyPoints.points.push(polyPreviewPoint(px, py, shift).point);
   const draft = polyDraftAnn(polyPoints.points);
   if (polyPoints.setDraft) polyPoints.setDraft(draft);
   else { draftAnn = draft; drawOverlay(); }
@@ -5570,12 +5806,10 @@ async function finishPoly() {
     }
     clearDraft();
   } else if (kind.startsWith('measure')) {
-    const label = measureLabel(kind, points);
-    const ok = await showModal('測量結果', '<p style="font-size:16px">' + esc(label) + '</p>' +
-      '<p class="hint">按確定把測量標記留在第 ' + (pageIdx + 1) +
-      ' 頁上（另存時一併寫入），取消則不留。</p>');
-    if (ok) addAnn({ type: 'measure', measureKind: kind, points,
-      closed: kind === 'measureArea' || kind === 'measurePerim', text: label, color: o.color, lineWidth: o.lineWidth }, pageIdx);
+    lastMeasure = { kind, points, pageIdx, doc: docs[activeDoc] };
+    const res = await showMeasureResult(kind, points, pageIdx);
+    if (res) addAnn({ type: 'measure', measureKind: kind, points,
+      closed: kind === 'measureArea' || kind === 'measurePerim', text: res.label, color: o.color, lineWidth: o.lineWidth }, pageIdx);
     clearDraft();
   }
 }
@@ -5591,7 +5825,7 @@ function bindOverlay() {
     const move = (ev) => {
       if (drag !== d) return;
       const [px, py] = viewToPdf(...overlayPos(ev));
-      const dx = px - d.last[0], dy = py - d.last[1];
+      const [dx, dy] = dragLockDeltaFor(d, px, py, ev.shiftKey); d.last = [px, py];
       if (dx || dy) {
         if (!d.moved && d.ownsHistory === false) {
           pushHistory(); d.ownsHistory = true;
@@ -5672,7 +5906,7 @@ function bindOverlay() {
       return;
     }
     if (POLY_TOOLS.includes(tool)) {
-      await handlePolyClick(current, px, py, null);
+      await handlePolyClick(current, px, py, null, e.shiftKey);
       return;
     }
     /* #406 選取/形狀工具拖已選向量線條：交給 ux 向量拖曳，
@@ -5821,7 +6055,7 @@ function bindOverlay() {
     }
     $('#tool-label').textContent = '工具：' + (TOOL_LABEL[tool] || tool) + '｜座標 ' + Math.round(px) + ', ' + Math.round(py) + ' pt';
     if (polyPoints && polyPoints.points.length && polyPoints.pageIdx === current) {
-      draftAnn = polyDraftAnn(polyPoints.points.concat([[px, py]]));
+      draftAnn = polyDraftWithPreview(px, py, e.shiftKey);
       drawOverlay();
       return;
     }
@@ -5840,7 +6074,7 @@ function bindOverlay() {
       drag.ann.points[0] = [px, py]; drag.moved = true; drawOverlay();
     } else if (drag.kind === 'move') {
       if (drag.docBound) return; // document 追蹤處理，避免重複移動
-      const dx = px - drag.last[0], dy = py - drag.last[1];
+      const [dx, dy] = dragLockDeltaFor(drag, px, py, e.shiftKey); drag.last = [px, py];
       if (dx || dy) {
         if (!drag.moved && drag.ownsHistory === false) {
           pushHistory(); drag.ownsHistory = true;
@@ -5878,7 +6112,8 @@ function bindOverlay() {
         leaderStyle: calloutLeaderStyle, leaderShape: calloutLeaderShape };
       drawOverlay();
     } else if (drag.kind === 'line') {
-      draftAnn = { type: tool, points: [drag.start, [px, py]], color: o.color, lineWidth: o.lineWidth, opacity: o.opacity, arrowStyle: o.arrowStyle, fill: o.fill, fillOpacity: o.fillOpacity };
+      const sn = lineSnapPoint(drag.start, px, py, e.shiftKey);
+      draftAnn = { type: tool, points: [drag.start, sn.point], color: o.color, lineWidth: o.lineWidth, opacity: o.opacity, arrowStyle: o.arrowStyle, fill: o.fill, fillOpacity: o.fillOpacity, snapLabel: sn.snapLabel, snapAt: sn.point };
       drawOverlay();
     } else if (drag.kind === 'free') {
       drag.points.push([px, py]);
@@ -5947,6 +6182,12 @@ function bindOverlay() {
     }
     const ann = draftAnn; draftAnn = null;
     if (!ann) { drawOverlay(); return; }
+    if (d.kind === 'line') {
+      /* #476 放開當下 Shift 狀態決定落點；吸附標籤只是草稿，不存進標記 */
+      const [upx, upy] = viewToPdf(...overlayPos(e));
+      ann.points = [d.start, lineSnapPoint(d.start, upx, upy, e.shiftKey).point];
+    }
+    delete ann.snapLabel; delete ann.snapAt;
     if (d.kind === 'callout-target') {
       if (ann.w < 30 || ann.h < 20) { drawOverlay(); status('註解框太小，請拖大一點'); return; }
       ann.size = 12;
@@ -9874,14 +10115,11 @@ const actions = {
     status('自訂圖章已加入圖章庫，點頁面蓋章');
   },
   calibrate: async () => {
-    const ok = await showModal('校準測量比例',
-      '<p class="hint">先用「距離」工具量一段已知長度，或直接輸入：圖面上 1 pt 等於實際多少單位。</p>' +
-      '<div class="row"><label>1 pt =</label><input id="cal-value" type="number" step="0.001" value="0.353"></div>' +
-      '<div class="row"><label>單位</label><input id="cal-unit" type="text" value="mm"></div>' +
-      '<p class="hint">預設 1 pt ≈ 0.353 mm（實際尺寸）。工程圖請依比例尺換算，例如 1:50 圖面填 17.65 mm。</p>');
-    if (!ok) return;
-    measureScale = { unitPerPt: parseFloat($('#cal-value').value) || 0.353, unit: $('#cal-unit').value || 'mm' };
-    status('測量比例已校準：1 pt = ' + measureScale.unitPerPt + ' ' + measureScale.unit);
+    /* #476 新校準視窗；最近一次測量在目前頁時自動帶入圖上 pt 數 */
+    const ptLen = lastMeasure && lastMeasure.doc === docs[activeDoc] &&
+        lastMeasure.pageIdx === current
+      ? MC().calibrationPt(lastMeasure.kind, lastMeasure.points) : null;
+    await openCalibrateModal(current, ptLen);
   },
   annotExport: async () => {
     if (!needDoc()) return;
@@ -12116,7 +12354,8 @@ window.AppBridge = {
   addAnnNoHistory: (ann, i) => addAnn(ann, i, { noHistory: true }),
   snapshotState: () => snapshot(), restoreState: (j) => restore(j),
   altCreateAnn, altClickAnn, drawAnnsToCanvas, drawAltOverlay, viewToPdfAlt, hitTestPage, hitCalloutBox, smartEditObjectAt,
-  handlePolyClick, polyDraftAnn, finishPoly,
+  handlePolyClick, polyDraftAnn, polyDraftWithPreview, lineSnapPoint,
+  dragLockDeltaFor, finishPoly,
   get polyPoints() { return polyPoints; },
   get calloutStyleName() { return calloutStyleName; },
   editTextAt, inlineEditAt, inlineNewText, inlineCoverAt, inlineEditAnn, pdfToViewAlt, createFieldFlow, textModal, stampText, annBBox, translateAnn,

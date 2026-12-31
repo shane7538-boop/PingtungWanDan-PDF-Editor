@@ -322,7 +322,7 @@ function bindScrollPageEdit(holder, idx) {
     const move = (ev) => {
       if (drag !== d) return;
       const { px, py } = pos(ev);
-      const dx = px - d.last[0], dy = py - d.last[1];
+      const [dx, dy] = B.dragLockDeltaFor(d, px, py, ev.shiftKey); d.last = [px, py];
       if (dx || dy) {
         if (!d.moved && d.ownsHistory === false) {
           B.pushHistory(); d.ownsHistory = true;
@@ -612,7 +612,7 @@ function bindScrollPageEdit(holder, idx) {
         'measureAngle', 'measureRadius'].includes(tool) && B.handlePolyClick) {
       /* 連續捲動（單欄/雙欄）：多點測量綁被點的這一頁，草稿畫在這一頁；
          跨頁點第二點由 handlePolyClick 取消重來並提示，不混點。 */
-      await B.handlePolyClick(idx, px, py, (d) => refreshScrollAnns(idx, d));
+      await B.handlePolyClick(idx, px, py, (d) => refreshScrollAnns(idx, d), e.shiftKey);
       return;
     }
     if (SCROLL_DRAG_TOOLS.includes(tool)) {
@@ -630,7 +630,7 @@ function bindScrollPageEdit(holder, idx) {
       if (B.polyPoints && B.polyPoints.points.length &&
           B.polyPoints.pageIdx === idx && B.polyDraftAnn) {
         const { px, py } = pos(e);
-        refreshScrollAnns(idx, B.polyDraftAnn(B.polyPoints.points.concat([[px, py]])));
+        refreshScrollAnns(idx, B.polyDraftWithPreview(px, py, e.shiftKey));
       }
       return;
     }
@@ -656,7 +656,7 @@ function bindScrollPageEdit(holder, idx) {
       /* 點一下已多選線（未拖動）放開時收合單選，微抖不算拖曳 */
       if (drag.vectorItem && !drag.moved &&
           Math.hypot(px - drag.start[0], py - drag.start[1]) < 2) return;
-      const dx = px - drag.last[0], dy = py - drag.last[1];
+      const [dx, dy] = B.dragLockDeltaFor(drag, px, py, e.shiftKey); drag.last = [px, py];
       if (dx || dy) {
         if (!drag.moved && drag.ownsHistory === false) {
           B.pushHistory(); drag.ownsHistory = true;
@@ -679,10 +679,13 @@ function bindScrollPageEdit(holder, idx) {
     const o = B.opts();
     const r = rectFrom(drag.start, [px, py]);
     let draft;
-    if (drag.tool === 'line' || drag.tool === 'arrow')
-      draft = { type: drag.tool, points: [drag.start, [px, py]], color: o.color,
+    if (drag.tool === 'line' || drag.tool === 'arrow') {
+      const sn = B.lineSnapPoint(drag.start, px, py, e.shiftKey);
+      draft = { type: drag.tool, points: [drag.start, sn.point], color: o.color,
         lineWidth: o.lineWidth, opacity: o.opacity, arrowStyle: o.arrowStyle,
-        fill: o.fill, fillOpacity: o.fillOpacity };
+        fill: o.fill, fillOpacity: o.fillOpacity,
+        snapLabel: sn.snapLabel, snapAt: sn.point };
+    }
     else if (drag.tool === 'freehand')
       draft = { type: 'freehand', points: drag.points, color: o.color,
         lineWidth: o.lineWidth, opacity: o.opacity };
@@ -753,7 +756,8 @@ function bindScrollPageEdit(holder, idx) {
       B.pages[idx].crop = { x: r.x, y: r.y, w: r.w, h: r.h };
       B.status('已設定第 ' + (idx + 1) + ' 頁裁切框，另存時生效');
     } else if (d.tool === 'line' || d.tool === 'arrow') {
-      await B.altCreateAnn(idx, d.tool, { points: [d.start, [px, py]] });
+      await B.altCreateAnn(idx, d.tool,
+        { points: [d.start, B.lineSnapPoint(d.start, px, py, e.shiftKey).point] });
     } else if (d.tool === 'freehand') {
       await B.altCreateAnn(idx, 'freehand', { points: d.points });
     } else if (d.tool === 'callout') {
