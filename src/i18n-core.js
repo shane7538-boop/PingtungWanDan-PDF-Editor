@@ -2117,7 +2117,13 @@
       "圖章：已核准（點此跳出格狀預覽，依分類點選）": "Stamp: Approved (click for grid preview, pick by category)",
       "最近開啟": "Recently Opened"
 ,
-      "圖章：跳出格狀預覽（依分類），點選後蓋章": "Stamp: pop up the grid preview (by category), pick one to stamp"
+      "圖章：跳出格狀預覽（依分類），點選後蓋章": "Stamp: pop up the grid preview (by category), pick one to stamp",
+      "已選取圖章，可拖曳移動、Delete 或右側屬性刪除，存檔時整顆移除": "Stamp selected: drag to move, Delete or the properties panel removes the whole stamp on save",
+      "圖章已刪除（文字與邊框整顆移除），存檔時真移除；Ctrl+Z 可復原": "Stamp deleted (text and border removed as a whole); truly removed on save; Ctrl+Z to undo",
+      "表格/圖章資料嵌入失敗，重開將無法整張/整顆編輯": "Embedding table/stamp data failed; reopening will not allow whole-object editing",
+      "，存檔時真移除；Ctrl+Z 可復原": "; truly removed on save; Ctrl+Z to undo",
+      " 個物件": " objects",
+      "（向量線條／箭頭 ": " (vector lines/arrows "
 ,
       "點此跳出格狀預覽，依分類點選": "click for grid preview, pick by category",
       "視覺模型": "Vision model",
@@ -8345,7 +8351,13 @@
       "圖章：已核准（點此跳出格狀預覽，依分類點選）": "Штамп: Утверждено (щёлкните для сетки предпросмотра, выбор по категориям)",
       "最近開啟": "Недавно открытые"
 ,
-      "圖章：跳出格狀預覽（依分類），點選後蓋章": "Штамп: сетка предпросмотра (по категориям), выберите для штампа"
+      "圖章：跳出格狀預覽（依分類），點選後蓋章": "Штамп: сетка предпросмотра (по категориям), выберите для штампа",
+      "已選取圖章，可拖曳移動、Delete 或右側屬性刪除，存檔時整顆移除": "Штамп выбран: перетащите для перемещения, Delete или панель свойств удалит весь штамп при сохранении",
+      "圖章已刪除（文字與邊框整顆移除），存檔時真移除；Ctrl+Z 可復原": "Штамп удалён (текст и рамка целиком); окончательно удалится при сохранении; Ctrl+Z — отмена",
+      "表格/圖章資料嵌入失敗，重開將無法整張/整顆編輯": "Не удалось встроить данные таблицы/штампа; после повторного открытия редактирование целиком будет недоступно",
+      "，存檔時真移除；Ctrl+Z 可復原": "; окончательно удалится при сохранении; Ctrl+Z — отмена",
+      " 個物件": " объектов",
+      "（向量線條／箭頭 ": " (векторных линий/стрелок "
 ,
       "點此跳出格狀預覽，依分類點選": "щёлкните для сетки предпросмотра, выбор по категориям",
       "視覺模型": "Зрительная модель",

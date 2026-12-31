@@ -441,7 +441,9 @@ async function loadSource(name, bytes, path) {
   try { fields = await window.ExportCore.getFormFields(PDFLib, bytes); } catch (e) { /* 無表單 */ }
   let tables = [];
   try { tables = await window.ExportCore.readTables(PDFLib, bytes); } catch (e) { /* 無表格物件 */ }
-  return { name, bytes, path: path || null, doc, pageCount: doc.numPages, fields, dims, tables, textCache: new Map(), decryptNote, wasEncrypted };
+  let stamps = [];
+  try { stamps = await window.ExportCore.readStamps(PDFLib, bytes); } catch (e) { /* 無圖章物件 */ }
+  return { name, bytes, path: path || null, doc, pageCount: doc.numPages, fields, dims, tables, stamps, textCache: new Map(), decryptNote, wasEncrypted };
 }
 
 
@@ -593,11 +595,7 @@ function copyAnnSelection(cut) {
       const i = pg.anns.indexOf(ann);
       if (i >= 0) pg.anns.splice(i, 1);
       leaveImageCover(pg, ann);
-      if (ann.type === 'table' && ann._restoredRect)
-        pg.anns.push({ id: uid++, type: 'cover', text: '', size: 12,
-          color: '#000000', bg: '#ffffff',
-          x: ann._restoredRect.x - 1, y: ann._restoredRect.y - 1,
-          w: ann._restoredRect.w + 2, h: ann._restoredRect.h + 2 });
+      leaveRestoredCover(pg, ann);
     });
     selectedId = null; multiSel.clear();
     drawOverlay(); buildAnnotList(); buildFormPanel(); updateProps();
@@ -621,6 +619,7 @@ function pasteAnnSelection(pageIdx) {
     const c = JSON.parse(JSON.stringify(ann));
     c.id = uid++;
     detachImageEdit(c); // 貼上的是副本，不跟原頁底層圖片綁定
+    detachRestored(c); // #472 副本不跟原頁還原圖章/表格綁定
     if (samePage) translateAnn(c, 14, -14);
     const [ax, ay] = annAnchor(c);
     const nx = Math.max(0, Math.min(Math.max(0, dims.w - (c.w || 0)), ax));
@@ -658,6 +657,11 @@ async function openDocument(name, bytes, path, newTab) {
     src.fields.forEach(f => { d.formValues[0][f.name] = f.value; });
     /* #435 重開還原表格物件：整張可再編輯（向量已在來源頁） */
     (src.tables || []).forEach(it => {
+      if (d.pages[it.page]) d.pages[it.page].anns.push(
+        Object.assign({}, it.ann, { id: uid++ }));
+    });
+    /* #472 重開還原圖章物件：整顆可選取/移動/刪除（內容已在來源頁） */
+    (src.stamps || []).forEach(it => {
       if (d.pages[it.page]) d.pages[it.page].anns.push(
         Object.assign({}, it.ann, { id: uid++ }));
     });
@@ -758,6 +762,10 @@ async function mergeDocuments(files, insertAt) {
     const newPages = Array.from({ length: src.pageCount }, (_, i) =>
       ({ id: uid++, src: srcIdx, srcIndex: i, blank: false, rot: 0, anns: [] }));
     (src.tables || []).forEach(it => {
+      if (newPages[it.page]) newPages[it.page].anns.push(
+        Object.assign({}, it.ann, { id: uid++ }));
+    });
+    (src.stamps || []).forEach(it => {
       if (newPages[it.page]) newPages[it.page].anns.push(
         Object.assign({}, it.ann, { id: uid++ }));
     });
@@ -1810,6 +1818,101 @@ function drawVectorSelection(ctx, pageIdx) {
   }
   ctx.restore();
 }
+/* #472 舊版存檔的圖章已壓進內容（文字＋向量邊框、無物件資料）：
+   點到時嚴格辨認（已知圖章文字＋緊貼邊框，或雙框同色＋置中
+   短文字）並還原成 stamp 物件，之後選取/移動/刪除/右鍵都
+   走一般註解路徑。辨認不到不亂認，維持文字/向量編輯。 */
+function stampBorderShapes(shapes, rect) {
+  return (shapes || []).filter(sh => {
+    if (!sh || sh.hasClip || !sh.closed || !sh.bbox) return false;
+    if (sh.paint === 'fill') return false;
+    const [x, y, w, h] = sh.bbox;
+    return w >= 50 && w <= 340 && h >= 24 && h <= 180 &&
+      x <= rect.x + 2 && y <= rect.y + 2 &&
+      x + w >= rect.x + rect.w - 2 && y + h >= rect.y + rect.h - 2 &&
+      rect.x - x <= 48 && rect.y - y <= 40 &&
+      (x + w) - (rect.x + rect.w) <= 48 &&
+      (y + h) - (rect.y + rect.h) <= 40;
+  });
+}
+function knownStampForText(text) {
+  const norm = String(text || '').replace(/\s+/g, '');
+  if (!norm || !window.StampCore) return null;
+  return window.StampCore.STAMPS.find(st =>
+    !/\{/.test(st.text) &&
+    st.text.replace(/\s+/g, '') === norm) || null;
+}
+async function detectLegacyStampAt(idx, px, py) {
+  const pg = pages[idx];
+  if (!pg || pg.blank || pg.imageDataUrl || !window.Core3 ||
+      !window.V8Layer || !window.V8Core) return null;
+  if (hitTestPage(idx, px, py)) return null;
+  let blocks = [], shapes = [];
+  try {
+    const { items } = await pageText(pg);
+    blocks = window.Core3.groupTextBlocks(items);
+    shapes = await loadVectorShapes(idx);
+  } catch (e) { return null; }
+  const live = shapes.filter(sh =>
+    !vectorEditOf(pg, sh.index).delete);
+  for (const block of blocks) {
+    if (!block.text || Math.abs(block.angle || 0) > 3) continue;
+    const borders = stampBorderShapes(live, block)
+      .filter(sh => px >= sh.bbox[0] - 4 &&
+        px <= sh.bbox[0] + sh.bbox[2] + 4 &&
+        py >= sh.bbox[1] - 4 && py <= sh.bbox[1] + sh.bbox[3] + 4)
+      .sort((a, b) => (b.bbox[2] * b.bbox[3]) -
+        (a.bbox[2] * a.bbox[3]));
+    if (!borders.length) continue;
+    const outer = borders[0];
+    const [ox, oy, ow, oh] = outer.bbox;
+    const inner = borders.find(sh => sh !== outer &&
+      Math.abs((sh.bbox[0] + sh.bbox[2] / 2) - (ox + ow / 2)) <= 6 &&
+      Math.abs((sh.bbox[1] + sh.bbox[3] / 2) - (oy + oh / 2)) <= 6 &&
+      sh.bbox[0] - ox >= 1.5 && sh.bbox[0] - ox <= 8);
+    const known = knownStampForText(block.text);
+    const strokeHex = rgbArrHex(outer.stroke);
+    const colorClose = known && [0, 1, 2].every(i =>
+      Math.abs(parseInt(strokeHex.slice(1 + i * 2, 3 + i * 2), 16) -
+        parseInt(known.color.slice(1 + i * 2, 3 + i * 2), 16)) <= 48);
+    const centered =
+      Math.abs((block.x + block.w / 2) - (ox + ow / 2)) <= 14 &&
+      Math.abs((block.y + block.h / 2) - (oy + oh / 2)) <= 12;
+    const customLike = !!inner && centered &&
+      block.text.replace(/\s+/g, '').length <= 24 &&
+      (block.fontSize || 0) >= 13;
+    if (!((known && (colorClose || inner)) || customLike)) continue;
+    const existing = (pg.anns || []).find(a => a.type === 'stamp' &&
+      a._restoredRect &&
+      Math.abs(a._restoredRect.x - ox) <= 2 &&
+      Math.abs(a._restoredRect.y - oy) <= 2 &&
+      Math.abs(a._restoredRect.w - ow) <= 2 &&
+      Math.abs(a._restoredRect.h - oh) <= 2);
+    if (existing) return existing;
+    const ann = { id: uid++, type: 'stamp',
+      text: block.text, x: ox, y: oy, w: ow, h: oh,
+      size: block.fontSize || (known && known.size) || 18,
+      color: strokeHex, borderColor: strokeHex,
+      shape: outer.kind === 'curve'
+        ? (Math.abs(ow - oh) <= 8 ? 'circle' : 'oval')
+        : ((known && known.shape) || 'rect'),
+      borderStyle: inner ? 'double'
+        : (outer.dash && outer.dash.array && outer.dash.array.length
+          ? 'dashed' : 'single'),
+      lineWidth: outer.lineWidth || 2.5,
+      stampId: known ? known.id : '',
+      _legacyStamp: true,
+      _restoredRect: { x: ox, y: oy, w: ow, h: oh } };
+    ann._restoredData = window.ExportCore &&
+      window.ExportCore.serializeStamp
+      ? window.ExportCore.serializeStamp(ann) : null;
+    pg.anns.push(ann);
+    markDirty();
+    buildAnnotList();
+    return ann;
+  }
+  return null;
+}
 async function smartEditObjectAt(idx, px, py, ctx) {
   ctx = ctx || {};
   const pg = pages[idx];
@@ -1827,6 +1930,25 @@ async function smartEditObjectAt(idx, px, py, ctx) {
     selectedId = annHit.id; multiSel.clear(); multiSel.add(annHit.id);
     status('已選取既有物件（' + (ANN_LABEL[annHit.type] || annHit.type) + '），可按住拖曳移動');
     return { kind: 'ann', ann: annHit, created: false };
+  }
+  // 1b. #472 舊版壓平圖章整顆辨認，優先於文字區塊/邊框向量，
+  // 否則只選到文字或單條邊框，刪除刪不掉整顆圖章。
+  const legacyStamp = await detectLegacyStampAt(idx, px, py)
+    .catch(() => null);
+  if (legacyStamp) {
+    if (ctx.additive) {
+      if (multiSel.has(legacyStamp.id)) multiSel.delete(legacyStamp.id);
+      else multiSel.add(legacyStamp.id);
+      selectedId = legacyStamp.id;
+      status('已多選 ' + (selectedVectors.length + multiSel.size) + ' 個物件，拖曳任一個一起移動');
+      return { kind: 'ann', ann: legacyStamp, created: true, additive: true };
+    }
+    setVectorSelection([]);
+    selectedId = legacyStamp.id; multiSel.clear();
+    multiSel.add(legacyStamp.id);
+    status('已選取圖章，可拖曳移動、Delete 或右側屬性刪除，存檔時整顆移除');
+    drawOverlay(); updateProps();
+    return { kind: 'ann', ann: legacyStamp, created: true };
   }
   // 2a. 線條正中點擊優先於文字區塊：CAD 線常穿過文字框，
   // 舊版文字先搶命中，線永遠選不到（#378）。
@@ -2014,7 +2136,8 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
       // 與主頁一致：選擇工具點到註解=選註解，沒點到=拖曳選文字。
       // 舊版右頁/分割區 select 只選註解，wang 實機選不到字（連續同病見 app3）。
       if (tool === 'select') {
-        const hit = hitTestPage(idx, px, py);
+        const hit = hitTestPage(idx, px, py) ||
+          await detectLegacyStampAt(idx, px, py).catch(() => null);
         const additive = !hit && !!(e.shiftKey || e.ctrlKey || e.metaKey);
         const keepGroup = hit && multiSel.has(hit.id) &&
           (multiSel.size + selectedVectors.length > 1);
@@ -2052,7 +2175,8 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
       return;
     }
     if (tool === 'editannot') {
-      const hit = hitTestPage(idx, px, py);
+      const hit = hitTestPage(idx, px, py) ||
+        await detectLegacyStampAt(idx, px, py).catch(() => null);
       selectedId = hit ? hit.id : null;
       multiSel.clear();
       if (hit) { pushHistory(); drag = { kind: 'move', ann: hit, last: [px, py], moved: false, idx, ownsHistory: true,
@@ -2467,6 +2591,36 @@ function detachImageEdit(a) {
   delete a.orig; delete a.bgPatch; delete a.bgPatchRect;
   delete a.origDataHash; delete a.origHasAlpha;
 }
+/* #435 表格/#472 圖章重開還原物件：來源頁內容已有向量/文字，
+   刪除或移走時原處留擦除 cover（存檔真刪舊文字與邊框，
+   真刪不到才白底遮）；複製/貼上/跨頁的副本解除還原綁定，
+   否則副本會被當未修改不畫、或擦到原頁位置。 */
+function isRestoredAnn(a) {
+  return !!(a && (a.type === 'table' || a.type === 'stamp') &&
+    a._restoredRect);
+}
+function restoredCoverAnn(a) {
+  if (!isRestoredAnn(a)) return null;
+  const r = a._restoredRect;
+  return { id: uid++, type: 'cover', text: '', size: 12,
+    color: '#000000', bg: '#ffffff', _eraseRestored: true,
+    x: r.x - 1, y: r.y - 1, w: r.w + 2, h: r.h + 2 };
+}
+function leaveRestoredCover(page, a) {
+  const cover = restoredCoverAnn(a);
+  if (page && cover) page.anns.push(cover);
+  return !!cover;
+}
+function detachRestored(a) {
+  if (a && (a.type === 'table' || a.type === 'stamp')) {
+    delete a._restoredRect; delete a._restoredData;
+  }
+}
+function stampUnchanged(a) {
+  return !!(a && a.type === 'stamp' && a._restoredData &&
+    window.ExportCore && window.ExportCore.stampDataEquals &&
+    window.ExportCore.stampDataEquals(a, a._restoredData));
+}
 /* 把一組註解移到另一頁：primary 落在 (targetPx-grabDX, targetPy-grabDY)，
    其餘保持相對位置。回傳是否真的換頁。 */
 function moveAnnsToPage(list, fromIdx, toIdx, targetPx, targetPy, grabDX, grabDY) {
@@ -2485,7 +2639,9 @@ function moveAnnsToPage(list, fromIdx, toIdx, targetPx, targetPy, grabDX, grabDY
   present.forEach(a => {
     from.anns.splice(from.anns.indexOf(a), 1);
     leaveImageCover(from, a);
+    leaveRestoredCover(from, a);
     detachImageEdit(a);
+    detachRestored(a);
     translateAnn(a, dx, dy);
     pages[toIdx].anns.push(a);
   });
@@ -3003,6 +3159,16 @@ function drawAnn(ctx, a) {
       break;
     }
     case 'stamp': {
+      /* #472 重開還原未修改：來源頁已有圖章，不重畫避免疊字；
+         已修改/移動先白底遮舊處再畫新圖章（存檔真刪舊處）。 */
+      if (stampUnchanged(a)) break;
+      if (a._restoredRect) {
+        const rr = a._restoredRect;
+        ctx.fillStyle = '#ffffff';
+        poly([[rr.x - 1, rr.y - 1], [rr.x + rr.w + 1, rr.y - 1],
+          [rr.x + rr.w + 1, rr.y + rr.h + 1], [rr.x - 1, rr.y + rr.h + 1]],
+          true, 1);
+      }
       if (a.dataUrl) { drawImageAnn(ctx, a, rotRad); break; }
       const stampShape = (inset) => {
         const pts = [];
@@ -4216,11 +4382,7 @@ function buildAnnotList() {
       del.addEventListener('click', e => {
         e.stopPropagation(); pushHistory();
         pg.anns = pg.anns.filter(x => x.id !== a.id);
-        if (a.type === 'table' && a._restoredRect)
-          pg.anns.push({ id: uid++, type: 'cover', text: '', size: 12,
-            color: '#000000', bg: '#ffffff',
-            x: a._restoredRect.x - 1, y: a._restoredRect.y - 1,
-            w: a._restoredRect.w + 2, h: a._restoredRect.h + 2 });
+        leaveRestoredCover(pg, a);
         buildAnnotList(); drawOverlay();
       });
       div.appendChild(del);
@@ -4744,18 +4906,9 @@ function updateProps() {
     drawOverlay(); if (viewMode !== 'single') renderSecondPage();
     status('已水平翻轉');
   });
-  $('#prop-delete').addEventListener('click', async () => {
-    const teEd4 = window.TextEdit && window.TextEdit.editor;
-    if (teEd4 && teEd4.draftAnn && teEd4.draftAnn.id === a.id) {
-      if (store.prefs && store.prefs.confirmDelete) {
-        const okDel = await showModal('刪除註解', '<p>確定刪除選取的註解？</p>');
-        if (!okDel) return;
-      }
-      window.TextEdit.deleteEditing();
-      return;
-    }
-    deleteSelected();
-  });
+  /* #472 統一走 deleteSelected：編輯中草稿/還原圖章/舊圖章
+     邊框/向量多選同一套刪除語意，不再各走各的。 */
+  $('#prop-delete').addEventListener('click', () => deleteSelected());
 }
 function calcToJs(expr) {
   if (!expr) return '';
@@ -5683,7 +5836,8 @@ function bindOverlay() {
         'polygon', 'polyline'].includes(tool) && !hitTest(px, py) && vectorDragHit(px, py)) return;
     switch (tool) {
       case 'select': case 'editannot': {
-        const hit = hitTest(px, py);
+        const hit = hitTest(px, py) ||
+          await detectLegacyStampAt(current, px, py).catch(() => null);
         /* #465 拖已多選註解保留整組（線條+註解一起移動）；
            點未多選物件/空白才清舊多選。 */
         const keepGroup = tool === 'select' && hit && multiSel.has(hit.id) &&
@@ -6978,6 +7132,28 @@ function disarmDrawingTool(next) {
   if (!SAFE_TOOLS.includes(tool)) setTool(next || 'select');
   else if (next && tool !== next) setTool(next);
 }
+/* #472 刪除文字區塊時，若該文字是舊版壓平圖章（已知圖章文字
+   或雙框），邊框向量一併刪除，整顆圖章才真的消失；一般
+   段落文字不碰周邊框線。回傳刪掉的邊框數。 */
+async function deleteLegacyStampBorders(pageIdx, rect, text) {
+  const pg = pages[pageIdx];
+  if (!pg || !rect || pg.blank || pg.imageDataUrl) return 0;
+  let shapes = [];
+  try { shapes = await loadVectorShapes(pageIdx); } catch (e) { return 0; }
+  const live = shapes.filter(sh => !vectorEditOf(pg, sh.index).delete);
+  const borders = stampBorderShapes(live, rect)
+    .sort((a, b) => (b.bbox[2] * b.bbox[3]) - (a.bbox[2] * a.bbox[3]));
+  if (!borders.length) return 0;
+  const outer = borders[0];
+  const group = borders.filter(sh =>
+    Math.abs((sh.bbox[0] + sh.bbox[2] / 2) -
+      (outer.bbox[0] + outer.bbox[2] / 2)) <= 6 &&
+    Math.abs((sh.bbox[1] + sh.bbox[3] / 2) -
+      (outer.bbox[1] + outer.bbox[3] / 2)) <= 6);
+  if (!knownStampForText(text) && group.length < 2) return 0;
+  group.forEach(sh => applyVectorEdit(pageIdx, sh, { delete: true }));
+  return group.length;
+}
 async function deleteSelected() {
   const teEd5 = window.TextEdit && window.TextEdit.editor;
   if (teEd5 && teEd5.draftAnn && teEd5.draftAnn.id === selectedId) {
@@ -6985,45 +7161,73 @@ async function deleteSelected() {
       const okDel = await showModal('刪除註解', '<p>確定刪除選取的註解？</p>');
       if (!okDel) return;
     }
+    const draftRect = { x: teEd5.draftAnn.x, y: teEd5.draftAnn.y,
+      w: teEd5.draftAnn.w, h: teEd5.draftAnn.h };
+    const draftText = teEd5.origText || teEd5.draftAnn.text || '';
+    const draftPage = teEd5.pageIdx;
+    const wasAnn = !!teEd5.ann;
     window.TextEdit.deleteEditing();
+    /* 編輯原文的草稿刪除＝擦原文；若是舊圖章文字，邊框一起刪 */
+    if (!wasAnn) {
+      const nBorder = await deleteLegacyStampBorders(
+        draftPage, draftRect, draftText);
+      if (nBorder) {
+        drawOverlay();
+        status('圖章已刪除（文字與邊框整顆移除），存檔時真移除；Ctrl+Z 可復原');
+      }
+    }
     return;
   }
-  if (selectedVectors.length || multiSel.size) {
-    pushHistory();
-    const nVec = selectedVectors.length;
-    selectedVectors.forEach(x => {
-      if (pages[x.pageIdx]) applyVectorEdit(x.pageIdx, x.shape, { delete: true });
-    });
-    if (multiSel.size) {
-      const ids = new Set(multiSel);
-      pages.forEach(pg => { pg.anns = pg.anns.filter(a => !ids.has(a.id)); });
-      selectedId = null; multiSel.clear(); buildAnnotList(); buildFormPanel();
-    }
-    setVectorSelection([]);
-    status('已刪除 ' + nVec + ' 個向量線條／箭頭' + (multiSel.size ? '' : '') +
-      '（原處無殘留預覽），存檔時真移除；Ctrl+Z 可復原');
-    drawOverlay(); updateProps(); return;
+  const ids = new Set(multiSel);
+  if (selectedId != null) ids.add(selectedId);
+  const targets = [];
+  pages.forEach((pg, pi) => (pg.anns || []).forEach(a => {
+    if (ids.has(a.id)) targets.push({ ann: a, pageIdx: pi });
+  }));
+  if (!targets.length && !selectedVectors.length) {
+    status('請先用「選取」點選一個註解'); return;
   }
-  if (!pages.length || (selectedId == null && !multiSel.size)) { status('請先用「選取」點選一個註解'); return; }
   if (store.prefs && store.prefs.confirmDelete) {
     const okDel = await showModal('刪除註解', '<p>確定刪除選取的註解？</p>');
     if (!okDel) return;
   }
   pushHistory();
-  const ids = multiSel.size ? multiSel : new Set([selectedId]);
-  pages.forEach(pg => {
-    /* #435 刪除重開還原的表格：來源向量還在，留白底遮蓋才真的消失 */
-    const covers = (pg.anns || [])
-      .filter(a => ids.has(a.id) && a.type === 'table' && a._restoredRect)
-      .map(a => ({ id: uid++, type: 'cover', text: '', size: 12,
-        color: '#000000', bg: '#ffffff',
-        x: a._restoredRect.x - 1, y: a._restoredRect.y - 1,
-        w: a._restoredRect.w + 2, h: a._restoredRect.h + 2 }));
-    pg.anns = pg.anns.filter(a => !ids.has(a.id)).concat(covers);
+  const nVec = selectedVectors.length;
+  selectedVectors.forEach(x => {
+    if (pages[x.pageIdx]) applyVectorEdit(x.pageIdx, x.shape, { delete: true });
   });
+  let nAnn = 0, nBorder = 0;
+  for (const { ann, pageIdx } of targets) {
+    const pg = pages[pageIdx];
+    if (!pg || !(pg.anns || []).includes(ann)) continue;
+    if ((ann.type === 'textblock' && ann.cover !== false) ||
+        ann.type === 'cover') {
+      /* #472 原文編輯區塊刪除＝擦掉原文，不是移除編輯區塊
+         （移除只會讓原文/圖章文字復活，舊版即此病：屬性顯示
+         文字區塊、按刪除卻回報刪 0 個向量、圖章仍在）。
+         轉成空的擦除區塊，舊圖章邊框一併刪。 */
+      const rect = ann.eraseRect ||
+        { x: ann.x, y: ann.y, w: ann.w, h: ann.h };
+      const origText = ann.text || '';
+      ann.text = '';
+      nAnn++;
+      nBorder += await deleteLegacyStampBorders(pageIdx, rect, origText);
+      continue;
+    }
+    pg.anns = pg.anns.filter(a => a.id !== ann.id);
+    leaveImageCover(pg, ann);
+    leaveRestoredCover(pg, ann);
+    nAnn++;
+  }
   selectedId = null; multiSel.clear();
+  setVectorSelection([]);
   drawOverlay(); buildAnnotList(); buildFormPanel(); updateProps();
-  status('已刪除');
+  if (viewMode !== 'single') renderSecondPage();
+  status(nBorder
+    ? '圖章已刪除（文字與邊框整顆移除），存檔時真移除；Ctrl+Z 可復原'
+    : '已刪除 ' + (nAnn + nVec) + ' 個物件' +
+      (nVec ? '（向量線條／箭頭 ' + nVec + '）' : '') +
+      '，存檔時真移除；Ctrl+Z 可復原');
 }
 
 /* ---------- 匯出 / 儲存 ---------- */
@@ -12115,7 +12319,7 @@ window.AppBridge = {
   opts, addAnnToPage: (ann, i) => addAnn(ann, i),
   addAnnNoHistory: (ann, i) => addAnn(ann, i, { noHistory: true }),
   snapshotState: () => snapshot(), restoreState: (j) => restore(j),
-  altCreateAnn, altClickAnn, drawAnnsToCanvas, drawAltOverlay, viewToPdfAlt, hitTestPage, hitCalloutBox, smartEditObjectAt,
+  altCreateAnn, altClickAnn, drawAnnsToCanvas, drawAltOverlay, viewToPdfAlt, hitTestPage, hitCalloutBox, smartEditObjectAt, detectLegacyStampAt, leaveRestoredCover,
   handlePolyClick, polyDraftAnn, finishPoly,
   get polyPoints() { return polyPoints; },
   get calloutStyleName() { return calloutStyleName; },

@@ -70,7 +70,7 @@
   }
   function duplicate(a, dx, dy) {
     const c = JSON.parse(JSON.stringify(a));
-    if (c.type === 'table') { delete c._restoredRect; delete c._restoredData; }
+    if (c.type === 'table' || c.type === 'stamp') { delete c._restoredRect; delete c._restoredData; }
     c.id = Date.now() + Math.random();
     translate(c, dx, dy);
     return c;
@@ -532,6 +532,24 @@
            選單最上方給「轉成 CAD 圖塊」，擷取該圖片像素轉換，
            不刪、不覆寫原 PDF。偵測失敗就只顯示一般選單。 */
         (async () => {
+          /* #472 舊版壓平圖章右鍵：先整顆辨認，給註解選單（含刪除），
+             不再只有一般選單、無刪除可按。 */
+          try {
+            const stamp = B.detectLegacyStampAt
+              ? await B.detectLegacyStampAt(pageIdx, p.x, p.y) : null;
+            if (seq !== ctxSeq) return;
+            if (stamp) {
+              B.selectedId = stamp.id; B.multiSel.clear();
+              B.multiSel.add(stamp.id);
+              B.drawOverlay(); B.updateProps(); drawHandles();
+              showMenu(e.clientX, e.clientY, annMenuItems(stamp,
+                { pageIdx, holder, scaleVal,
+                  clientX: e.clientX, clientY: e.clientY,
+                  onCommit: () => { B.drawOverlay();
+                    if (window.ScrollView) window.ScrollView.refreshAnns(); } }));
+              return;
+            }
+          } catch (err) { /* 辨認失敗落回一般選單 */ }
           let imgHit = null, wholePageDataUrl = null;
           try {
             if (page && page.imageDataUrl) wholePageDataUrl = page.imageDataUrl;

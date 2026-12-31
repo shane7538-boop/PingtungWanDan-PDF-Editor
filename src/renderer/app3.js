@@ -543,7 +543,10 @@ function bindScrollPageEdit(holder, idx) {
       // 與主頁一致：選擇工具點到註解=選註解，沒點到=拖曳選文字。
       // 舊版連續（單/雙）select 只選註解，wang 實機選不到字。
       if (tool === 'select') {
-        const hit = B.hitTestPage(idx, px, py);
+        const hit = B.hitTestPage(idx, px, py) ||
+          (B.detectLegacyStampAt
+            ? await B.detectLegacyStampAt(idx, px, py).catch(() => null)
+            : null);
         const additive = !hit && !!(e.shiftKey || e.ctrlKey || e.metaKey);
         const keepGroup = hit && B.multiSel && B.multiSel.has(hit.id) &&
           (B.multiSel.size + (B.selectedVectors || []).length > 1);
@@ -584,7 +587,10 @@ function bindScrollPageEdit(holder, idx) {
       return;
     }
     if (tool === 'editannot') {
-      const hit = B.hitTestPage(idx, px, py);
+      const hit = B.hitTestPage(idx, px, py) ||
+        (B.detectLegacyStampAt
+          ? await B.detectLegacyStampAt(idx, px, py).catch(() => null)
+          : null);
       B.selectedId = hit ? hit.id : null;
       if (B.multiSel) B.multiSel.clear();
       if (hit) { B.pushHistory(); drag = { kind: 'move', ann: hit, last: [px, py], moved: false, ownsHistory: true,
