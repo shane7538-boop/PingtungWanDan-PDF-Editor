@@ -7779,16 +7779,17 @@ async function renderDxfToPdf(dxfText) {
   if (!fontBytes) fontBytes = await window.api.readFont();
   const font = await doc.embedFont(fontBytes, { subset: true });
   const page = doc.addPage([1190.55, 841.89]); // A3 landscape pt
-  const bb = parsed.bbox || { minX: 0, minY: 0, maxX: 100, maxY: 100 };
-  const wMm = Math.max(1, (bb.maxX - bb.minX) * mm);
-  const hMm = Math.max(1, (bb.maxY - bb.minY) * mm);
   const margin = 36;
-  const scale = Math.min((page.getWidth() - margin * 2) / (wMm * 72 / 25.4),
-    (page.getHeight() - margin * 2) / (hMm * 72 / 25.4));
-  const X = x => margin + (x - bb.minX) * mm * 72 / 25.4 * scale;
-  const Y = y => margin + (y - bb.minY) * mm * 72 / 25.4 * scale;
-  const S = v => v * mm * 72 / 25.4 * scale;
+  /* 等比縮放置中（fitToPage）：舊版靠左下、字級下限 4pt、線寬固定
+     0.7pt，小比例圖面文字相對放大好幾倍擠成黑團、上半頁全白。
+     現在字級/線寬都照圖面比例，放大檢視向量仍可讀。 */
+  const fit = window.CadCore.fitToPage(parsed.bbox,
+    page.getWidth(), page.getHeight(), margin, mm);
+  const X = x => fit.offsetX + (x - fit.minX) * fit.k;
+  const Y = y => fit.offsetY + (y - fit.minY) * fit.k;
+  const S = v => v * fit.k;
   const black = PDFLib.rgb(0, 0, 0);
+  const hair = 0.3;
   const diag = window.CadCore.createDiagnostics();
   (parsed.diagnostics || []).forEach(d =>
     diag.add(d.kind, d.code, d.title, d.detail,
@@ -7796,15 +7797,15 @@ async function renderDxfToPdf(dxfText) {
   diag.add('normalized', 'fit-to-page', '圖面已等比縮放置中',
     '圖面依實際範圍等比縮放，置中放在 A3 橫式頁面；PDF 內座標不是原圖座標。');
   const line = (a, b) => page.drawLine({ start: { x: X(a[0]), y: Y(a[1]) },
-    end: { x: X(b[0]), y: Y(b[1]) }, thickness: 0.7, color: black });
-  for (const e of parsed.entities) {
+    end: { x: X(b[0]), y: Y(b[1]) }, thickness: hair, color: black });
+  const drawEntity = e => {
     if (e.type === 'line') line(e.points[0], e.points[1]);
     else if (e.type === 'polyline') {
       for (let i = 0; i + 1 < e.points.length; i++) line(e.points[i], e.points[i + 1]);
       if (e.closed && e.points.length > 2) line(e.points[e.points.length - 1], e.points[0]);
     } else if (e.type === 'circle') {
-      page.drawCircle({ x: X(e.cx), y: Y(e.cy), size: Math.max(0.5, S(e.r)),
-        borderWidth: 0.7, borderColor: black });
+      page.drawCircle({ x: X(e.cx), y: Y(e.cy), size: Math.max(0.05, S(e.r)),
+        borderWidth: hair, borderColor: black });
     } else if (e.type === 'arc') {
       const steps = 48;
       let prev = null;
@@ -7817,26 +7818,91 @@ async function renderDxfToPdf(dxfText) {
       }
     } else if (e.type === 'ellipse') {
       page.drawEllipse({ x: X(e.cx), y: Y(e.cy),
-        xScale: Math.max(0.5, S(e.rx)), yScale: Math.max(0.5, S(e.ry)),
+        xScale: Math.max(0.05, S(e.rx)), yScale: Math.max(0.05, S(e.ry)),
         rotate: e.angle ? PDFLib.degrees(e.angle * 180 / Math.PI) : undefined,
-        borderWidth: 0.7, borderColor: black });
+        borderWidth: hair, borderColor: black });
     } else if (e.type === 'point') {
-      const px = X(e.x), py = Y(e.y), arm = 3;
-      line([e.x - arm / Math.max(0.001, S(1)), e.y], [e.x + arm / Math.max(0.001, S(1)), e.y]);
+      const px = X(e.x), py = Y(e.y), arm = 2;
+      page.drawLine({ start: { x: px - arm, y: py }, end: { x: px + arm, y: py },
+        thickness: hair, color: black });
       page.drawLine({ start: { x: px, y: py - arm }, end: { x: px, y: py + arm },
-        thickness: 0.7, color: black });
+        thickness: hair, color: black });
     } else if (e.type === 'text' && e.text) {
       try {
-        /* MTEXT 換行（\P）解析後是 \n，逐行繪製並沿旋轉方向
-           的垂直軸下移，單行 drawText 不吃換行字元。 */
-        const tSize = Math.max(4, S(e.height || 2.5));
+        /* 字級照比例不設下限；對齊點（72/73＋11/21）、寬度係數（41）、
+           MTEXT 附著點（71）都套用，%%o/%%u 上下劃線段真的畫線。 */
+        const tSize = Math.max(0.05, S(e.height || 2.5));
         const tRot = (e.rotation || 0) * Math.PI / 180;
-        String(e.text).split('\n').forEach((ln, li) => {
-          if (!ln) return;
-          page.drawText(ln, { x: X(e.x) + Math.sin(tRot) * tSize * 1.2 * li,
-            y: Y(e.y) - Math.cos(tRot) * tSize * 1.2 * li, font,
-            size: tSize, color: black,
-            rotate: e.rotation ? PDFLib.degrees(e.rotation) : undefined });
+        const dirX = Math.cos(tRot), dirY = Math.sin(tRot);
+        const upX = -Math.sin(tRot), upY = Math.cos(tRot);
+        const wf = e.widthFactor || 1;
+        const segLines = [[]];
+        (e.segments && e.segments.length ? e.segments
+          : [{ text: String(e.text) }]).forEach(seg => {
+          String(seg.text).split('\n').forEach((part, pi) => {
+            if (pi) segLines.push([]);
+            if (part) segLines[segLines.length - 1].push(
+              { text: part, overline: !!seg.overline,
+                underline: !!seg.underline, strike: !!seg.strike });
+          });
+        });
+        const lineW = segs => segs.reduce((a, sg) =>
+          a + font.widthOfTextAtSize(sg.text, tSize) * wf, 0);
+        const widths = segLines.map(lineW);
+        const maxW = Math.max(0, ...widths);
+        let halign = e.halign || 0, valign = e.valign || 0;
+        if (e._rawType === 'MTEXT' || (!halign && !valign && e.attach)) {
+          const at = e.attach || 1;
+          if (e._rawType === 'MTEXT') {
+            halign = (at - 1) % 3 === 1 ? 1 : (at - 1) % 3 === 2 ? 2 : 0;
+            valign = at <= 3 ? 3 : at <= 6 ? 2 : 1;
+          }
+        }
+        const useAlign = (halign || valign) && e.alignX != null && e.alignY != null;
+        const ox = X(useAlign ? e.alignX : e.x);
+        const oy = Y(useAlign ? e.alignY : e.y);
+        segLines.forEach((segs, li) => {
+          if (!segs.length) return;
+          const w = widths[li];
+          let dx = halign === 1 || halign === 4 ? -w / 2 : halign === 2 ? -w : 0;
+          if (halign === 0 && maxW && e._rawType === 'MTEXT') dx = 0;
+          const dy = tSize * (valign === 3 ? -0.85 - 1.2 * li
+            : valign === 2 ? (segLines.length - 1) * 0.6 - 0.35 - 1.2 * li
+            : valign === 1 ? 0.25 + 1.2 * (segLines.length - 1 - li)
+            : -1.2 * li);
+          let cx = ox + dirX * dx + upX * dy;
+          let cy = oy + dirY * dx + upY * dy;
+          segs.forEach(sg => {
+            const sw = font.widthOfTextAtSize(sg.text, tSize) * wf;
+            if (wf !== 1 && PDFLib.concatTransformationMatrix) {
+              /* 沿文字方向水平縮放寬度係數，字形真的變窄不重疊：
+                 L = R·S(wf,1)·R⁻¹，繞段落起點縮放 */
+              const a = wf * dirX * dirX + upX * upX;
+              const b = wf * dirY * dirX + upY * upX;
+              const c = wf * dirX * dirY + upX * upY;
+              const d = wf * dirY * dirY + upY * upY;
+              page.pushOperators(PDFLib.pushGraphicsState(),
+                PDFLib.concatTransformationMatrix(a, b, c, d,
+                  cx - (a * cx + c * cy), cy - (b * cx + d * cy)));
+              page.drawText(sg.text, { x: cx, y: cy, font, size: tSize,
+                color: black,
+                rotate: e.rotation ? PDFLib.degrees(e.rotation) : undefined });
+              page.pushOperators(PDFLib.popGraphicsState());
+            } else {
+              page.drawText(sg.text, { x: cx, y: cy, font, size: tSize,
+                color: black,
+                rotate: e.rotation ? PDFLib.degrees(e.rotation) : undefined });
+            }
+            const rule = (off) => page.drawLine({
+              start: { x: cx + upX * off, y: cy + upY * off },
+              end: { x: cx + dirX * sw + upX * off,
+                y: cy + dirY * sw + upY * off },
+              thickness: Math.max(0.2, tSize * 0.06), color: black });
+            if (sg.overline) rule(tSize * 1.05);
+            if (sg.underline) rule(-tSize * 0.18);
+            if (sg.strike) rule(tSize * 0.35);
+            cx += dirX * sw; cy += dirY * sw;
+          });
         });
       } catch (err) {
         diag.add('skipped', 'text-glyph', '文字因字型缺字已跳過',
@@ -7844,6 +7910,19 @@ async function renderDxfToPdf(dxfText) {
           { entityType: 'TEXT', layer: e.layer });
       }
     }
+  };
+  for (const e of parsed.entities) {
+    if (e.clipRect && PDFLib.moveTo && PDFLib.clip && PDFLib.endPath) {
+      /* 視埠裁切：模型圖元只畫在視埠框內 */
+      page.pushOperators(PDFLib.pushGraphicsState(),
+        PDFLib.moveTo(X(e.clipRect.minX), Y(e.clipRect.minY)),
+        PDFLib.lineTo(X(e.clipRect.maxX), Y(e.clipRect.minY)),
+        PDFLib.lineTo(X(e.clipRect.maxX), Y(e.clipRect.maxY)),
+        PDFLib.lineTo(X(e.clipRect.minX), Y(e.clipRect.maxY)),
+        PDFLib.closePath(), PDFLib.clip(), PDFLib.endPath());
+      try { drawEntity(e); }
+      finally { page.pushOperators(PDFLib.popGraphicsState()); }
+    } else drawEntity(e);
   }
   const diagnostics = diag.list();
   return { bytes: await doc.save(), diagnostics,

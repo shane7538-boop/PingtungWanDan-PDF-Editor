@@ -129,7 +129,8 @@
     function flushUnsupported() {
       if (!unsupported) return;
       if (sink) sink.push({ type: 'unsupported', rawType: unsupported.type,
-        layer: unsupported.layer, name: unsupported.name || '' });
+        layer: unsupported.layer, name: unsupported.name || '',
+        paperSpace: !!unsupported.paperSpace, layout: unsupported.layout || '' });
       unsupported = null;
     }
     function flush() {
@@ -160,15 +161,26 @@
         angle: Math.atan2(cur.my, cur.mx) };
       else if (cur.type === 'TEXT' || cur.type === 'MTEXT' ||
           cur.type === 'ATTRIB' || cur.type === 'ATTDEF') {
-        var cleaned = cur.type === 'MTEXT' ? cleanMtext(cur.text || '') : (cur.text || '');
+        /* %% 控制碼與 MTEXT 格式碼在解析端就解碼：%%c 直徑 Ø、
+           %%d °、%%p ±、%%o/%%u 上/下劃線開關（線徑 mm² 上劃線
+           標法）保留為 segments 供繪製端真的畫線，不原樣印出。 */
+        var decoded = decodeCadText(cur.text || '', cur.type === 'MTEXT');
         e = { type: cur.type === 'ATTDEF' ? 'attdef' : 'text', layer: cur.layer,
-          x: cur.cx, y: cur.cy, height: cur.h || 2.5, text: cleaned,
+          x: cur.cx, y: cur.cy, height: cur.h || 2.5, text: decoded.text,
+          segments: decoded.segments,
           rotation: cur.rotation || 0, tag: cur.tag || '', flags: cur.flags,
-          extrusion: cur.extrusion,
+          extrusion: cur.extrusion, halign: cur.halign || 0,
+          valign: cur.valign || 0, alignX: cur.alignX, alignY: cur.alignY,
+          widthFactor: cur.widthFactor || 1, attach: cur.attach || 1,
           _mtextFormat: cur.type === 'MTEXT' && mtextHasFormatting(cur.text || '') };
       }
       else if (cur.type === 'POINT') e = { type: 'point', layer: cur.layer,
         x: cur.cx, y: cur.cy };
+      else if (cur.type === 'VIEWPORT')
+        e = { type: 'viewport', layer: cur.layer, cx: cur.cx, cy: cur.cy,
+          width: cur.vpWidth, height: cur.vpHeight,
+          viewCx: cur.viewCx, viewCy: cur.viewCy, viewHeight: cur.viewHeight,
+          twist: cur.rotation || 0, status: cur.vpStatus, id: cur.vpId };
       else if (cur.type === 'INSERT')
         e = { type: 'insert', layer: cur.layer, name: cur.name || '',
           x: cur.cx, y: cur.cy, sx: cur.sx == null ? 1 : cur.sx,
@@ -179,6 +191,8 @@
           extrusion: cur.extrusion, attribs: [] };
       if (e) {
         e._rawType = cur.type;
+        e.paperSpace = !!cur.paperSpace;
+        e.layout = cur.layout || '';
         e._style = !!((cur.linetype && !/^(bylayer|continuous)$/i.test(cur.linetype)) ||
           (cur.color != null && cur.color !== 256 && cur.color !== 0) ||
           cur.trueColor != null || (cur.lineweight != null && cur.lineweight > 0) ||
@@ -191,7 +205,7 @@
     }
     var SUPPORTED = ['LINE', 'LWPOLYLINE', 'POLYLINE', 'CIRCLE', 'ARC', 'ELLIPSE',
       'TEXT', 'MTEXT', 'POINT', 'INSERT', 'ATTRIB', 'ATTDEF', 'SOLID', 'TRACE',
-      '3DFACE', 'SPLINE'];
+      '3DFACE', 'SPLINE', 'VIEWPORT'];
     function startEntity(val) {
       if (val !== 'ATTRIB' && val !== 'SEQEND') attribInsert = null;
       if (SUPPORTED.indexOf(val) >= 0)
@@ -200,13 +214,19 @@
           mx: 1, my: 0, ratio: 1, h: 0, text: '', rotation: 0, name: '', tag: '',
           sx: null, sy: null, colCount: 1, rowCount: 1, colSpacing: 0,
           rowSpacing: 0, pts4: {}, extrusion: [0, 0, 1],
+          halign: 0, valign: 0, alignX: null, alignY: null, widthFactor: 1,
+          attach: 1, paperSpace: false, layout: '',
+          viewCx: 0, viewCy: 0, viewHeight: 0, vpWidth: 0, vpHeight: 0,
+          vpStatus: 0, vpId: 0,
           linetype: '', color: null, trueColor: null, lineweight: null, thickness: null };
-      else unsupported = { type: val, layer: '0', name: '' };
+      else unsupported = { type: val, layer: '0', name: '', paperSpace: false, layout: '' };
     }
     function entityCode(code, val, rawVal) {
       if (unsupported) {
         if (code === 8) unsupported.layer = val || '0';
         else if (code === 2) unsupported.name = val;
+        else if (code === 67) unsupported.paperSpace = parseInt(val, 10) === 1;
+        else if (code === 410) unsupported.layout = val;
         return;
       }
       if (!cur) return;
@@ -236,19 +256,31 @@
         case 11:
           if (cur.type === 'SOLID' || cur.type === 'TRACE' || cur.type === '3DFACE')
             cur.pts4.p2 = [num(val), 0];
-          else if (cur.type !== 'SPLINE') { cur.x2 = num(val); cur.mx = num(val); }
+          else if (cur.type !== 'SPLINE') {
+            cur.x2 = num(val); cur.mx = num(val);
+            if (cur.type === 'TEXT' || cur.type === 'ATTRIB' || cur.type === 'ATTDEF')
+              cur.alignX = num(val);
+          }
           break;
         case 21:
           if (cur.type === 'SOLID' || cur.type === 'TRACE' || cur.type === '3DFACE') {
             if (cur.pts4.p2) cur.pts4.p2[1] = num(val);
-          } else if (cur.type !== 'SPLINE') { cur.y2 = num(val); cur.my = num(val); }
+          } else if (cur.type !== 'SPLINE') {
+            cur.y2 = num(val); cur.my = num(val);
+            if (cur.type === 'TEXT' || cur.type === 'ATTRIB' || cur.type === 'ATTDEF')
+              cur.alignY = num(val);
+            else if (cur.type === 'MTEXT' && (cur.mx || cur.my))
+              cur.rotation = Math.atan2(cur.my, cur.mx) * 180 / Math.PI;
+          }
           break;
         case 12:
-          if (cur.type === 'SOLID' || cur.type === 'TRACE' || cur.type === '3DFACE')
+          if (cur.type === 'VIEWPORT') cur.viewCx = num(val);
+          else if (cur.type === 'SOLID' || cur.type === 'TRACE' || cur.type === '3DFACE')
             cur.pts4.p3 = [num(val), 0];
           break;
         case 22:
-          if ((cur.type === 'SOLID' || cur.type === 'TRACE' || cur.type === '3DFACE') && cur.pts4.p3)
+          if (cur.type === 'VIEWPORT') cur.viewCy = num(val);
+          else if ((cur.type === 'SOLID' || cur.type === 'TRACE' || cur.type === '3DFACE') && cur.pts4.p3)
             cur.pts4.p3[1] = num(val);
           break;
         case 13:
@@ -260,9 +292,15 @@
             cur.pts4.p4[1] = num(val);
           break;
         case 40:
-          if (cur.type !== 'SPLINE') { cur.r = num(val); cur.ratio = num(val); cur.h = num(val); }
+          if (cur.type === 'VIEWPORT') cur.vpWidth = num(val);
+          else if (cur.type !== 'SPLINE') { cur.r = num(val); cur.ratio = num(val); cur.h = num(val); }
           break;
-        case 41: if (cur.type === 'INSERT') cur.sx = num(val); break;
+        case 41:
+          if (cur.type === 'INSERT') cur.sx = num(val);
+          else if (cur.type === 'VIEWPORT') cur.vpHeight = num(val);
+          else if (cur.type === 'TEXT' || cur.type === 'ATTRIB' || cur.type === 'ATTDEF')
+            cur.widthFactor = num(val) || 1;
+          break;
         case 42:
           if (cur.type === 'LWPOLYLINE') {
             while (cur.bulges.length < cur.points.length - 1) cur.bulges.push(0);
@@ -270,14 +308,32 @@
           } else if (cur.type === 'INSERT') cur.sy = num(val);
           break;
         case 44: if (cur.type === 'INSERT') cur.colSpacing = num(val); break;
-        case 45: if (cur.type === 'INSERT') cur.rowSpacing = num(val); break;
+        case 45:
+          if (cur.type === 'INSERT') cur.rowSpacing = num(val);
+          else if (cur.type === 'VIEWPORT') cur.viewHeight = num(val);
+          break;
         case 50: cur.start = num(val); cur.rotation = num(val); break;
         case 6: cur.linetype = val; break;
         case 62: cur.color = parseInt(val, 10); break;
         case 420: cur.trueColor = parseInt(val, 10); break;
         case 370: cur.lineweight = parseInt(val, 10); break;
         case 39: cur.thickness = num(val); break;
-        case 51: cur.end = num(val); break;
+        case 51:
+          cur.end = num(val);
+          if (cur.type === 'VIEWPORT') cur.rotation = num(val);
+          break;
+        case 67: cur.paperSpace = parseInt(val, 10) === 1; break;
+        case 410: cur.layout = val; break;
+        case 68: if (cur.type === 'VIEWPORT') cur.vpStatus = parseInt(val, 10) || 0; break;
+        case 69: if (cur.type === 'VIEWPORT') cur.vpId = parseInt(val, 10) || 0; break;
+        case 72:
+          if (cur.type === 'TEXT' || cur.type === 'ATTRIB' || cur.type === 'ATTDEF')
+            cur.halign = parseInt(val, 10) || 0;
+          break;
+        case 73:
+          if (cur.type === 'TEXT' || cur.type === 'ATTRIB' || cur.type === 'ATTDEF')
+            cur.valign = parseInt(val, 10) || 0;
+          break;
         /* OCS 擠出方向（210/220/230）：INSERT/TEXT/ATTRIB 座標在
            OCS 內，230=-1 代表鏡射，展開時要換算回圖面座標。 */
         case 210: cur.extrusion[0] = num(val); break;
@@ -287,7 +343,10 @@
           cur.flags = parseInt(val, 10) || 0;
           if (cur.type === 'INSERT') cur.colCount = cur.flags;
           break;
-        case 71: if (cur.type === 'INSERT') cur.rowCount = parseInt(val, 10) || 1; break;
+        case 71:
+          if (cur.type === 'INSERT') cur.rowCount = parseInt(val, 10) || 1;
+          else if (cur.type === 'MTEXT') cur.attach = parseInt(val, 10) || 1;
+          break;
         /* 文字值不 trim：MTEXT 分段邊界或字首/字尾的空白是內容，
            trim 掉會讓長文字往返時少字。群碼 3 依序在群碼 1 之前
            出現，串接順序即原文順序。 */
@@ -446,7 +505,7 @@
           '內建 DXF 渲染一律以黑色細實線繪製，原線型、顏色、線寬與厚度不保留。',
           { entityType: e._rawType, layer: layer });
     }
-    function transformEntity(e, m, inheritLayer) {
+    function transformEntity(e, m, inheritLayer, space) {
       /* ATTRIB/ATTDEF flags bit 1 = invisible：原圖不顯示，不繪製 */
       if ((e._rawType === 'ATTRIB' || e._rawType === 'ATTDEF') && (e.flags & 1))
         return;
@@ -546,18 +605,32 @@
             rotDeg += rotDeg > 90 ? -180 : 180;
           }
         }
+        var ap = (e.alignX != null && e.alignY != null)
+          ? applyM(tm, e.alignX, e.alignY) : null;
         out = { type: 'text', layer: layer, x: p[0], y: p[1],
           height: (e.height || 2.5) * Math.hypot(up[0], up[1]),
-          text: e.text, rotation: (function (r) {
+          text: e.text, segments: e.segments || null,
+          halign: e.halign || 0, valign: e.valign || 0,
+          alignX: ap ? ap[0] : null, alignY: ap ? ap[1] : null,
+          attach: e.attach || 1,
+          widthFactor: (e.widthFactor || 1) *
+            (Math.hypot(up[0], up[1]) ? Math.hypot(dir[0], dir[1]) /
+              Math.hypot(up[0], up[1]) : 1),
+          rotation: (function (r) {
             return Math.abs(r - Math.round(r)) < 1e-9 ? Math.round(r) : r;
           })(rotDeg) };
       } else if (e.type === 'point') {
         var pp = applyM(m, e.x, e.y);
         out = { type: 'point', layer: layer, x: pp[0], y: pp[1] };
       }
-      if (out) { entityDiag(e, layer); entities.push(out); }
+      if (out) {
+        out._rawType = e._rawType;
+        out.paperSpace = space ? !!space.paperSpace : !!e.paperSpace;
+        out.layout = space ? (space.layout || '') : (e.layout || '');
+        entityDiag(e, layer); entities.push(out);
+      }
     }
-    function expandList(list, m, inheritLayer, stack) {
+    function expandList(list, m, inheritLayer, stack, space) {
       for (var i = 0; i < list.length; i++) {
         if (expansionStopped) return;
         if (entities.length >= MAX_EXPANDED) { stopExpansion(); return; }
@@ -569,7 +642,8 @@
           if (dimBlock && stack.indexOf(e.name.toUpperCase()) < 0) {
             expandedInserts++;
             expandList(dimBlock.entities, m, e.layer,
-              stack.concat([e.name.toUpperCase()]));
+              stack.concat([e.name.toUpperCase()]),
+              space || { paperSpace: e.paperSpace, layout: e.layout });
           } else
             diag.add('skipped', 'unsupported-entity', '不支援的圖元未轉換',
               '內建 DXF 渲染不支援此圖元型別，已跳過；複雜圖面請用 AutoCAD 出圖。',
@@ -577,7 +651,13 @@
           continue;
         }
         if (e.type === 'attdef') continue; // 屬性定義本身不繪製（值由 ATTRIB 帶）
-        if (e.type !== 'insert') { transformEntity(e, m, inheritLayer); continue; }
+        if (e.type === 'viewport') {
+          var vp = Object.assign({}, e);
+          vp.paperSpace = space ? !!space.paperSpace : !!e.paperSpace;
+          vp.layout = space ? (space.layout || '') : (e.layout || '');
+          entities.push(vp); continue;
+        }
+        if (e.type !== 'insert') { transformEntity(e, m, inheritLayer, space); continue; }
         var key = (e.name || '').toUpperCase();
         var block = blocks[key];
         var insLayer = (e.layer === '0' && inheritLayer) ? inheritLayer : e.layer;
@@ -617,7 +697,8 @@
               wy - (lin[1] * block.base[0] + lin[3] * block.base[1])];
             var cellM = compose(m, local);
             if (!firstCellM) firstCellM = cellM;
-            expandList(block.entities, cellM, insLayer, stack.concat([key]));
+            expandList(block.entities, cellM, insLayer, stack.concat([key]),
+              space || { paperSpace: e.paperSpace, layout: e.layout });
             if (expansionStopped) return;
           }
         /* ATTRIB 座標已是上層圖面座標，只套上層變換；常數屬性
@@ -625,19 +706,103 @@
         var seenTags = {};
         (e.attribs || []).forEach(function (at) {
           seenTags[(at.tag || '').toUpperCase()] = true;
-          if (at.text) transformEntity(at, m, insLayer);
+          if (at.text) transformEntity(at, m, insLayer,
+              space || { paperSpace: e.paperSpace, layout: e.layout });
         });
         block.entities.forEach(function (be) {
           if (be.type === 'attdef' && (be.flags & 2) && !(be.flags & 1) && be.text &&
               !seenTags[(be.tag || '').toUpperCase()] && firstCellM)
             transformEntity({ type: 'text', layer: be.layer, x: be.x, y: be.y,
-              height: be.height, text: be.text, rotation: be.rotation,
+              height: be.height, text: be.text, segments: be.segments,
+              rotation: be.rotation, halign: be.halign, valign: be.valign,
+              alignX: be.alignX, alignY: be.alignY,
+              widthFactor: be.widthFactor, attach: be.attach,
               flags: be.flags, extrusion: be.extrusion,
-              _rawType: 'ATTDEF', _style: be._style }, firstCellM, insLayer);
+              _rawType: 'ATTDEF', _style: be._style }, firstCellM, insLayer,
+              space || { paperSpace: e.paperSpace, layout: e.layout });
         });
       }
     }
     expandList(rawEntities, IDENT, null, []);
+    /* ---------- 圖紙空間 / 模型空間分開（比例黑團真因之一） ----------
+       ENTITIES 同時含模型空間（大座標）與圖紙空間（版面座標）時，
+       混在一起等比縮放會把一邊擠成黑團。規則：有可用 VIEWPORT
+       就以圖紙空間為準，模型圖元依視埠比例/中心變換進圖紙並
+       附裁切框；沒有可用視埠只畫模型空間，圖紙圖元列遺失清單；
+       只有圖紙空間就畫圖紙空間。 */
+    (function selectSpace() {
+      var viewports = entities.filter(function (e) { return e.type === 'viewport'; });
+      var paper = entities.filter(function (e) {
+        return e.type !== 'viewport' && e.paperSpace; });
+      var model = entities.filter(function (e) {
+        return e.type !== 'viewport' && !e.paperSpace; });
+      var usable = viewports.filter(function (v) {
+        return v.id !== 1 && v.status !== -1 && v.viewHeight > 0 &&
+          v.width > 0 && v.height > 0; });
+      if (!paper.length && !usable.length) {
+        entities = model; return;
+      }
+      if (!model.length) { entities = paper; return; }
+      if (!usable.length) {
+        diag.add('skipped', 'paper-space-skipped', '圖紙空間圖元未繪製',
+          '檔案同時含模型與圖紙空間但沒有可用視埠，為避免兩種座標比例混畫擠成一團，只繪製模型空間；圖框與版面文字未繪製。',
+          { count: paper.length });
+        entities = model; return;
+      }
+      /* 多版面只取第一個有可用視埠的版面，其餘列清單 */
+      var layout = usable[0].layout || '';
+      var vps = usable.filter(function (v) { return (v.layout || '') === layout; });
+      var paperHere = paper.filter(function (e) {
+        return (e.layout || '') === layout || !layout; });
+      if (paper.length > paperHere.length)
+        diag.add('skipped', 'other-layout-skipped', '其他版面圖元未繪製',
+          '檔案含多個圖紙版面，本次只繪製第一個有視埠的版面，其他版面圖元未繪製。',
+          { count: paper.length - paperHere.length });
+      function mapEntity(e, vp) {
+        var k = vp.height / vp.viewHeight;
+        var tw = -(vp.twist || 0) * Math.PI / 180;
+        var cosT = Math.cos(tw), sinT = Math.sin(tw);
+        function mp(x, y) {
+          var dx = (x - vp.viewCx) * k, dy = (y - vp.viewCy) * k;
+          return [vp.cx + dx * cosT - dy * sinT, vp.cy + dx * sinT + dy * cosT];
+        }
+        var o = Object.assign({}, e);
+        o.paperSpace = true; o.layout = layout;
+        o.clipRect = { minX: vp.cx - vp.width / 2, minY: vp.cy - vp.height / 2,
+          maxX: vp.cx + vp.width / 2, maxY: vp.cy + vp.height / 2 };
+        if (e.points) o.points = e.points.map(function (pt) { return mp(pt[0], pt[1]); });
+        if (e.cx !== undefined && e.cy !== undefined) {
+          var c = mp(e.cx, e.cy); o.cx = c[0]; o.cy = c[1];
+          if (e.r) o.r = e.r * k;
+          if (e.rx) o.rx = e.rx * k;
+          if (e.ry) o.ry = e.ry * k;
+          if (e.startDeg !== undefined) {
+            o.startDeg = e.startDeg - (vp.twist || 0);
+            o.endDeg = e.endDeg - (vp.twist || 0);
+          }
+          if (e.angle !== undefined) o.angle = e.angle + tw;
+        }
+        if (e.type === 'text' || e.type === 'point') {
+          var q = mp(e.x, e.y); o.x = q[0]; o.y = q[1];
+          if (e.type === 'text') {
+            o.height = (e.height || 2.5) * k;
+            o.rotation = (e.rotation || 0) - (vp.twist || 0);
+            if (e.alignX != null && e.alignY != null) {
+              var a = mp(e.alignX, e.alignY); o.alignX = a[0]; o.alignY = a[1];
+            }
+          }
+        }
+        return o;
+      }
+      var out = paperHere.slice();
+      vps.forEach(function (vp) {
+        model.forEach(function (e) { out.push(mapEntity(e, vp)); });
+      });
+      diag.add('info', 'paper-space-viewport', '已依圖紙版面視埠繪製',
+        '檔案含圖紙版面與視埠，模型圖元已依視埠比例與中心變換到圖紙座標並裁切到視埠範圍，比例與原版面一致。',
+        { count: vps.length });
+      entities = out;
+    })();
     var beforeFilter = entities.length;
     entities = entities.filter(function (e) {
       return e.type !== 'polyline' || e.points.length >= 2;
@@ -672,9 +837,46 @@
         '單位代碼不在支援清單（英吋/英尺/mm/cm/m）內，座標以 mm 計算，比例可能不對。');
     var bbox = null;
     entities.forEach(function (e) {
-      var pts = e.points || (e.cx !== undefined ? [[e.cx - (e.r || e.rx || 0), e.cy - (e.r || e.ry || 0)],
-        [e.cx + (e.r || e.rx || 0), e.cy + (e.r || e.ry || 0)]]
-        : [[e.x, e.y], [e.x, e.y]]);
+      var pts;
+      if (e.type === 'text') {
+        /* 文字範圍用估計字寬算四角（含對齊與寬度係數），只用插入點
+           會讓右/中對齊文字伸出圖面範圍被裁掉或比例算錯。 */
+        var h = e.height || 2.5, wf = e.widthFactor || 1;
+        var lines = String(e.text || '').split('\n');
+        var estW = 0;
+        lines.forEach(function (ln) {
+          var w = 0;
+          for (var ci = 0; ci < ln.length; ci++)
+            w += ln.charCodeAt(ci) >= 0x1100 ? 1 : (ln[ci] === ' ' ? 0.3 : 0.6);
+          if (w > estW) estW = w;
+        });
+        estW *= h * wf;
+        var x0 = (e.halign === 1 || e.halign === 4) ? -estW / 2
+          : e.halign === 2 ? -estW : 0;
+        var yTop = h, yBot = -h * 0.25 - (lines.length - 1) * h * 1.2;
+        if (e.valign === 3) { yTop = 0; yBot = -h * 1.25 - (lines.length - 1) * h * 1.2; }
+        else if (e.valign === 2) { yTop = h / 2; yBot = -h / 2 - (lines.length - 1) * h * 1.2; }
+        else if (e.valign === 1) { yTop = h * 1.25; yBot = -(lines.length - 1) * h * 1.2; }
+        var ox = (e.halign || e.valign) && e.alignX != null ? e.alignX : e.x;
+        var oy = (e.halign || e.valign) && e.alignY != null ? e.alignY : e.y;
+        var rr = (e.rotation || 0) * Math.PI / 180;
+        var cosR2 = Math.cos(rr), sinR2 = Math.sin(rr);
+        pts = [[x0, yBot], [x0 + estW, yBot], [x0 + estW, yTop], [x0, yTop]]
+          .map(function (q) {
+            return [ox + q[0] * cosR2 - q[1] * sinR2,
+              oy + q[0] * sinR2 + q[1] * cosR2];
+          });
+      } else if (e.points) pts = e.points;
+      else if (e.cx !== undefined)
+        pts = [[e.cx - (e.r || e.rx || 0), e.cy - (e.r || e.ry || 0)],
+          [e.cx + (e.r || e.rx || 0), e.cy + (e.r || e.ry || 0)]];
+      else pts = [[e.x, e.y], [e.x, e.y]];
+      if (e.clipRect)
+        pts = pts.map(function (q) {
+          return [Math.max(e.clipRect.minX, Math.min(e.clipRect.maxX, q[0])),
+            Math.max(e.clipRect.minY, Math.min(e.clipRect.maxY, q[1]))];
+        }).concat([[e.clipRect.minX, e.clipRect.minY],
+          [e.clipRect.maxX, e.clipRect.maxY]]);
       pts.forEach(function (p) {
         if (!bbox) bbox = { minX: p[0], minY: p[1], maxX: p[0], maxY: p[1] };
         else {
@@ -765,27 +967,75 @@
     else if (n === 'S') ok = /^[^;]*[\^#\/][^;]*$/.test(arg);
     return ok ? semi : -1;
   }
-  function cleanMtext(s) {
+  /* CAD 文字解碼：%% 控制碼（TEXT/ATTRIB/MTEXT 通用）與 MTEXT
+     格式碼。%%c 直徑 Ø、%%d °、%%p ±、%%% %、%%nnn 字元碼、
+     %%o/%%u/%%k 上劃線/下劃線/刪除線開關（台灣電力單線圖線徑
+     mm² 以數字上劃線標示，%%o5.5%%o 不是直徑、是上劃線 5.5）；
+     \U+XXXX Unicode 碼點。回傳純文字與帶線段落 segments，
+     繪製端依 segments 真的畫上/下劃線，不原樣印出控制碼。 */
+  function decodeCadText(s, isMtext) {
     s = String(s || '');
-    var out = '';
+    var segments = [], cur = null;
+    var over = false, under = false, strike = false;
+    function push(txt) {
+      if (!txt) return;
+      if (!cur || cur.overline !== over || cur.underline !== under ||
+          cur.strike !== strike) {
+        cur = { text: '', overline: over, underline: under, strike: strike };
+        segments.push(cur);
+      }
+      cur.text += txt;
+    }
     for (var i = 0; i < s.length; i++) {
       var ch = s[i];
-      if (ch === '{' || ch === '}') continue;
-      if (ch !== '\\') { out += ch; continue; }
-      var n = s[i + 1];
-      if (n == null) { out += '\\'; break; }
-      if (n === '\\' || n === '{' || n === '}') { out += n; i++; continue; }
-      if (n === 'P' || n === 'N') { out += '\n'; i++; continue; }
-      if (n === '~') { out += '\u00A0'; i++; continue; }
-      if (/[A-Za-z]/.test(n)) {
-        if ('LlOoKk'.indexOf(n) >= 0) { i++; continue; }
-        var semi = mtextFormatCodeEnd(s, i);
-        if (semi > 0) { i = semi; continue; }
+      if (ch === '%' && s[i + 1] === '%') {
+        var n = s[i + 2];
+        if (n == null) { push('%'); break; }
+        var low = n.toLowerCase();
+        if (low === 'c') { push('\u00D8'); i += 2; continue; }
+        if (low === 'd') { push('\u00B0'); i += 2; continue; }
+        if (low === 'p') { push('\u00B1'); i += 2; continue; }
+        if (n === '%') { push('%'); i += 2; continue; }
+        if (low === 'o') { over = !over; i += 2; continue; }
+        if (low === 'u') { under = !under; i += 2; continue; }
+        if (low === 'k') { strike = !strike; i += 2; continue; }
+        if (/^\d{3}$/.test(s.slice(i + 2, i + 5))) {
+          push(String.fromCharCode(parseInt(s.slice(i + 2, i + 5), 10)));
+          i += 4; continue;
+        }
+        push('%%'); i += 1; continue;
       }
-      out += ch + n; i++;
+      if (ch === '\\' && (s[i + 1] === 'U' || s[i + 1] === 'u') &&
+          s[i + 2] === '+' && /^[0-9A-Fa-f]{4}$/.test(s.slice(i + 3, i + 7))) {
+        var hex = s.slice(i + 3, i + 7);
+        push(String.fromCodePoint(parseInt(hex, 16)));
+        i += 2 + hex.length; continue;
+      }
+      if (isMtext && (ch === '{' || ch === '}')) continue;
+      if (isMtext && ch === '\\') {
+        var m = s[i + 1];
+        if (m == null) { push('\\'); break; }
+        if (m === '\\' || m === '{' || m === '}') { push(m); i++; continue; }
+        if (m === 'P' || m === 'N') { push('\n'); i++; continue; }
+        if (m === '~') { push('\u00A0'); i++; continue; }
+        if (m === 'O') { over = true; i++; continue; }
+        if (m === 'o') { over = false; i++; continue; }
+        if (m === 'L') { under = true; i++; continue; }
+        if (m === 'l') { under = false; i++; continue; }
+        if (m === 'K') { strike = true; i++; continue; }
+        if (m === 'k') { strike = false; i++; continue; }
+        if (/[A-Za-z]/.test(m)) {
+          var semi = mtextFormatCodeEnd(s, i);
+          if (semi > 0) { i = semi; continue; }
+        }
+        push(ch + m); i++; continue;
+      }
+      push(ch);
     }
-    return out;
+    return { text: segments.map(function (g) { return g.text; }).join(''),
+      segments: segments };
   }
+  function cleanMtext(s) { return decodeCadText(s, true).text; }
   /* 是否含真格式碼（供遺失清單）：跳脫字元不算，分組括號、
      換行/開關碼與以 ; 結尾的格式碼才算。 */
   function mtextHasFormatting(s) {
@@ -802,6 +1052,21 @@
       i++;
     }
     return false;
+  }
+
+  /* 圖面等比縮放置中：回傳 pt/單位 k 與左下偏移（置中，不是靠左下）。
+     文字大小 = 字高 × k，不設最小字級下限——下限會讓小比例圖面的
+     文字相對放大好幾倍擠成黑團；向量 PDF 放大檢視仍可讀。 */
+  function fitToPage(bbox, pageW, pageH, margin, mmPerUnit) {
+    var bb = bbox || { minX: 0, minY: 0, maxX: 100, maxY: 100 };
+    var w = Math.max(1e-9, bb.maxX - bb.minX);
+    var h = Math.max(1e-9, bb.maxY - bb.minY);
+    var mm = mmPerUnit || 1;
+    var k = Math.min((pageW - margin * 2) / (w * mm * 72 / 25.4),
+      (pageH - margin * 2) / (h * mm * 72 / 25.4)) * mm * 72 / 25.4;
+    return { k: k, minX: bb.minX, minY: bb.minY,
+      offsetX: (pageW - w * k) / 2, offsetY: (pageH - h * k) / 2,
+      widthPt: w * k, heightPt: h * k };
   }
 
   /* $INSUNITS → mm 倍率（1=英吋 2=英尺 4=mm 5=cm 6=m，0=未指定當 mm） */
@@ -1489,12 +1754,12 @@
   }
 
   var api = { parseDxf: parseDxf, dxfDocument: dxfDocument, pdfVectorToDxf: pdfVectorToDxf,
-    escapeMtext: escapeMtext, cleanMtext: cleanMtext,
+    escapeMtext: escapeMtext, cleanMtext: cleanMtext, decodeCadText: decodeCadText,
     collectAnnotationTexts: collectAnnotationTexts,
     createDiagnostics: createDiagnostics, summarizeDiagnostics: summarizeDiagnostics,
     formatDiagnostics: formatDiagnostics, formatConversionLog: formatConversionLog,
     DIAG_KIND_LABEL: DIAG_KIND_LABEL,
-    insUnitsToMm: insUnitsToMm, fitCircle: fitCircle, sanitizeLayer: sanitizeLayer,
+    insUnitsToMm: insUnitsToMm, fitToPage: fitToPage, fitCircle: fitCircle, sanitizeLayer: sanitizeLayer,
     STANDARD_LAYERS: STANDARD_LAYERS, remapToStandardLayers: remapToStandardLayers,
     SEMANTIC_SCHEMA: SEMANTIC_SCHEMA, buildSemanticPrompt: buildSemanticPrompt,
     parseSemanticSpec: parseSemanticSpec, semanticPartsToEntities: semanticPartsToEntities };

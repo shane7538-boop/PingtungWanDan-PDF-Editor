@@ -496,7 +496,7 @@ check('app.js 接線收集註解與表單文字',
   appSrc.includes('annotation-read-failed') &&
   appSrc.includes('註解與表單欄位文字一併轉成 DXF 文字'));
 check('DXF 轉 PDF 多行文字逐行繪製',
-  appSrc.includes("String(e.text).split('\\n')"));
+  appSrc.includes('segLines') && appSrc.includes("split('\\n')"));
 check('註解診斷英俄字典同步',
   ['註解與表單文字已轉換', '空值註解或欄位未轉換', '非文字註解未轉換',
    '單選欄位位置無法判定未轉換', '來源註解讀取失敗未轉換']
@@ -645,6 +645,62 @@ check('新圖塊診斷英俄字典同步',
   ['圖塊已展開繪製','圖塊定義找不到未繪製','圖塊循環巢狀未展開',
    '圖塊展開數量超過上限','曲線以控制點折線近似','鏡射圖塊文字以正向繪製',
    '擠出方向非 Z 軸以平面投影繪製']
+    .every(k => k in I18n.DICT.en && k in I18n.DICT.ru));
+
+
+/* 黑團/比例/直徑符號：%% 解碼、對齊寬度、空間分開、置中比例 */
+const dec = Cad.decodeCadText('3%%C4W %%o5.5%%ox2, R%%U<%%U50 45%%d %%p0.1');
+check('%%c 直徑與 %%d/%%p 解碼', dec.text === '3Ø4W 5.5x2, R<50 45° ±0.1', dec.text);
+check('%%o 上劃線段保留供繪製', dec.segments.some(g =>
+  g.text === '5.5' && g.overline) && dec.segments.some(g =>
+  g.text === '<' && g.underline), JSON.stringify(dec.segments));
+check('MTEXT 上劃線與格式碼解碼',
+  Cad.cleanMtext('{\\fSimSun;\\O5.5\\o} \\U+00D830') === '5.5 Ø30');
+const txtDxf = dxfOf([], ['0','TEXT','8','ANNO','10','100','20','50','40','3',
+  '41','0.7','72','2','73','3','11','120','21','60','1','%%o14%%o']);
+const txtEnt = Cad.parseDxf(txtDxf).entities.find(e => e.type === 'text');
+check('TEXT 對齊點/寬度係數/上劃線解析', !!txtEnt && txtEnt.text === '14' &&
+  txtEnt.halign === 2 && txtEnt.valign === 3 && txtEnt.alignX === 120 &&
+  txtEnt.alignY === 60 && Math.abs(txtEnt.widthFactor - 0.7) < 1e-9 &&
+  txtEnt.segments[0].overline, JSON.stringify(txtEnt));
+const mixed = Cad.parseDxf(dxfOf([], [
+  '0','LINE','8','M','10','0','20','0','11','10000','21','5000',
+  '0','LINE','8','P','67','1','410','Layout1','10','0','20','0','11','420','21','297',
+  '0','TEXT','8','P','67','1','410','Layout1','10','10','20','10','40','3','1','圖框']));
+check('模型/圖紙混雜無視埠只畫模型不擠黑團',
+  mixed.entities.length === 1 && mixed.entities[0].layer === 'M' &&
+  mixed.diagnostics.some(d => d.code === 'paper-space-skipped' && d.count === 2),
+  JSON.stringify(mixed.entities));
+const vpDxf = Cad.parseDxf(dxfOf([], [
+  '0','LINE','8','M','10','0','20','0','11','1000','21','500',
+  '0','TEXT','8','M','10','500','20','250','40','25','1','%%C30',
+  '0','LINE','8','P','67','1','410','Layout1','10','0','20','0','11','420','21','297',
+  '0','VIEWPORT','8','VP','67','1','410','Layout1','10','210','20','148.5',
+  '40','400','41','280','12','500','22','250','45','560','68','2','69','2']));
+const vpLine = vpDxf.entities.find(e => e.type === 'line' && e.layer === 'M');
+const vpText = vpDxf.entities.find(e => e.type === 'text');
+check('視埠把模型圖依比例變換進圖紙並附裁切框', !!vpLine &&
+  Math.abs(vpLine.points[0][0] - (210 - 500 * 0.5)) < 1e-9 &&
+  Math.abs(vpLine.points[1][0] - (210 + 500 * 0.5)) < 1e-9 &&
+  vpLine.clipRect && vpLine.clipRect.maxX === 410 &&
+  vpText && vpText.text === 'Ø30' && Math.abs(vpText.height - 12.5) < 1e-9 &&
+  vpDxf.diagnostics.some(d => d.code === 'paper-space-viewport'),
+  JSON.stringify(vpDxf.entities));
+const fit = Cad.fitToPage({ minX: 0, minY: 0, maxX: 2000, maxY: 500 },
+  1190.55, 841.89, 36, 1);
+check('等比置中上下左右留白對稱', Math.abs(fit.offsetX - 36) < 1e-6 &&
+  Math.abs(fit.offsetY - (841.89 - fit.heightPt) / 2) < 1e-9 &&
+  fit.offsetY > 200, JSON.stringify(fit));
+check('字級照比例無 4pt 下限（黑團真因）', 3 * fit.k < 2 &&
+  diagApp.includes('const tSize = Math.max(0.05, S(e.height || 2.5))') &&
+  !diagApp.includes('Math.max(4, S(e.height'));
+check('繪製端細線/置中/上下劃線/裁切守門',
+  diagApp.includes('const hair = 0.3') &&
+  diagApp.includes('CadCore.fitToPage') &&
+  diagApp.includes('sg.overline') && diagApp.includes('e.clipRect') &&
+  diagApp.includes('widthFactor'));
+check('新空間診斷英俄字典同步',
+  ['圖紙空間圖元未繪製','其他版面圖元未繪製','已依圖紙版面視埠繪製']
     .every(k => k in I18n.DICT.en && k in I18n.DICT.ru));
 
 console.log(`\ncad-dwg: ${pass} passed, ${fail} failed`);
