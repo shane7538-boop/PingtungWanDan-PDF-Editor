@@ -113,6 +113,23 @@ app.whenReady().then(async () => {
     return m?m.innerText.replace(/\\s+/g,' '):''})()`);
   ok(modal.includes('DWG/DXF 轉 PDF 完成'), '完成視窗出現');
   ok(modal.includes('已依勾選頁籤逐頁轉換'), '完成清單列逐頁籤轉換');
+  /* 產出 PDF 實查：2 頁（A3＋A4 橫式）、書籤 SheetA/SheetB 順序 */
+  const { PDFDocument, PDFName } = require('pdf-lib');
+  const outDoc = await PDFDocument.load(saved.bytes);
+  const sizes = outDoc.getPages().map(pg =>
+    [Math.round(pg.getWidth()), Math.round(pg.getHeight())]);
+  ok(outDoc.getPageCount() === 2 &&
+    JSON.stringify(sizes) === '[[1191,842],[842,595]]',
+    'PDF 2 頁 A3+A4 橫式：' + JSON.stringify(sizes));
+  const outlines = outDoc.catalog.lookup(PDFName.of('Outlines'));
+  const marks = [];
+  let mRef = outlines && outlines.lookup(PDFName.of('First'));
+  while (mRef) {
+    const d = outDoc.context.lookup(mRef);
+    marks.push(d.lookup(PDFName.of('Title')).decodeText());
+    mRef = d.lookup(PDFName.of('Next'));
+  }
+  ok(marks.join(',') === 'SheetA,SheetB', 'PDF 書籤頁籤名順序：' + marks.join(','));
   ok(errors.length === 0, 'console error 0' + (errors[0] ? ' ' + errors[0] : ''));
   console.log(`ui-cad-layouts-test: ${pass} pass, ${fail} fail`);
   app.exit(fail ? 1 : 0);

@@ -755,5 +755,18 @@ check('勾選視窗與逐頁籤出頁守門',
 check('Rust ODA 優先可勾選頁籤',
   read('src-tauri/core-lib/src/cad.rs').includes('oda_preferred_over_autocad_for_layout_selection'));
 
+/* 複驗補：英/俄備註與空白頁籤不得半中文亂譯（空白曾譯成 space） */
+check('頁籤備註英俄無殘留中文', [
+  '已用 ODA File Converter 把 DWG 轉成 DXF，再以內建渲染出 PDF，全部頁籤可勾選轉換。',
+  '已用內建 DXF 渲染轉 PDF（線條/圓/文字/圖層），全部頁籤可勾選轉換。',
+  '已用 AutoCAD（accoreconsole）出圖為 PDF（只出目前版面；安裝 ODA File Converter 後可勾選全部頁籤轉換）。',
+  'ODA 橋接未成功（timeout），已改用 AutoCAD 直接出圖（只出目前版面）。',
+  '圖紙版面・空白頁籤'
+].every(k => !/[一-鿿]/.test(I18n.t('en', k)) && !/[一-鿿]/.test(I18n.t('ru', k)) &&
+  !/space|пробел/.test(I18n.t('en', k) + I18n.t('ru', k))));
+check('只選一頁籤仍有書籤守門',
+  diagApp.includes('selPages.length > 1 || allPages.length > 1') &&
+  diagApp.includes('layoutNames && layoutNames.length'));
+
 console.log(`\ncad-dwg: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

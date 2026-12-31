@@ -502,6 +502,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+
+    #[cfg(unix)]
+    #[test]
+    fn oda_fail_falls_back_to_autocad_current_layout() {
+        // #464 ODA 橋接失敗退 AutoCAD 直接出圖，備註明說只出目前版面
+        use std::os::unix::fs::PermissionsExt;
+        let dir = util::temp_dir("cad-oda-fail-fallback").unwrap();
+        let oda = dir.join("ODAFileConverter");
+        std::fs::write(&oda, "#!/bin/sh\necho oda-boom >&2\nexit 3\n").unwrap();
+        std::fs::set_permissions(&oda, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let acad = dir.join("accoreconsole");
+        std::fs::write(&acad, "#!/bin/sh\nscr=\"$4\"\npdf=$(grep -o '/[^ ]*\\.pdf' \"$scr\" | head -1)\nprintf '%%PDF-1.4 mock' > \"$pdf\"\n").unwrap();
+        std::fs::set_permissions(&acad, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let engines = CadEngines { autocad: Some(acad), oda: Some(oda) };
+        let r = dwg_to_pdf("plan.dwg", b"AC1032....", &engines).unwrap();
+        assert_eq!(r["engine"], "autocad");
+        assert!(r["note"].as_str().unwrap().contains("只出目前版面"),
+            "{}", r["note"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     #[test]
     fn custom_engine_filename_whitelist() {
         // #425 植入其他 exe 拒絕，預期檔名才接受

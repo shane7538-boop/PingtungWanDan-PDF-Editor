@@ -7969,7 +7969,7 @@ async function renderDxfToPdf(dxfText, selectedLayoutIds) {
   selPages.forEach(drawPage);
   /* 書籤以頁籤名稱標示每一頁，方便對照原圖頁籤 */
   try {
-    if (selPages.length > 1 && PDFLib.PDFName && PDFLib.PDFHexString) {
+    if ((selPages.length > 1 || allPages.length > 1) && PDFLib.PDFName && PDFLib.PDFHexString) {
       const ctx = doc.context;
       const outlineRef = ctx.nextRef();
       const refs = selPages.map(() => ctx.nextRef());
@@ -8010,7 +8010,7 @@ async function chooseCadLayouts(layouts) {
     (lo.empty ? '' : ' checked') + '>' +
     '<span>' + esc(lo.name) + '</span>' +
     '<span class="hint">' + (lo.kind === 'model' ? '模型' : '圖紙版面') +
-    (lo.empty ? '・空白' : '・' + lo.entityCount + ' 圖元') +
+    (lo.empty ? '・空白頁籤' : '・' + lo.entityCount + ' 圖元') +
     '</span></label>').join('');
   const ok = await showModal('選擇要轉換的頁籤',
     '<p class="hint">每個勾選頁籤出 PDF 一頁，順序同頁籤順序。</p>' +
@@ -10457,7 +10457,7 @@ Object.assign(actions, {
               value: r.engine === 'autocad' ? 'AutoCAD'
                 : r.engine === 'oda' ? 'ODA File Converter' : '內建 DXF 渲染' },
             { label: '備註', value: r.note || '', translateValue: true },
-            ...(layoutNames && layoutNames.length > 1
+            ...(layoutNames && layoutNames.length
               ? [{ label: '轉換頁籤', value: layoutNames.join('、'),
                   translateValue: true }] : [])
           ] }), '完成',
