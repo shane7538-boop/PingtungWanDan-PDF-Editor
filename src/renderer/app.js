@@ -1021,6 +1021,11 @@ function drawAnnsToCanvas(canvasEl, pageIdx, scaleVal, draft) {
   try {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
+    /* #473 浮水印/頁首頁尾預覽也要畫在雙頁右頁/分割區/連續捲動頁，
+       舊版只畫單頁 overlay，其他模式按確定後看不到預覽。 */
+    drawWatermarkPreview(ctx, pageIdx, scaleVal,
+      parseFloat(canvasEl.style.width) || canvasEl.width / dpr,
+      parseFloat(canvasEl.style.height) || canvasEl.height / dpr);
     (pg.anns || []).concat(draft ? [draft] : []).forEach(a => {
       /* 單一註解畫失敗不可整批中斷：快照曾因此失敗、剪貼簿留舊圖，
          看起來像翻譯後快照還是原文。跳過壞的、其餘照畫。 */
@@ -2594,27 +2599,48 @@ function drawRulers(ctx) {
   for (let y = 0, i = 0; y < h; y += step, i++) ctx.fillText(String(i * 50), 2, y + 11);
   ctx.restore();
 }
-function drawWatermarkPreview(ctx) {
-  const wm = extras.watermark;
-  if (!wm || !wm.text) return;
-  const w = $('#overlay').clientWidth, h = $('#overlay').clientHeight;
-  ctx.save();
-  ctx.globalAlpha = wm.opacity == null ? 0.18 : wm.opacity;
-  ctx.fillStyle = wm.color || '#888';
-  ctx.font = 'bold ' + (wm.size || 48) * scale + 'px "Microsoft JhengHei",sans-serif';
-  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  const draw = (cx, cy) => {
-    ctx.save(); ctx.translate(cx, cy); ctx.rotate(-(wm.rotation == null ? 45 : wm.rotation) * Math.PI / 180);
-    ctx.fillText(wm.text, 0, 0); ctx.restore();
-  };
-  if (wm.tile) { for (let y = 100; y < h; y += 220 * scale) for (let x = 140; x < w; x += 320 * scale) draw(x, y); }
-  else draw(w / 2, h / 2);
-  ctx.restore();
-  /* 頁首頁尾/頁碼即時預覽（存檔才寫入 PDF）：邊距、字型、頁清單與
-     代碼展開都與匯出一致，只畫套用範圍內的頁。 */
+/* #473 對話框調整中的浮水印即時預覽覆寫：只影響畫面，不寫入 extras、
+   不 pushHistory、不 markDirty；取消即清除還原，確定才正式寫入
+   （確定走 pushHistory 標未存，因為存檔內容真的會變）。 */
+let wmPreviewOverride = null;
+function refreshWatermarkPreview() {
+  drawOverlay();
+  if (viewMode !== 'single' && typeof drawAltOverlay === 'function') drawAltOverlay();
+  if (window.ScrollView && window.ScrollView.refreshAnns) window.ScrollView.refreshAnns();
+}
+/* 浮水印＋頁首頁尾即時預覽（存檔才寫入 PDF）：單頁/雙頁/分割/連續
+   捲動共用。只畫套用範圍內的頁，中心點/平鋪格點與匯出共用
+   ExportCore.watermarkCenters，變數展開與匯出一致。 */
+function drawWatermarkPreview(ctx, pageIdx, scaleVal, w, h) {
+  pageIdx = pageIdx == null ? current : pageIdx;
+  scaleVal = scaleVal || scale;
+  if (w == null) { w = $('#overlay').clientWidth; h = $('#overlay').clientHeight; }
+  const wm = wmPreviewOverride || extras.watermark;
+  const EC = window.ExportCore;
+  if (wm && wm.text && (!EC || EC.watermarkApplies(wm, pageIdx + 1))) {
+    const text = EC ? EC.formatPageText(wm.text, pageIdx + 1, pages.length) : wm.text;
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, Math.max(0, wm.opacity == null ? 0.18 : wm.opacity));
+    ctx.fillStyle = wm.color || '#888';
+    ctx.font = 'bold ' + Math.min(500, Math.max(1, wm.size || 48)) * scaleVal +
+      'px "Microsoft JhengHei",sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const centers = EC ? EC.watermarkCenters(wm, w / scaleVal, h / scaleVal)
+      : [[w / scaleVal / 2, h / scaleVal / 2]];
+    centers.forEach(c => {
+      ctx.save();
+      ctx.translate(c[0] * scaleVal, h - c[1] * scaleVal);
+      ctx.rotate(-(wm.rotation == null ? 45 : wm.rotation) * Math.PI / 180);
+      ctx.fillText(text, 0, 0);
+      ctx.restore();
+    });
+    ctx.restore();
+  }
+  /* 頁首頁尾/頁碼即時預覽：邊距、字型、頁清單與代碼展開都與匯出
+     一致，只畫套用範圍內的頁（#473 一併補上雙頁/連續模式）。 */
   [extras.headerFooter, extras.pageNumber].forEach(hf => {
     if (!hf) return;
-    if (Array.isArray(hf.pages) && !hf.pages.includes(current + 1)) return;
+    if (Array.isArray(hf.pages) && !hf.pages.includes(pageIdx + 1)) return;
     const HF = window.HeaderFooterCore;
     const mg = hf.marginsMm && HF ? {
       left: HF.mmToPt(hf.marginsMm.left), right: HF.mmToPt(hf.marginsMm.right),
@@ -2623,20 +2649,20 @@ function drawWatermarkPreview(ctx) {
     ctx.save();
     ctx.fillStyle = hf.color || '#555';
     ctx.font = (hf.italic ? 'italic ' : '') + (hf.bold ? 'bold ' : '') +
-      (hf.size || 11) * scale + 'px ' + annFontCss(hf.fontFamily);
+      (hf.size || 11) * scaleVal + 'px ' + annFontCss(hf.fontFamily);
     const put = (tpl, y, align) => {
-      if (!tpl) return;
-      const text = window.ExportCore.formatPageText(tpl, current + 1, pages.length, hf);
+      if (!tpl || !EC) return;
+      const text = EC.formatPageText(tpl, pageIdx + 1, pages.length, hf);
       if (!text) return;
       ctx.textAlign = align;
-      ctx.fillText(text, align === 'left' ? mg.left * scale
-        : align === 'right' ? w - mg.right * scale : w / 2, y);
+      ctx.fillText(text, align === 'left' ? mg.left * scaleVal
+        : align === 'right' ? w - mg.right * scaleVal : w / 2, y);
     };
-    const hy = (mg.top + (hf.size || 11)) * scale;
+    const hy = (mg.top + (hf.size || 11)) * scaleVal;
     put(hf.headerLeft, hy, 'left'); put(hf.headerCenter, hy, 'center'); put(hf.headerRight, hy, 'right');
-    put(hf.footerLeft, h - mg.bottom * scale, 'left');
-    put(hf.footerCenter, h - mg.bottom * scale, 'center');
-    put(hf.footerRight, h - mg.bottom * scale, 'right');
+    put(hf.footerLeft, h - mg.bottom * scaleVal, 'left');
+    put(hf.footerCenter, h - mg.bottom * scaleVal, 'center');
+    put(hf.footerRight, h - mg.bottom * scaleVal, 'right');
     ctx.restore();
   });
 }
@@ -10311,27 +10337,99 @@ Object.assign(actions, {
   watermark: async () => {
     if (!needDoc()) return;
     const wm = extras.watermark || {};
+    /* 已設定範圍重開對話框要帶回來（舊版一律重置 1-全部頁） */
+    const rangeText = Array.isArray(wm.pages) && wm.pages.length
+      ? wm.pages.join(',')
+      : (Array.isArray(wm.range) ? wm.range[0] + '-' + wm.range[1] : '1-' + pages.length);
+    const readForm = () => {
+      const text = $('#wm-text').value.trim();
+      const rangeIdx = Core2.parsePageRange($('#wm-range').value, pages.length);
+      if (!text) return null;
+      const size = parseInt($('#wm-size').value, 10);
+      const op = parseInt($('#wm-op').value, 10);
+      const rot = parseInt($('#wm-rot').value, 10);
+      return {
+        text,
+        size: Number.isFinite(size) ? Math.min(500, Math.max(1, size)) : 54,
+        color: $('#wm-color').value,
+        opacity: (Number.isFinite(op) ? Math.min(100, Math.max(0, op)) : 18) / 100,
+        rotation: Number.isFinite(rot) ? rot : 0,
+        tile: $('#wm-tile').checked,
+        /* 明確頁清單（如 1,3,5 不再被壓成連續 1-5）；range 保留給舊版相容 */
+        pages: rangeIdx.map(i => i + 1),
+        range: rangeIdx.length ? [rangeIdx[0] + 1, rangeIdx[rangeIdx.length - 1] + 1] : null
+      };
+    };
+    /* #473 對話框內即時預覽：頁面比例小圖，調整文字/字級/顏色/
+       不透明度/角度/平鋪/範圍立刻重畫；同時主畫面以覆寫預覽同步
+       （不寫入文件、不標未存，取消還原）。 */
+    const drawDialogPreview = () => {
+      const cv = $('#wm-preview');
+      if (!cv) return;
+      const spec = readForm();
+      wmPreviewOverride = spec || { text: '' };
+      refreshWatermarkPreview();
+      const dims = curDims || { w: 595, h: 842 };
+      const pw = 300, ph = Math.round(pw * dims.h / Math.max(1, dims.w));
+      if (cv.width !== pw || cv.height !== ph) { cv.width = pw; cv.height = ph; }
+      const ctx = cv.getContext('2d');
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, pw, ph);
+      ctx.strokeStyle = '#bbb'; ctx.strokeRect(0.5, 0.5, pw - 1, ph - 1);
+      const note = $('#wm-preview-note');
+      if (!spec) {
+        if (note) note.textContent = '文字清空：按確定將移除浮水印';
+        return;
+      }
+      const EC = window.ExportCore;
+      const appliesHere = !EC || EC.watermarkApplies(spec, current + 1);
+      const text = EC ? EC.formatPageText(spec.text, current + 1, pages.length) : spec.text;
+      const k = pw / Math.max(1, dims.w);
+      ctx.save();
+      ctx.globalAlpha = spec.opacity;
+      ctx.fillStyle = spec.color;
+      ctx.font = 'bold ' + spec.size * k + 'px "Microsoft JhengHei",sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      const centers = EC ? EC.watermarkCenters(spec, dims.w, dims.h)
+        : [[dims.w / 2, dims.h / 2]];
+      centers.forEach(c => {
+        ctx.save();
+        ctx.translate(c[0] * k, ph - c[1] * k);
+        ctx.rotate(-spec.rotation * Math.PI / 180);
+        ctx.fillText(text, 0, 0);
+        ctx.restore();
+      });
+      ctx.restore();
+      if (note) note.textContent = appliesHere
+        ? '即時預覽（目前頁在套用範圍內）'
+        : '目前頁不在套用範圍，預覽以套用頁效果顯示';
+    };
     const ok = await showModal('浮水印',
       '<div class="row"><label>文字</label><input id="wm-text" type="text" value="' + escapeAttr(wm.text || '機密文件') + '"></div>' +
-      '<div class="row"><label>字級</label><input id="wm-size" type="number" value="' + (wm.size || 54) + '"></div>' +
+      '<div class="row"><label>字級</label><input id="wm-size" type="number" min="1" max="500" value="' + (wm.size || 54) + '"></div>' +
       '<div class="row"><label>顏色</label><input id="wm-color" type="color" value="' + (wm.color || '#888888') + '"></div>' +
-      '<div class="row"><label>不透明度 %</label><input id="wm-op" type="number" value="' + Math.round((wm.opacity == null ? 0.18 : wm.opacity) * 100) + '"></div>' +
+      '<div class="row"><label>不透明度 %</label><input id="wm-op" type="number" min="0" max="100" value="' + Math.round((wm.opacity == null ? 0.18 : wm.opacity) * 100) + '"></div>' +
       '<div class="row"><label>旋轉角度</label><input id="wm-rot" type="number" value="' + (wm.rotation == null ? 45 : wm.rotation) + '"></div>' +
       '<div class="row"><label>平鋪重複</label><input id="wm-tile" type="checkbox" ' + (wm.tile ? 'checked' : '') + '></div>' +
-      '<div class="row"><label>套用範圍</label><input id="wm-range" type="text" value="1-' + pages.length + '"></div>' +
-      '<p class="hint">清空文字按確定可移除浮水印。</p>');
-    if (!ok) return;
+      '<div class="row"><label>套用範圍</label><input id="wm-range" type="text" value="' + escapeAttr(rangeText) + '"></div>' +
+      '<div class="row"><label>預覽</label><canvas id="wm-preview" style="max-width:100%;border:1px solid #ccc;background:#fff"></canvas></div>' +
+      '<p class="hint" id="wm-preview-note"></p>' +
+      '<p class="hint">清空文字按確定可移除浮水印。</p>',
+      null, { onShow: () => {
+        ['wm-text', 'wm-size', 'wm-color', 'wm-op', 'wm-rot', 'wm-tile', 'wm-range']
+          .forEach(id => {
+            const el = document.getElementById(id);
+            if (el) { el.addEventListener('input', drawDialogPreview);
+              el.addEventListener('change', drawDialogPreview); }
+          });
+        drawDialogPreview();
+      } });
+    const spec = ok ? readForm() : undefined;
+    wmPreviewOverride = null;
+    if (!ok) { refreshWatermarkPreview(); return; }
     pushHistory();
-    const text = $('#wm-text').value.trim();
-    const rangeIdx = Core2.parsePageRange($('#wm-range').value, pages.length);
-    extras.watermark = text ? {
-      text, size: parseInt($('#wm-size').value, 10) || 54, color: $('#wm-color').value,
-      opacity: (parseInt($('#wm-op').value, 10) || 18) / 100,
-      rotation: parseInt($('#wm-rot').value, 10) || 0, tile: $('#wm-tile').checked,
-      range: rangeIdx.length ? [rangeIdx[0] + 1, rangeIdx[rangeIdx.length - 1] + 1] : null
-    } : null;
-    drawOverlay();
-    status(text ? '浮水印已設定，另存時寫入' : '浮水印已移除');
+    extras.watermark = spec;
+    refreshWatermarkPreview();
+    status(spec ? '浮水印已設定，畫面即時預覽，另存時寫入' : '浮水印已移除');
   },
   /* 頁首頁尾/頁碼：由 header-footer.js 註冊覆寫（加入/全部移除/管理） */
   headerFooter: async () => { status('頁首頁尾模組未載入'); },

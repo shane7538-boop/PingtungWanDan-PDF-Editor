@@ -1410,20 +1410,42 @@
       .replace(/\{n\}/g, String(pageNo).padStart((extra && extra.pad) || 1, '0'))
       .replace(/\{date\}/g, new Date().toLocaleDateString('zh-TW'));
   }
+  /* #473 浮水印適用頁：pages（明確頁清單，如 [1,3,5]）優先，
+     舊資料只有 range [起,訖] 時沿用連續範圍；都沒有＝全部頁。
+     畫面預覽與存檔寫入共用同一判斷，預覽才不會騙人。 */
+  function watermarkApplies(wm, pageNo) {
+    if (!wm || !wm.text) return false;
+    if (Array.isArray(wm.pages) && wm.pages.length) return wm.pages.indexOf(pageNo) >= 0;
+    return inRange(wm.range, pageNo);
+  }
+  /* #473 浮水印中心點（PDF pt，左下原點）：預覽與寫入共用同一組座標。
+     平鋪格點沿用既有間距（x 自 120 起每 320、y 自 80 起每 220）。 */
+  function watermarkCenters(wm, pageW, pageH) {
+    if (!wm || !wm.tile) return [[pageW / 2, pageH / 2]];
+    var pts = [];
+    for (var yy = 80; yy < pageH; yy += 220)
+      for (var xx = 120; xx < pageW; xx += 320) pts.push([xx, yy]);
+    return pts.length ? pts : [[pageW / 2, pageH / 2]];
+  }
   function drawWatermark(page, font, PDFLib, wm, pageNo, total) {
     var size = page.getSize();
     var text = formatPageText(wm.text, pageNo, total);
-    var fs = wm.size || 48;
+    var fs = Math.min(500, Math.max(1, wm.size || 48));
     var tw = font.widthOfTextAtSize(text, fs);
-    var op = wm.opacity == null ? 0.18 : wm.opacity;
+    var op = Math.min(1, Math.max(0, wm.opacity == null ? 0.18 : wm.opacity));
     var color = hexToRgb(PDFLib, wm.color || '#888888');
-    var draw = function (cx, cy) {
-      page.drawText(text, { x: cx - tw / 2, y: cy, size: fs, font: font, color: color, opacity: op,
-        rotate: PDFLib.degrees(wm.rotation == null ? 45 : wm.rotation) });
-    };
-    if (wm.tile) {
-      for (var yy = 80; yy < size.height; yy += 220) for (var xx = 120; xx < size.width; xx += 320) draw(xx, yy);
-    } else draw(size.width / 2, size.height / 2);
+    var rot = wm.rotation == null ? 45 : wm.rotation;
+    var rad = rot * Math.PI / 180, cos = Math.cos(rad), sin = Math.sin(rad);
+    /* 以文字中心為旋轉軸置於中心點（舊版以左端基線為軸，45 度時
+       整段偏離中心，與畫面預覽對不起來 #473）。基線下移約 0.35em
+       使字身垂直置中，與預覽 textBaseline=middle 一致。 */
+    watermarkCenters(wm, size.width, size.height).forEach(function (c) {
+      page.drawText(text, {
+        x: c[0] - cos * tw / 2 + sin * fs * 0.35,
+        y: c[1] - sin * tw / 2 - cos * fs * 0.35,
+        size: fs, font: font, color: color, opacity: op,
+        rotate: PDFLib.degrees(rot) });
+    });
   }
   /* 頁首/頁尾/頁碼寫入：每段包標記內容（/Artifact + /PWDHF kind），
      「全部移除」與重新加入時只刪自己寫的段落。邊距 mm（舊資料無邊距
@@ -2134,7 +2156,7 @@
           page.drawText(w.text, { x: w.x, y: w.y, size: Math.max(4, w.h || 10), font: font, color: PDFLib.rgb(0, 0, 0), opacity: 0 });
         } catch (e) { /* 字元不在字型內時略過 */ }
       });
-      if (opts.watermark && inRange(opts.watermark.range, k + 1)) drawWatermark(page, font, PDFLib, opts.watermark, k + 1, total);
+      if (watermarkApplies(opts.watermark, k + 1)) drawWatermark(page, font, PDFLib, opts.watermark, k + 1, total);
       /* 頁首頁尾/頁碼：先移除同類舊標記（重新加入取代舊的、不疊加；
          removeHeaderFooter 旗標=全部移除存檔時生效），縮小內容後再畫新的 */
       var removeKinds = opts.removeHeaderFooter === true
@@ -2404,7 +2426,8 @@
     createFormFields: createFormFields, formatPageText: formatPageText, flattenSourceAnnots: flattenSourceAnnots,
     drawHeaderFooter: drawHeaderFooter, stripHeaderFooterFromPage: stripHeaderFooterFromPage,
     removeHeaderFooterFromBytes: removeHeaderFooterFromBytes,
-    hasHeaderFooterInBytes: hasHeaderFooterInBytes
+    hasHeaderFooterInBytes: hasHeaderFooterInBytes,
+    watermarkApplies: watermarkApplies, watermarkCenters: watermarkCenters
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.ExportCore = api;
