@@ -84,6 +84,9 @@ function opts() {
   };
 }
 function esc(s) { return Core2.esc(s); }
+/* Tauri invoke 失敗以字串 reject（不是 Error），只讀 err.message 會變
+   undefined、錯誤視窗空白（#455 PDF 轉 DWG）。統一取訊息文字。 */
+function errText(err) { return (err && err.message) || String(err || '未知錯誤'); }
 /* 箭頭形式四路徑統一：opt/fmt/prop/ie 任一改了同步彼此、
    即時套用選取箭頭、新畫箭頭讀 opt 最新值。 */
 let arrowStyleSyncing = false;
@@ -639,7 +642,7 @@ async function openDocument(name, bytes, path, newTab) {
     status('已開啟 ' + name + '（' + src.pageCount + ' 頁）' + (src.decryptNote ? '；' + src.decryptNote : ''));
   } catch (err) {
     console.error(err);
-    status('開啟失敗：' + err.message);
+    status('開啟失敗：' + errText(err));
   }
 }
 async function outlineToBookmarks(src) {
@@ -4148,7 +4151,7 @@ function updateProps() {
         const enc = window.BarcodeCore.encode($('#prop-bc-format').value, a.text || '');
         a.format = $('#prop-bc-format').value;
         a.modules = enc.kind === 'linear' ? enc.modules : undefined;
-      } catch (err) { status('條碼內容不合法：' + err.message); }
+      } catch (err) { status('條碼內容不合法：' + errText(err)); }
     }
     if (e && e.target && /^prop-geo-/.test(e.target.id)) {
       // #92 位置/尺寸數值：以 bbox 為準平移/縮放點位與框
@@ -6495,7 +6498,7 @@ async function saveAs(onlyIndices, defaultName, extraOpts, transform) {
     return saved;
   } catch (err) {
     console.error(err);
-    status('儲存失敗：' + err.message);
+    status('儲存失敗：' + errText(err));
     return null;
   }
 }
@@ -6957,7 +6960,7 @@ async function printDoc() {
     }
   } catch (err) {
     /* Tauri invoke 失敗以字串 reject（不是 Error），err.message 會是 undefined */
-    const msg = (err && err.message) ? err.message : String(err || '未知錯誤');
+    const msg = errText(err);
     status('列印失敗：' + msg); alert('列印失敗：' + msg);
   }
 }
@@ -7211,7 +7214,7 @@ async function buildAttachPanel() {
             sources[0] = src;
             renderPage(); buildThumbs();
             status('圖層「' + name + '」已' + (cb.checked ? '顯示' : '隱藏') + '，另存時生效');
-          } catch (err) { status('圖層切換失敗：' + err.message); }
+          } catch (err) { status('圖層切換失敗：' + errText(err)); }
         });
         div.appendChild(cb);
         div.appendChild(document.createTextNode(name));
@@ -7765,8 +7768,8 @@ function bindConversionLossActions() {
   };
 }
 /* 內建 DXF 渲染出 PDF：線條/圓/弧/橢圓/文字（嵌入 NotoSansTC），
-   圖面等比縮放置中於 A3 橫式。誠實限制：不處理圖塊 INSERT 展開、
-   填充圖案與線型，複雜圖面請用 AutoCAD 出圖。 */
+   圖面等比縮放置中於 A3 橫式。INSERT 圖塊已在 parseDxf 展開；
+   誠實限制：填充圖案與線型不保留，複雜圖面請用 AutoCAD 出圖。 */
 async function renderDxfToPdf(dxfText) {
   const parsed = window.CadCore.parseDxf(dxfText);
   if (!parsed.entities.length) throw new Error('DXF 內沒有可渲染的圖元（ENTITIES 為空）。');
@@ -8046,9 +8049,9 @@ const actions = {
     } catch (err) {
       console.error(err);
       hideProgress();
-      status('最佳化另存失敗：' + ((err && err.message) || err));
+      status('最佳化另存失敗：' + errText(err));
       await showModal('最佳化另存失敗',
-        '<p>' + esc((err && err.message) || String(err)) + '</p>' +
+        '<p>' + esc(errText(err)) + '</p>' +
         '<p class="hint">檔案尚未儲存。可以先用一般「另存新檔」，或把這段錯誤回報。</p>');
     } finally {
       hideProgress();
@@ -8097,7 +8100,7 @@ const actions = {
       status(saved ? '已增量儲存：' + saved : '已取消');
     } catch (err) {
       console.error(err);
-      status('增量儲存失敗：' + ((err && err.message) || err));
+      status('增量儲存失敗：' + errText(err));
     }
   },
   print: () => { disarmDrawingTool(); return printDoc(); },
@@ -8658,7 +8661,7 @@ const actions = {
     try {
       const bytes = await window.api.urlToPdf(url);
       await openDocument(url.replace(/^https?:\/\//, '').slice(0, 40) + '.pdf', bytes, null, true);
-    } catch (err) { status('網頁轉 PDF 失敗：' + err.message); }
+    } catch (err) { status('網頁轉 PDF 失敗：' + errText(err)); }
   },
   combine: async () => {
     const files = await window.api.openFiles({ title: '選擇要合併的檔案（PDF/圖片/文字）', multi: true,
@@ -9051,7 +9054,7 @@ const actions = {
       }));
       const saved = await window.api.saveToFolder(folder, files);
       status('已擷取 ' + ((saved && saved.length) || files.length) + ' 張圖片到 ' + folder);
-    } catch (err) { status('擷取圖片失敗：' + ((err && err.message) || err || '未知錯誤')); }
+    } catch (err) { status('擷取圖片失敗：' + errText(err)); }
   },
 
   /* 註解 */
@@ -9139,7 +9142,7 @@ const actions = {
       });
       drawOverlay(); buildAnnotList(); buildFormPanel();
       status('已匯入 ' + count + ' 個註解');
-    } catch (err) { status('匯入失敗：' + err.message); }
+    } catch (err) { status('匯入失敗：' + errText(err)); }
   },
   copyStyle: () => {
     const a = selectedAnn();
@@ -9712,7 +9715,7 @@ Object.assign(actions, {
       });
       buildFormPanel();
       status('已匯入 ' + count + ' 個欄位值');
-    } catch (err) { status('匯入失敗：' + err.message); }
+    } catch (err) { status('匯入失敗：' + errText(err)); }
   },
 
   batchFill: async () => {
@@ -9865,7 +9868,7 @@ Object.assign(actions, {
       status('已壓平（註解、表單與圖章固定在頁面上）；尚未存檔，可按 Ctrl+Z 回到壓平前');
     } catch (err) {
       console.error(err);
-      status('壓平失敗：' + err.message);
+      status('壓平失敗：' + errText(err));
     }
   }
 });
@@ -9947,7 +9950,7 @@ async function ocrPages(indices) {
     status(cancelled ? 'OCR 已取消' : 'OCR 完成，另存後文字層可搜尋');
   } catch (err) {
     hideProgress();
-    status('OCR 失敗：' + err.message);
+    status('OCR 失敗：' + errText(err));
   }
 }
 
@@ -9992,7 +9995,7 @@ async function compareFlow() {
     });
     showSide('compare');
     status('比對完成：' + compareResults.length + ' 處差異');
-  } catch (err) { status('比對失敗：' + err.message); }
+  } catch (err) { status('比對失敗：' + errText(err)); }
 }
 
 async function openVisualDiffModal(startPageIdx) {
@@ -10259,8 +10262,8 @@ Object.assign(actions, {
           ] }), '完成',
         { onShow: bindConversionLossActions });
     } catch (err) {
-      status('CAD 轉 PDF 失敗：' + err.message);
-      await showModal('DWG/DXF 轉 PDF 失敗', '<p>' + esc(err.message) + '</p>');
+      status('CAD 轉 PDF 失敗：' + errText(err));
+      await showModal('DWG/DXF 轉 PDF 失敗', '<p>' + esc(errText(err)) + '</p>');
     }
   },
   pdfToCad: async () => {
@@ -10413,8 +10416,8 @@ Object.assign(actions, {
           ] }),
         '完成', { onShow: bindConversionLossActions });
     } catch (err) {
-      status('PDF 轉 CAD 失敗：' + err.message);
-      await showModal('PDF 轉 DWG/DXF 失敗', '<p>' + esc(err.message) + '</p>');
+      status('PDF 轉 CAD 失敗：' + errText(err));
+      await showModal('PDF 轉 DWG/DXF 失敗', '<p>' + esc(errText(err)) + '</p>');
     }
   },
   imageToCadBlock: async (preset) => {
@@ -10577,8 +10580,8 @@ Object.assign(actions, {
           };
         } });
     } catch (err) {
-      status('圖片轉圖塊失敗：' + err.message);
-      await showModal('圖片轉圖塊失敗', '<p>' + esc(err.message) + '</p>');
+      status('圖片轉圖塊失敗：' + errText(err));
+      await showModal('圖片轉圖塊失敗', '<p>' + esc(errText(err)) + '</p>');
     }
   },
   /* PDF 內圖片右鍵「轉成 CAD 圖塊」：dataUrl 由 ux.js 擷取（既有圖片註解
@@ -10855,7 +10858,7 @@ Object.assign(actions, {
         await window.api.saveToFolder(folder, [{ name: files[i].name.replace(/\.pdf$/i, '') + '-處理後.pdf', bytes: out }]);
         results.push('✓ ' + files[i].name);
       } catch (err) {
-        results.push('✗ ' + files[i].name + '：' + err.message);
+        results.push('✗ ' + files[i].name + '：' + errText(err));
       }
       setProgress((i + 1) / files.length, files[i].name);
     }
@@ -10950,7 +10953,7 @@ Object.assign(actions, {
         .concat(logsAll.length > logCap ? ['…（輸出超過上限 ' + logCap + ' 行，已截斷）'] : []);
       await showModal('執行結果', '<p>' + esc(logs.join('\n') || '（無輸出）') + '</p>');
     } catch (err) {
-      await showModal('執行錯誤', '<p>' + esc(err.message) + '</p>');
+      await showModal('執行錯誤', '<p>' + esc(errText(err)) + '</p>');
     }
   },
   calculator: async () => {
@@ -10963,7 +10966,7 @@ Object.assign(actions, {
     try {
       const val = window.V8Core.evalArithmetic(expr);
       await showModal('計算結果', '<p style="font-size:20px">' + esc(expr) + ' = ' + esc(String(val)) + '</p>');
-    } catch (err) { status('計算錯誤：' + err.message); }
+    } catch (err) { status('計算錯誤：' + errText(err)); }
   },
   prefs: async () => {
     disarmDrawingTool();
@@ -11052,7 +11055,7 @@ function bindUI() {
     const btn = e.target.closest('[data-act]');
     if (!btn) return;
     const fn = actions[btn.dataset.act];
-    if (fn) Promise.resolve(fn()).catch(err => { console.error(err); status('發生錯誤：' + err.message); });
+    if (fn) Promise.resolve(fn()).catch(err => { console.error(err); status('發生錯誤：' + errText(err)); });
   });
   $('#page-input').addEventListener('change', e => goPage(parseInt(e.target.value, 10) - 1));
   $('#search-input').addEventListener('keydown', e => { if (e.key === 'Enter') doSearch(); });

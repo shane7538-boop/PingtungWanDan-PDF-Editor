@@ -1,6 +1,7 @@
 /* PWD-Editor - CAD 雙向轉換共用核心（瀏覽器與 Node 共用，純邏輯）
    - parseDxf：ASCII DXF 解析（LINE/LWPOLYLINE/POLYLINE/CIRCLE/ARC/
-     ELLIPSE/TEXT/MTEXT/POINT，圖層與 $INSUNITS 單位）。
+     ELLIPSE/TEXT/MTEXT/POINT/SOLID/SPLINE，INSERT 圖塊展開
+     （巢狀/旋轉/縮放/陣列/ATTRIB），圖層與 $INSUNITS 單位）。
    - pdfVectorToDxf：PDF 向量形狀＋文字 → 標準 DXF（HEADER/TABLES/
      BLOCKS/ENTITIES/EOF），OCG 圖層名保留，單位 mm/cm/m 換算。
    - 圖片轉 DXF 標準圖層 OUTLINE/STRUCTURE/CIRCLES_MECH/
@@ -113,65 +114,200 @@
       if (isNaN(code)) continue;
       pairs.push([code, lines[i + 1]]);
     }
-    var entities = [], layers = {}, insUnits = 0, section = null;
+    var rawEntities = [], layers = {}, insUnits = 0, section = null;
     var cur = null, polyVerts = null;
     var diag = createDiagnostics();
-    var unsupported = null; // ENTITIES 內不支援圖元（記錄型別/圖層供遺失清單）
+    var unsupported = null; // 不支援圖元（記錄型別/圖層/名稱供遺失清單與 DIMENSION 圖塊展開）
     var layerTable = {}, tableLayer = null; // TABLES 圖層表（凍結/關閉狀態）
-    var blockDefs = 0, blockEntities = 0, inBlockDef = false, awaitBlockName = false;
+    /* #455 BLOCKS 圖塊定義：name（大寫鍵）→ {name, base, entities}。
+       ENTITIES 的 INSERT 依插入點/旋轉/縮放/陣列展開，巢狀圖塊遞迴；
+       *Model_Space/*Paper_Space 是圖面本身不存，避免重複繪製。 */
+    var blocks = {}, currentBlock = null, blockHeader = null;
+    var sink = rawEntities; // 目前圖元收集處（ENTITIES 或圖塊定義內）
+    var attribInsert = null; // 剛結束的 INSERT，後續 ATTRIB 歸它
+    function num(v) { var n = parseFloat(v); return isNaN(n) ? 0 : n; }
     function flushUnsupported() {
       if (!unsupported) return;
-      diag.add('skipped', 'unsupported-entity', '不支援的圖元未轉換',
-        '內建 DXF 渲染不支援此圖元型別，已跳過；複雜圖面請用 AutoCAD 出圖。',
-        { entityType: unsupported.type, layer: unsupported.layer });
+      if (sink) sink.push({ type: 'unsupported', rawType: unsupported.type,
+        layer: unsupported.layer, name: unsupported.name || '' });
       unsupported = null;
     }
-    function num(v) { var n = parseFloat(v); return isNaN(n) ? 0 : n; }
     function flush() {
       if (!cur) return;
-      if (cur.type === 'LINE') entities.push({ type: 'line', layer: cur.layer,
-        points: [[cur.x1, cur.y1], [cur.x2, cur.y2]] });
+      var e = null;
+      if (cur.type === 'LINE') e = { type: 'line', layer: cur.layer,
+        points: [[cur.x1, cur.y1], [cur.x2, cur.y2]] };
       else if (cur.type === 'LWPOLYLINE' || cur.type === 'POLYLINE')
-        entities.push({ type: 'polyline', layer: cur.layer, points: cur.points,
-          bulges: cur.bulges, closed: !!(cur.flags & 1) });
-      else if (cur.type === 'CIRCLE') entities.push({ type: 'circle', layer: cur.layer,
-        cx: cur.cx, cy: cur.cy, r: cur.r });
-      else if (cur.type === 'ARC') entities.push({ type: 'arc', layer: cur.layer,
-        cx: cur.cx, cy: cur.cy, r: cur.r, startDeg: cur.start, endDeg: cur.end });
-      else if (cur.type === 'ELLIPSE') entities.push({ type: 'ellipse', layer: cur.layer,
+        e = { type: 'polyline', layer: cur.layer, points: cur.points,
+          bulges: cur.bulges, closed: !!(cur.flags & 1) };
+      else if (cur.type === 'SPLINE')
+        e = { type: 'polyline', layer: cur.layer, points: cur.points,
+          bulges: [], closed: !!(cur.flags & 1), _spline: true };
+      else if (cur.type === 'SOLID' || cur.type === 'TRACE' || cur.type === '3DFACE') {
+        var q = cur.pts4;
+        var pts = [q.p1, q.p2, q.p4, q.p3].filter(Boolean);
+        if (pts.length === 4 && pts[2][0] === pts[3][0] && pts[2][1] === pts[3][1])
+          pts = pts.slice(0, 3);
+        e = { type: 'polyline', layer: cur.layer, points: pts, bulges: [], closed: true };
+      }
+      else if (cur.type === 'CIRCLE') e = { type: 'circle', layer: cur.layer,
+        cx: cur.cx, cy: cur.cy, r: cur.r };
+      else if (cur.type === 'ARC') e = { type: 'arc', layer: cur.layer,
+        cx: cur.cx, cy: cur.cy, r: cur.r, startDeg: cur.start, endDeg: cur.end };
+      else if (cur.type === 'ELLIPSE') e = { type: 'ellipse', layer: cur.layer,
         cx: cur.cx, cy: cur.cy, rx: Math.hypot(cur.mx, cur.my),
         ry: Math.hypot(cur.mx, cur.my) * (cur.ratio || 1),
-        angle: Math.atan2(cur.my, cur.mx) });
-      else if (cur.type === 'TEXT' || cur.type === 'MTEXT') {
-        /* TEXT 的 { } 與反斜線是字面字元，不套 MTEXT 格式碼清理；
-           MTEXT 才還原跳脫並移除真格式碼。 */
+        angle: Math.atan2(cur.my, cur.mx) };
+      else if (cur.type === 'TEXT' || cur.type === 'MTEXT' ||
+          cur.type === 'ATTRIB' || cur.type === 'ATTDEF') {
         var cleaned = cur.type === 'MTEXT' ? cleanMtext(cur.text || '') : (cur.text || '');
-        if (cur.type === 'MTEXT' && mtextHasFormatting(cur.text || ''))
-          diag.add('approx', 'mtext-formatting', '文字格式碼已移除',
-            'MTEXT 內嵌字型、顏色與段落格式碼不保留，只保留文字內容。',
-            { entityType: cur.type, layer: cur.layer });
-        entities.push({ type: 'text', layer: cur.layer, x: cur.cx, y: cur.cy,
-          height: cur.h || 2.5, text: cleaned, rotation: cur.rotation || 0 });
+        e = { type: cur.type === 'ATTDEF' ? 'attdef' : 'text', layer: cur.layer,
+          x: cur.cx, y: cur.cy, height: cur.h || 2.5, text: cleaned,
+          rotation: cur.rotation || 0, tag: cur.tag || '', flags: cur.flags,
+          _mtextFormat: cur.type === 'MTEXT' && mtextHasFormatting(cur.text || '') };
       }
-      else if (cur.type === 'POINT') entities.push({ type: 'point', layer: cur.layer,
-        x: cur.cx, y: cur.cy });
-      if (cur.type === 'ARC')
-        diag.add('approx', 'arc-segments', '圓弧以折線近似',
-          '圓弧在 PDF 內以 48 段折線繪製，放大檢視可能看出折角。',
-          { entityType: 'ARC', layer: cur.layer });
-      if ((cur.type === 'LWPOLYLINE' || cur.type === 'POLYLINE') &&
-          (cur.bulges || []).some(function (b) { return b; }))
-        diag.add('approx', 'polyline-bulge', '多段線圓弧段以直線近似',
-          'bulge 圓弧段在 PDF 內以直線連接兩端點，弧形會變成直角切線。',
-          { entityType: cur.type, layer: cur.layer });
-      if ((cur.linetype && !/^(bylayer|continuous)$/i.test(cur.linetype)) ||
+      else if (cur.type === 'POINT') e = { type: 'point', layer: cur.layer,
+        x: cur.cx, y: cur.cy };
+      else if (cur.type === 'INSERT')
+        e = { type: 'insert', layer: cur.layer, name: cur.name || '',
+          x: cur.cx, y: cur.cy, sx: cur.sx == null ? 1 : cur.sx,
+          sy: cur.sy == null ? 1 : cur.sy, rotation: cur.rotation || 0,
+          colCount: Math.max(1, cur.colCount || 1),
+          rowCount: Math.max(1, cur.rowCount || 1),
+          colSpacing: cur.colSpacing || 0, rowSpacing: cur.rowSpacing || 0,
+          attribs: [] };
+      if (e) {
+        e._rawType = cur.type;
+        e._style = !!((cur.linetype && !/^(bylayer|continuous)$/i.test(cur.linetype)) ||
           (cur.color != null && cur.color !== 256 && cur.color !== 0) ||
           cur.trueColor != null || (cur.lineweight != null && cur.lineweight > 0) ||
-          (cur.thickness != null && cur.thickness !== 0))
-        diag.add('approx', 'entity-style', '線型、顏色或線寬未保留',
-          '內建 DXF 渲染一律以黑色細實線繪製，原線型、顏色、線寬與厚度不保留。',
-          { entityType: cur.type, layer: cur.layer });
+          (cur.thickness != null && cur.thickness !== 0));
+        if (cur.type === 'ATTRIB' && attribInsert) attribInsert.attribs.push(e);
+        else if (sink) sink.push(e);
+        if (cur.type === 'INSERT') attribInsert = e;
+      }
       cur = null;
+    }
+    var SUPPORTED = ['LINE', 'LWPOLYLINE', 'POLYLINE', 'CIRCLE', 'ARC', 'ELLIPSE',
+      'TEXT', 'MTEXT', 'POINT', 'INSERT', 'ATTRIB', 'ATTDEF', 'SOLID', 'TRACE',
+      '3DFACE', 'SPLINE'];
+    function startEntity(val) {
+      if (val !== 'ATTRIB' && val !== 'SEQEND') attribInsert = null;
+      if (SUPPORTED.indexOf(val) >= 0)
+        cur = { type: val, layer: '0', points: [], bulges: [], flags: 0,
+          x1: 0, y1: 0, x2: 0, y2: 0, cx: 0, cy: 0, r: 0, start: 0, end: 360,
+          mx: 1, my: 0, ratio: 1, h: 0, text: '', rotation: 0, name: '', tag: '',
+          sx: null, sy: null, colCount: 1, rowCount: 1, colSpacing: 0,
+          rowSpacing: 0, pts4: {},
+          linetype: '', color: null, trueColor: null, lineweight: null, thickness: null };
+      else unsupported = { type: val, layer: '0', name: '' };
+    }
+    function entityCode(code, val, rawVal) {
+      if (unsupported) {
+        if (code === 8) unsupported.layer = val || '0';
+        else if (code === 2) unsupported.name = val;
+        return;
+      }
+      if (!cur) return;
+      if (polyVerts && cur.type === 'POLYLINE') {
+        var last = polyVerts[polyVerts.length - 1];
+        if (code === 10) polyVerts.push({ x: num(val), y: 0, bulge: 0 });
+        else if (code === 20 && last) last.y = num(val);
+        else if (code === 42 && last) last.bulge = num(val);
+        return;
+      }
+      switch (code) {
+        case 8: cur.layer = val || '0'; break;
+        case 2: cur.name = val; cur.tag = val; break;
+        case 10:
+          if (cur.type === 'LWPOLYLINE' || cur.type === 'SPLINE') cur.points.push([num(val), 0]);
+          else if (cur.pts4 && (cur.type === 'SOLID' || cur.type === 'TRACE' || cur.type === '3DFACE'))
+            cur.pts4.p1 = [num(val), 0];
+          else { cur.x1 = num(val); cur.cx = num(val); }
+          break;
+        case 20:
+          if (cur.type === 'LWPOLYLINE' || cur.type === 'SPLINE') {
+            if (cur.points.length) cur.points[cur.points.length - 1][1] = num(val);
+          } else if (cur.type === 'SOLID' || cur.type === 'TRACE' || cur.type === '3DFACE') {
+            if (cur.pts4.p1) cur.pts4.p1[1] = num(val);
+          } else { cur.y1 = num(val); cur.cy = num(val); }
+          break;
+        case 11:
+          if (cur.type === 'SOLID' || cur.type === 'TRACE' || cur.type === '3DFACE')
+            cur.pts4.p2 = [num(val), 0];
+          else if (cur.type !== 'SPLINE') { cur.x2 = num(val); cur.mx = num(val); }
+          break;
+        case 21:
+          if (cur.type === 'SOLID' || cur.type === 'TRACE' || cur.type === '3DFACE') {
+            if (cur.pts4.p2) cur.pts4.p2[1] = num(val);
+          } else if (cur.type !== 'SPLINE') { cur.y2 = num(val); cur.my = num(val); }
+          break;
+        case 12:
+          if (cur.type === 'SOLID' || cur.type === 'TRACE' || cur.type === '3DFACE')
+            cur.pts4.p3 = [num(val), 0];
+          break;
+        case 22:
+          if ((cur.type === 'SOLID' || cur.type === 'TRACE' || cur.type === '3DFACE') && cur.pts4.p3)
+            cur.pts4.p3[1] = num(val);
+          break;
+        case 13:
+          if (cur.type === 'SOLID' || cur.type === 'TRACE' || cur.type === '3DFACE')
+            cur.pts4.p4 = [num(val), 0];
+          break;
+        case 23:
+          if ((cur.type === 'SOLID' || cur.type === 'TRACE' || cur.type === '3DFACE') && cur.pts4.p4)
+            cur.pts4.p4[1] = num(val);
+          break;
+        case 40:
+          if (cur.type !== 'SPLINE') { cur.r = num(val); cur.ratio = num(val); cur.h = num(val); }
+          break;
+        case 41: if (cur.type === 'INSERT') cur.sx = num(val); break;
+        case 42:
+          if (cur.type === 'LWPOLYLINE') {
+            while (cur.bulges.length < cur.points.length - 1) cur.bulges.push(0);
+            cur.bulges.push(num(val));
+          } else if (cur.type === 'INSERT') cur.sy = num(val);
+          break;
+        case 44: if (cur.type === 'INSERT') cur.colSpacing = num(val); break;
+        case 45: if (cur.type === 'INSERT') cur.rowSpacing = num(val); break;
+        case 50: cur.start = num(val); cur.rotation = num(val); break;
+        case 6: cur.linetype = val; break;
+        case 62: cur.color = parseInt(val, 10); break;
+        case 420: cur.trueColor = parseInt(val, 10); break;
+        case 370: cur.lineweight = parseInt(val, 10); break;
+        case 39: cur.thickness = num(val); break;
+        case 51: cur.end = num(val); break;
+        case 70:
+          cur.flags = parseInt(val, 10) || 0;
+          if (cur.type === 'INSERT') cur.colCount = cur.flags;
+          break;
+        case 71: if (cur.type === 'INSERT') cur.rowCount = parseInt(val, 10) || 1; break;
+        /* 文字值不 trim：MTEXT 分段邊界或字首/字尾的空白是內容，
+           trim 掉會讓長文字往返時少字。群碼 3 依序在群碼 1 之前
+           出現，串接順序即原文順序。 */
+        case 1: cur.text += rawVal; break;
+        case 3: if (cur.type === 'MTEXT') cur.text += rawVal; break;
+      }
+    }
+    /* code 0 邊界（ENTITIES 與 BLOCKS 共用）：VERTEX/SEQEND 特殊處理 */
+    function entityBoundary(val) {
+      if (val === 'VERTEX') {
+        flushUnsupported();
+        polyVerts = polyVerts || [];
+        return;
+      }
+      if (val === 'SEQEND') {
+        flushUnsupported();
+        if (cur && cur.type === 'POLYLINE' && polyVerts) {
+          cur.points = polyVerts.map(function (v) { return [v.x, v.y]; });
+          cur.bulges = polyVerts.map(function (v) { return v.bulge || 0; });
+          polyVerts = null;
+        } else { flush(); attribInsert = null; }
+        return;
+      }
+      flushUnsupported();
+      flush();
+      startEntity(val);
     }
     var expectInsUnits = false;
     for (var k = 0; k < pairs.length; k++) {
@@ -181,8 +317,9 @@
         section = val; continue;
       }
       if (code === 0 && val === 'ENDSEC') {
-        flush(); flushUnsupported(); tableLayer = null; inBlockDef = false;
-        section = null; continue;
+        flush(); flushUnsupported(); tableLayer = null;
+        currentBlock = null; blockHeader = null; attribInsert = null;
+        sink = rawEntities; section = null; continue;
       }
       if (section === 'TABLES') {
         if (code === 0) tableLayer = val === 'LAYER' ? { name: '', flags: 0, color: 7 } : null;
@@ -194,90 +331,238 @@
         }
         continue;
       }
-      if (section === 'BLOCKS') {
-        if (code === 0 && val === 'BLOCK') { inBlockDef = true; awaitBlockName = true; }
-        else if (code === 0 && val === 'ENDBLK') inBlockDef = false;
-        else if (inBlockDef && awaitBlockName && code === 2) {
-          awaitBlockName = false;
-          if (!/^\*(Model_Space|Paper_Space)/i.test(val)) blockDefs++;
-        }
-        else if (inBlockDef && code === 0) blockEntities++;
-        continue;
-      }
       if (section === 'HEADER') {
         if (code === 9 && val === '$INSUNITS') expectInsUnits = true;
         else if (expectInsUnits && code === 70) { insUnits = parseInt(val, 10) || 0; expectInsUnits = false; }
         continue;
       }
-      /* 只讀 ENTITIES：BLOCKS 是圖塊定義（未插入原件），混進來會在
-         原點出現幽靈圖塊；INSERT 展開為已知限制，見 app.js 註記。 */
-      if (section !== 'ENTITIES') continue;
-      if (unsupported && code === 8) { unsupported.layer = val || '0'; continue; }
-      if (code === 0) {
-        if (val !== 'VERTEX' && val !== 'SEQEND') flushUnsupported();
-        if (val === 'VERTEX') { polyVerts = polyVerts || []; continue; }
-        if (val === 'SEQEND') {
-          if (cur && cur.type === 'POLYLINE' && polyVerts) {
-            cur.points = polyVerts.map(function (v) { return [v.x, v.y]; });
-            cur.bulges = polyVerts.map(function (v) { return v.bulge || 0; });
-          }
-          polyVerts = null; continue;
+      if (section === 'BLOCKS') {
+        if (code === 0 && val === 'BLOCK') {
+          flush(); flushUnsupported(); attribInsert = null;
+          currentBlock = { name: '', base: [0, 0], layer: '0', entities: [] };
+          blockHeader = currentBlock; sink = null;
+          continue;
         }
-        flush();
-        if (['LINE', 'LWPOLYLINE', 'POLYLINE', 'CIRCLE', 'ARC', 'ELLIPSE', 'TEXT', 'MTEXT', 'POINT']
-            .indexOf(val) >= 0)
-          cur = { type: val, layer: '0', points: [], bulges: [], flags: 0,
-            x1: 0, y1: 0, x2: 0, y2: 0, cx: 0, cy: 0, r: 0, start: 0, end: 360,
-            mx: 1, my: 0, ratio: 1, h: 0, text: '', rotation: 0,
-            linetype: '', color: null, trueColor: null, lineweight: null, thickness: null };
-        else if (val !== 'VERTEX' && val !== 'SEQEND')
-          unsupported = { type: val, layer: '0' };
+        if (code === 0 && val === 'ENDBLK') {
+          flush(); flushUnsupported(); attribInsert = null;
+          if (currentBlock && currentBlock.name &&
+              !/^\*(Model_Space|Paper_Space)/i.test(currentBlock.name))
+            blocks[currentBlock.name.toUpperCase()] = currentBlock;
+          currentBlock = null; blockHeader = null; sink = null;
+          continue;
+        }
+        if (!currentBlock) continue;
+        if (blockHeader) {
+          if (code === 0) {
+            blockHeader = null; sink = currentBlock.entities;
+            entityBoundary(val);
+          } else if (code === 2 && !blockHeader.name) blockHeader.name = val;
+          else if (code === 8) blockHeader.layer = val || '0';
+          else if (code === 10) blockHeader.base[0] = num(val);
+          else if (code === 20) blockHeader.base[1] = num(val);
+          continue;
+        }
+        if (code === 0) entityBoundary(val);
+        else entityCode(code, val, pairs[k][1]);
         continue;
       }
-      if (!cur) continue;
-      if (polyVerts && cur.type === 'POLYLINE') {
-        var last = polyVerts[polyVerts.length - 1];
-        if (code === 10) polyVerts.push({ x: num(val), y: 0, bulge: 0 });
-        else if (code === 20 && last) last.y = num(val);
-        else if (code === 42 && last) last.bulge = num(val);
-        continue;
-      }
-      switch (code) {
-        case 8: cur.layer = val || '0'; layers[cur.layer] = true; break;
-        case 10:
-          if (cur.type === 'LWPOLYLINE') cur.points.push([num(val), 0]);
-          else { cur.x1 = num(val); cur.cx = num(val); }
-          break;
-        case 20:
-          if (cur.type === 'LWPOLYLINE') { if (cur.points.length) cur.points[cur.points.length - 1][1] = num(val); }
-          else { cur.y1 = num(val); cur.cy = num(val); }
-          break;
-        case 11: cur.x2 = num(val); cur.mx = num(val); break;
-        case 21: cur.y2 = num(val); cur.my = num(val); break;
-        case 40: cur.r = num(val); cur.ratio = num(val); cur.h = num(val); break;
-        case 41: break;
-        case 42:
-          if (cur.type === 'LWPOLYLINE') {
-            while (cur.bulges.length < cur.points.length - 1) cur.bulges.push(0);
-            cur.bulges.push(num(val));
-          }
-          break;
-        case 50: cur.start = num(val); cur.rotation = num(val); break;
-        case 6: cur.linetype = val; break;
-        case 62: cur.color = parseInt(val, 10); break;
-        case 420: cur.trueColor = parseInt(val, 10); break;
-        case 370: cur.lineweight = parseInt(val, 10); break;
-        case 39: cur.thickness = num(val); break;
-        case 51: cur.end = num(val); break;
-        case 70: cur.flags = parseInt(val, 10) || 0; break;
-        /* 文字值不 trim：MTEXT 分段邊界或字首/字尾的空白是內容，
-           trim 掉會讓長文字往返時少字。群碼 3 依序在群碼 1 之前
-           出現，串接順序即原文順序。 */
-        case 1: cur.text += pairs[k][1]; break;
-        case 3: cur.text += pairs[k][1]; break;
-      }
+      if (section !== 'ENTITIES') continue;
+      sink = rawEntities;
+      if (code === 0) entityBoundary(val);
+      else entityCode(code, val, pairs[k][1]);
     }
     flush(); flushUnsupported();
+
+    /* ---------- INSERT 圖塊展開 ---------- */
+    var IDENT = [1, 0, 0, 1, 0, 0];
+    function compose(m2, m1) { // 先 m1 後 m2
+      return [m2[0] * m1[0] + m2[2] * m1[1], m2[1] * m1[0] + m2[3] * m1[1],
+        m2[0] * m1[2] + m2[2] * m1[3], m2[1] * m1[2] + m2[3] * m1[3],
+        m2[0] * m1[4] + m2[2] * m1[5] + m2[4], m2[1] * m1[4] + m2[3] * m1[5] + m2[5]];
+    }
+    function applyM(m, x, y) { return [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]; }
+    function applyV(m, x, y) { return [m[0] * x + m[2] * y, m[1] * x + m[3] * y]; }
+    var entities = [], expandedInserts = 0, expansionStopped = false;
+    var MAX_EXPANDED = 300000;
+    function entityDiag(e, layer) {
+      if (e._mtextFormat)
+        diag.add('approx', 'mtext-formatting', '文字格式碼已移除',
+          'MTEXT 內嵌字型、顏色與段落格式碼不保留，只保留文字內容。',
+          { entityType: e._rawType, layer: layer });
+      if (e.type === 'arc')
+        diag.add('approx', 'arc-segments', '圓弧以折線近似',
+          '圓弧在 PDF 內以 48 段折線繪製，放大檢視可能看出折角。',
+          { entityType: 'ARC', layer: layer });
+      if (e._spline)
+        diag.add('approx', 'spline-polyline', '曲線以控制點折線近似',
+          'SPLINE 在 PDF 內以控制點連成的折線繪製，曲線形狀為近似。',
+          { entityType: 'SPLINE', layer: layer });
+      if ((e.bulges || []).some(function (b) { return b; }))
+        diag.add('approx', 'polyline-bulge', '多段線圓弧段以直線近似',
+          'bulge 圓弧段在 PDF 內以直線連接兩端點，弧形會變成直角切線。',
+          { entityType: e._rawType, layer: layer });
+      if (e._style)
+        diag.add('approx', 'entity-style', '線型、顏色或線寬未保留',
+          '內建 DXF 渲染一律以黑色細實線繪製，原線型、顏色、線寬與厚度不保留。',
+          { entityType: e._rawType, layer: layer });
+    }
+    function transformEntity(e, m, inheritLayer) {
+      var layer = (e.layer === '0' && inheritLayer) ? inheritLayer : e.layer;
+      layers[layer] = true;
+      var det = m[0] * m[3] - m[1] * m[2];
+      var out = null;
+      if (e.type === 'line' || e.type === 'polyline') {
+        out = { type: e.type, layer: layer,
+          points: e.points.map(function (p) { return applyM(m, p[0], p[1]); }) };
+        if (e.type === 'polyline') {
+          out.closed = e.closed;
+          out.bulges = (e.bulges || []).map(function (b) { return det < 0 ? -b : b; });
+        }
+      } else if (e.type === 'circle' || e.type === 'arc' || e.type === 'ellipse') {
+        var c = applyM(m, e.cx, e.cy);
+        var u, v;
+        if (e.type === 'ellipse') {
+          u = applyV(m, e.rx * Math.cos(e.angle), e.rx * Math.sin(e.angle));
+          v = applyV(m, -e.ry * Math.sin(e.angle), e.ry * Math.cos(e.angle));
+        } else {
+          u = applyV(m, e.r, 0); v = applyV(m, 0, e.r);
+        }
+        var lu = Math.hypot(u[0], u[1]), lv = Math.hypot(v[0], v[1]);
+        var uniform = Math.abs(lu - lv) <= 1e-9 * Math.max(1, lu, lv) &&
+          Math.abs(u[0] * v[0] + u[1] * v[1]) <= 1e-9 * Math.max(1, lu * lv);
+        if (e.type === 'circle' && uniform)
+          out = { type: 'circle', layer: layer, cx: c[0], cy: c[1], r: lu };
+        else if (e.type === 'arc' && uniform) {
+          var sweep = ((e.endDeg - e.startDeg) % 360 + 360) % 360;
+          if (!sweep) sweep = 360;
+          var a0 = Math.atan2(applyV(m, Math.cos(e.startDeg * Math.PI / 180),
+            Math.sin(e.startDeg * Math.PI / 180))[1],
+            applyV(m, Math.cos(e.startDeg * Math.PI / 180),
+            Math.sin(e.startDeg * Math.PI / 180))[0]) * 180 / Math.PI;
+          var a1 = Math.atan2(applyV(m, Math.cos(e.endDeg * Math.PI / 180),
+            Math.sin(e.endDeg * Math.PI / 180))[1],
+            applyV(m, Math.cos(e.endDeg * Math.PI / 180),
+            Math.sin(e.endDeg * Math.PI / 180))[0]) * 180 / Math.PI;
+          out = { type: 'arc', layer: layer, cx: c[0], cy: c[1], r: lu,
+            startDeg: det < 0 ? a1 : a0, endDeg: (det < 0 ? a1 : a0) + sweep };
+        } else if (e.type === 'arc') {
+          var sweep2 = ((e.endDeg - e.startDeg) % 360 + 360) % 360;
+          if (!sweep2) sweep2 = 360;
+          var pts = [];
+          for (var si = 0; si <= 48; si++) {
+            var rad = (e.startDeg + sweep2 * si / 48) * Math.PI / 180;
+            pts.push(applyM(m, e.cx + e.r * Math.cos(rad), e.cy + e.r * Math.sin(rad)));
+          }
+          out = { type: 'polyline', layer: layer, points: pts, bulges: [], closed: false };
+        } else {
+          /* 橢圓（或非等比圓）：共軛直徑 u/v → 協方差特徵值求半軸 */
+          var sxx = u[0] * u[0] + v[0] * v[0], syy = u[1] * u[1] + v[1] * v[1];
+          var sxy = u[0] * u[1] + v[0] * v[1];
+          var tr = sxx + syy, disc = Math.sqrt(Math.max(0,
+            (sxx - syy) * (sxx - syy) / 4 + sxy * sxy));
+          var lmax = tr / 2 + disc, lmin = Math.max(0, tr / 2 - disc);
+          out = { type: 'ellipse', layer: layer, cx: c[0], cy: c[1],
+            rx: Math.sqrt(lmax), ry: Math.sqrt(lmin),
+            angle: (function (a) { return a < 0 ? a + Math.PI : a; })(
+              0.5 * Math.atan2(2 * sxy, sxx - syy)) };
+        }
+      } else if (e.type === 'text') {
+        var p = applyM(m, e.x, e.y);
+        var dir = applyV(m, Math.cos(e.rotation * Math.PI / 180),
+          Math.sin(e.rotation * Math.PI / 180));
+        var up = applyV(m, -Math.sin(e.rotation * Math.PI / 180),
+          Math.cos(e.rotation * Math.PI / 180));
+        out = { type: 'text', layer: layer, x: p[0], y: p[1],
+          height: (e.height || 2.5) * Math.hypot(up[0], up[1]),
+          text: e.text, rotation: (function (r) {
+            return Math.abs(r - Math.round(r)) < 1e-9 ? Math.round(r) : r;
+          })(Math.atan2(dir[1], dir[0]) * 180 / Math.PI) };
+        if (det < 0)
+          diag.add('approx', 'mirrored-text', '鏡射圖塊文字以正向繪製',
+            '圖塊被鏡射插入，文字位置已換算但不鏡射字形，以免文字反向難讀。',
+            { entityType: e._rawType, layer: layer });
+      } else if (e.type === 'point') {
+        var pp = applyM(m, e.x, e.y);
+        out = { type: 'point', layer: layer, x: pp[0], y: pp[1] };
+      }
+      if (out) { entityDiag(e, layer); entities.push(out); }
+    }
+    function expandList(list, m, inheritLayer, stack) {
+      for (var i = 0; i < list.length; i++) {
+        if (expansionStopped) return;
+        if (entities.length >= MAX_EXPANDED) {
+          expansionStopped = true;
+          diag.add('skipped', 'block-expansion-limit', '圖塊展開數量超過上限',
+            '展開後圖元超過 300000 個，後段圖元未繪製；請用 AutoCAD 出圖。',
+            { entityType: 'INSERT' });
+          return;
+        }
+        var e = list[i];
+        if (e.type === 'unsupported') {
+          /* DIMENSION 的匿名圖塊（*D…）已含標註圖形，展開它 */
+          var dimBlock = e.rawType === 'DIMENSION' && e.name &&
+            blocks[e.name.toUpperCase()];
+          if (dimBlock && stack.indexOf(e.name.toUpperCase()) < 0) {
+            expandedInserts++;
+            expandList(dimBlock.entities, m, e.layer,
+              stack.concat([e.name.toUpperCase()]));
+          } else
+            diag.add('skipped', 'unsupported-entity', '不支援的圖元未轉換',
+              '內建 DXF 渲染不支援此圖元型別，已跳過；複雜圖面請用 AutoCAD 出圖。',
+              { entityType: e.rawType, layer: e.layer });
+          continue;
+        }
+        if (e.type === 'attdef') continue; // 屬性定義本身不繪製（值由 ATTRIB 帶）
+        if (e.type !== 'insert') { transformEntity(e, m, inheritLayer); continue; }
+        var key = (e.name || '').toUpperCase();
+        var block = blocks[key];
+        var insLayer = (e.layer === '0' && inheritLayer) ? inheritLayer : e.layer;
+        if (!block) {
+          diag.add('skipped', 'block-not-found', '圖塊定義找不到未繪製',
+            'INSERT 引用的圖塊在 BLOCKS 內找不到定義，該插入處未繪製。',
+            { entityType: 'INSERT', layer: insLayer });
+          continue;
+        }
+        if (stack.indexOf(key) >= 0 || stack.length >= 24) {
+          diag.add('skipped', 'block-cycle', '圖塊循環巢狀未展開',
+            '圖塊直接或間接插入自己，已停止該支展開，避免無限遞迴。',
+            { entityType: 'INSERT', layer: insLayer });
+          continue;
+        }
+        expandedInserts++;
+        var rot = e.rotation * Math.PI / 180;
+        var cosR = Math.cos(rot), sinR = Math.sin(rot);
+        var firstCellM = null;
+        for (var row = 0; row < e.rowCount; row++)
+          for (var col = 0; col < e.colCount; col++) {
+            var ox = col * e.colSpacing, oy = row * e.rowSpacing;
+            var ix = e.x + ox * cosR - oy * sinR;
+            var iy = e.y + ox * sinR + oy * cosR;
+            var local = [cosR * e.sx, sinR * e.sx, -sinR * e.sy, cosR * e.sy,
+              ix - (cosR * e.sx * block.base[0] - sinR * e.sy * block.base[1]),
+              iy - (sinR * e.sx * block.base[0] + cosR * e.sy * block.base[1])];
+            var cellM = compose(m, local);
+            if (!firstCellM) firstCellM = cellM;
+            expandList(block.entities, cellM, insLayer, stack.concat([key]));
+            if (expansionStopped) return;
+          }
+        /* ATTRIB 座標已是上層圖面座標，只套上層變換；常數屬性
+           （ATTDEF flags bit 2）無 ATTRIB 時以定義預設值繪製 */
+        var seenTags = {};
+        (e.attribs || []).forEach(function (at) {
+          seenTags[(at.tag || '').toUpperCase()] = true;
+          if (at.text) transformEntity(at, m, insLayer);
+        });
+        block.entities.forEach(function (be) {
+          if (be.type === 'attdef' && (be.flags & 2) && be.text &&
+              !seenTags[(be.tag || '').toUpperCase()] && firstCellM)
+            transformEntity({ type: 'text', layer: be.layer, x: be.x, y: be.y,
+              height: be.height, text: be.text, rotation: be.rotation,
+              _rawType: 'ATTDEF', _style: be._style }, firstCellM, insLayer);
+        });
+      }
+    }
+    expandList(rawEntities, IDENT, null, []);
     var beforeFilter = entities.length;
     entities = entities.filter(function (e) {
       return e.type !== 'polyline' || e.points.length >= 2;
@@ -295,10 +580,14 @@
         '內建 DXF 渲染不套用圖層凍結/關閉狀態，該圖層圖元仍會出現在 PDF。',
         { layer: name, count: n });
     });
+    var blockDefs = Object.keys(blocks).length;
+    if (expandedInserts > 0)
+      diag.add('info', 'block-expanded', '圖塊已展開繪製',
+        'INSERT 圖塊已依插入點、旋轉、縮放與陣列展開，圖塊內圖元已繪製到 PDF。',
+        { count: expandedInserts });
     if (blockDefs > 0)
       diag.add('info', 'block-definitions', '圖塊定義未直接繪製',
-        'BLOCKS 內的圖塊原件不會直接出現在 PDF；只有 INSERT 插入處才會顯示，' +
-        '而本版不展開 INSERT（見上方跳過項目）。',
+        'BLOCKS 內的圖塊原件不會直接出現在 PDF；只有 INSERT 插入處展開後才會顯示。',
         { count: blockDefs });
     if (!insUnits)
       diag.add('normalized', 'unit-assumed-mm', 'DXF 未指定單位，以 mm 計算',
@@ -321,6 +610,7 @@
     });
     var diagnostics = diag.list();
     return { entities: entities, layers: Object.keys(layers), insUnits: insUnits, bbox: bbox,
+      blockCount: blockDefs, expandedInserts: expandedInserts,
       diagnostics: diagnostics, summary: summarizeDiagnostics(diagnostics) };
   }
 
@@ -553,11 +843,25 @@
       pair(6, 'Continuous');
     });
     pair(0, 'ENDTAB');
+    /* BLOCK_RECORD 表：嚴格讀取端（ODA 封裝 DWG）要求 *Model_Space/
+       *Paper_Space 有對應記錄，缺了可能整檔拒絕轉換（#455）。 */
+    var blockRecTable = tableHead('BLOCK_RECORD', 2);
+    ['*Model_Space', '*Paper_Space'].forEach(function (bn) {
+      pair(0, 'BLOCK_RECORD'); pair(5, H()); pair(330, blockRecTable);
+      pair(100, 'AcDbSymbolTableRecord'); pair(100, 'AcDbBlockTableRecord');
+      pair(2, bn); pair(70, 0);
+    });
+    pair(0, 'ENDTAB');
     endsec();
     section('BLOCKS');
     pair(0, 'BLOCK'); pair(5, H()); pair(330, 0);
     pair(100, 'AcDbEntity'); pair(8, '0'); pair(100, 'AcDbBlockBegin');
     pair(2, '*Model_Space'); pair(70, 0); pair(10, 0); pair(20, 0); pair(30, 0);
+    pair(0, 'ENDBLK'); pair(5, H()); pair(330, 0);
+    pair(100, 'AcDbEntity'); pair(8, '0'); pair(100, 'AcDbBlockEnd');
+    pair(0, 'BLOCK'); pair(5, H()); pair(330, 0);
+    pair(100, 'AcDbEntity'); pair(8, '0'); pair(100, 'AcDbBlockBegin');
+    pair(2, '*Paper_Space'); pair(70, 0); pair(10, 0); pair(20, 0); pair(30, 0);
     pair(0, 'ENDBLK'); pair(5, H()); pair(330, 0);
     pair(100, 'AcDbEntity'); pair(8, '0'); pair(100, 'AcDbBlockEnd');
     endsec();
@@ -569,6 +873,11 @@
           { entityType: e.type || '', layer: e.layer || '' });
     });
     endsec();
+    /* OBJECTS 根字典：AC1015+ 標準結構，缺了嚴格讀取端可能拒載 */
+    section('OBJECTS');
+    pair(0, 'DICTIONARY'); pair(5, H()); pair(330, 0);
+    pair(100, 'AcDbDictionary'); pair(281, 1);
+    endsec();
     pair(0, 'EOF');
     var ext = entitiesExtents(entities);
     var header = [];
@@ -577,7 +886,8 @@
       header.push(typeof v === 'number' ? String(+v.toFixed(6)) : String(v));
     }
     hpair(0, 'SECTION'); hpair(2, 'HEADER');
-    hpair(9, '$ACADVER'); hpair(1, 'AC1015');
+    hpair(9, '$ACADVER'); hpair(1, 'AC1021');
+    hpair(9, '$DWGCODEPAGE'); hpair(3, 'ANSI_1252');
     hpair(9, '$EXTMIN'); hpair(10, ext.minX); hpair(20, ext.minY); hpair(30, 0);
     hpair(9, '$EXTMAX'); hpair(10, ext.maxX); hpair(20, ext.maxY); hpair(30, 0);
     hpair(9, '$LIMMIN'); hpair(10, ext.minX); hpair(20, ext.minY);
