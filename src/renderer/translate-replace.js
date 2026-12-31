@@ -18,7 +18,7 @@ if (trHost) {
   trBox.innerHTML =
     '<div class="ai-split"><div class="ai-split-side">' +
     '<h3 class="ai-panel-title">翻譯取代原文</h3>' +
-    '<p class="hint">逐段翻譯、原地取代。先產生預覽，勾選後套用；一次 Ctrl+Z 全復原，舊原文存檔時真移除。</p>' +
+    '<p class="hint">逐段翻譯、原地取代。先產生預覽，勾選後套用；一次 Ctrl+Z 全復原，舊原文存檔時真移除。圖片／掃描頁無文字層會自動 OCR。</p>' +
     '<div class="ai-tr-controls">' +
     '<label class="ai-tr-field"><span>範圍</span><select id="ai-tr-scope">' +
     '<option value="selection">選取文字</option>' +

@@ -52,6 +52,10 @@ const MEASURE = `(() => {
     sumSide: R('#ai-tab-summary .ai-split-side'),
     sumMain: R('#ai-tab-summary .ai-split-main'),
     result: R('#ai-result'), copy: R('#ai-copy'),
+    progress: R('#ai-progress'), lang: R('#ai-lang'),
+    chatInput: R('#ai-chat-input'), chatSend: R('#ai-chat-send'),
+    fixedHead: R('#ai-fixed-head'), llamaStart: R('#ai-llama-start'),
+    llamaModel: R('#ai-llama-model'), deviceSeg: R('#ai-device-seg'),
     chatSide: R('#ai-tab-chat .ai-split-side'),
     chatMain: R('#ai-tab-chat .ai-split-main'),
     chatLog: R('#ai-chat-log'),
@@ -92,11 +96,20 @@ app.whenReady().then(async () => {
     localStorage.removeItem('aiDockWindow'); location.reload()`);
   await sleep(2400);
   await click('#side-tabs button[data-side="ai"]');
+  /* 模擬翻譯進行中：進度文字出現時窄版要在結果框上方（原順序） */
+  await ev(`document.querySelector('#ai-progress').textContent =
+    '翻譯中… 第 3/10 段'`);
   let m = await ev(MEASURE);
   console.log('MEASURE narrow', JSON.stringify(m));
   check('窄面板上下排（原順序：結果在複製按鈕上方、字體一般大小）',
     !m.hidden && m.result && m.copy && m.result.bottom <= m.copy.y + 2 &&
     m.tabFont <= 14, JSON.stringify(m.result) + ' ' + JSON.stringify(m.copy));
+  check('窄版翻譯進度在結果框上方（不被排到最下面）',
+    m.progress && m.result && m.copy && m.lang &&
+    m.progress.y >= m.lang.bottom - 2 &&
+    m.progress.bottom <= m.result.y + 2 && m.progress.y < m.copy.y,
+    'lang ' + JSON.stringify(m.lang) + ' progress ' +
+    JSON.stringify(m.progress) + ' result ' + JSON.stringify(m.result));
   const narrowTabFont = m.tabFont;
   await shot('ailayout-01-narrow.png');
 
@@ -116,7 +129,8 @@ app.whenReady().then(async () => {
     m.trPreview && m.trMain && m.trPreview.h > m.trMain.h * 0.55 &&
     m.trMain.bottom >= m.dock.bottom - 70,
     JSON.stringify(m.trPreview) + ' main ' + JSON.stringify(m.trMain));
-  check('說明縮短簡潔', m.hint.length > 0 && m.hint.length < 60, m.hint);
+  check('說明縮短簡潔（含掃描頁自動 OCR 一句）',
+    m.hint.length > 0 && m.hint.length < 80 && m.hint.includes('自動 OCR'), m.hint);
   await shot('ailayout-02-max-translate.png');
 
   await click('[data-ai-tab="summary"]');
@@ -136,9 +150,40 @@ app.whenReady().then(async () => {
   await shot('ailayout-04-max-chat.png');
 
   await click('[data-ai-tab="model"]');
+  /* 切到內建 llama.cpp 引擎才看得到整塊設定，驗兩欄平均不斷出空白 */
+  await ev(`(() => { const e = document.querySelector('#ai-engine');
+    e.value = 'llama'; e.dispatchEvent(new Event('change',
+    { bubbles: true })); })()`);
+  await sleep(800);
   m = await ev(MEASURE);
   check('模型狀態寬時兩欄', m.modelCols === '2', 'columns=' + m.modelCols);
+  console.log('MEASURE model', JSON.stringify({ fixedHead: m.fixedHead,
+    llamaModel: m.llamaModel, deviceSeg: m.deviceSeg,
+    llamaStart: m.llamaStart }));
+  check('模型狀態兩欄平均（左欄有內容、不是整片空白）',
+    m.fixedHead && m.llamaModel && m.llamaStart &&
+    m.llamaModel.x < m.fixedHead.x + m.fixedHead.w / 2 &&
+    m.llamaModel.y > m.fixedHead.y + 60 &&
+    m.llamaStart.x > m.fixedHead.x + m.fixedHead.w / 2,
+    'head ' + JSON.stringify(m.fixedHead) + ' model ' +
+    JSON.stringify(m.llamaModel) + ' start ' +
+    JSON.stringify(m.llamaStart));
   await shot('ailayout-05-max-model.png');
+
+  /* 寬版矮高度：對話紀錄最小高度要壓得下，輸入框/送出不被擠出 */
+  win.setSize(1600, 520);
+  await sleep(700);
+  await click('[data-ai-tab="chat"]');
+  m = await ev(MEASURE);
+  console.log('MEASURE max-short chat', JSON.stringify(m));
+  check('寬版矮高度對話紀錄壓得下、輸入與送出在面板內',
+    m.chatLog && m.chatLog.h < 140 && m.chatInput && m.chatSend &&
+    m.chatSend.bottom <= m.dock.bottom + 2,
+    'log ' + JSON.stringify(m.chatLog) + ' send ' +
+    JSON.stringify(m.chatSend) + ' dock ' + JSON.stringify(m.dock));
+  await shot('ailayout-06-max-short-chat.png');
+  win.setSize(1600, 1000);
+  await sleep(700);
 
   await click('#ai-dock-max');
   m = await ev(MEASURE);

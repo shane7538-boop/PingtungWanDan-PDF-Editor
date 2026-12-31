@@ -29,7 +29,8 @@ check('右欄填滿高度自己捲（預覽/結果/對話紀錄 flex:1）',
 check('翻譯取代左右分欄＋短說明＋譯文預覽標題',
   tr.includes('ai-split-side') && tr.includes('ai-split-main') &&
   tr.includes('逐段翻譯、原地取代。先產生預覽，勾選後套用') &&
-  tr.includes('譯文預覽') && !tr.includes('圖片／掃描頁無文字層會自動 OCR'));
+  tr.includes('譯文預覽') &&
+  tr.includes('圖片／掃描頁無文字層會自動 OCR。'));
 check('文字翻譯/AI 對話左右分欄（id 不變）',
   (v10.match(/ai-split-side/g) || []).length >= 2 &&
   v10.includes('id="ai-result"') && v10.includes('id="ai-chat-log"') &&
@@ -42,5 +43,17 @@ check('英俄字典同步新增文字',
    '"譯文預覽": "Предпросмотр перевода"',
    '"AI 結果面板已最大化": "Панель результатов ИИ развёрнута"']
     .every(s => i18n.includes(s)));
+check('窄版進度不被 .hint order:4 掃到最下面（#ai-progress order:1、排除）',
+  css.includes('#ai-tab-summary #ai-progress{order:1}') &&
+  css.includes('.ai-split-side .hint:not(#ai-progress)'));
+check('#453 區塊無 body.dark 顏色覆寫（--card 本身分主題；也避免掃到 #330/#337 守門）',
+  !/body\.dark[^{]*\{[^}]*(color|background)/.test(
+    css.slice(css.indexOf('AI 面板放大排版（#453'))));
+check('寬版矮高度結果/對話紀錄能壓下（min-height:0 蓋過 inline）',
+  css.includes('#ai-result{flex:1;height:auto!important;min-height:0!important}') &&
+  css.includes('#ai-chat-log{flex:1;max-height:none!important;min-height:0!important}'));
+check('模型狀態兩欄平均（大塊 #ai-llama-box 允許欄內斷開）',
+  css.includes('#ai-llama-box{break-inside:auto}') &&
+  css.includes('#ai-llama-box>*{break-inside:avoid}'));
 console.log(`\nai-panel-layout-453-test: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

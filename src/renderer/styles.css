@@ -2725,9 +2725,13 @@ body.ai-win-dragging iframe{pointer-events:none}
 @container (max-width:759px){
   #ai-dock #ai-tab-summary .ai-split{display:flex;flex-direction:column}
   #ai-dock #ai-tab-summary .ai-split-side{display:contents}
+  /* #ai-progress 本身也是 .hint，要排除在 order:4 外並排在結果框
+     上方（原順序：語言→進度→結果→按鈕→說明），不然窄版翻譯
+     進度會被排到最下面看不到 */
+  #ai-dock #ai-tab-summary #ai-progress{order:1}
   #ai-dock #ai-tab-summary .ai-split-main{order:2}
   #ai-dock #ai-tab-summary .ai-sum-actions{order:3}
-  #ai-dock #ai-tab-summary .ai-split-side .hint,
+  #ai-dock #ai-tab-summary .ai-split-side .hint:not(#ai-progress),
   #ai-dock #ai-tab-summary .ai-split-side .empty-state{order:4}
 }
 #ai-dock .ai-split-main-head{display:flex;align-items:baseline;
@@ -2745,23 +2749,25 @@ body.ai-win-dragging iframe{pointer-events:none}
     gap:14px;height:100%;min-height:0}
   #ai-dock .ai-split-side{overflow-y:auto;min-height:0;
     border:1px solid var(--border);border-radius:14px;padding:12px 14px;
-    background:var(--card,#fff)}
-  body.dark #ai-dock .ai-split-side{background:var(--card)}
+    background:var(--card)}
   #ai-dock .ai-split-main{display:flex;flex-direction:column;min-height:0;
     min-width:0;border:1px solid var(--border);border-radius:14px;
-    padding:12px 14px;background:var(--card,#fff)}
-  body.dark #ai-dock .ai-split-main{background:var(--card)}
+    padding:12px 14px;background:var(--card)}
   /* 翻譯取代：範圍/譯成上下排（左欄窄），預覽填滿右欄捲動 */
   #ai-dock #ai-tr-box{height:100%}
   #ai-dock .ai-tr-controls{grid-template-columns:1fr}
   #ai-dock #ai-tr-preview{flex:1;min-height:0;overflow-y:auto}
   #ai-dock #ai-tr-log{max-height:120px;overflow-y:auto}
   /* 文字翻譯：結果填滿右欄 */
-  #ai-dock #ai-result{flex:1;height:auto!important;min-height:0}
+  #ai-dock #ai-result{flex:1;height:auto!important;min-height:0!important}
   /* AI 對話：對話紀錄填滿，輸入框與按鈕固定在右欄底部 */
-  #ai-dock #ai-chat-log{flex:1;max-height:none!important;min-height:0}
+  #ai-dock #ai-chat-log{flex:1;max-height:none!important;min-height:0!important}
   #ai-dock #ai-tab-chat .ai-split-main .row button{flex:none}
   /* 模型狀態：兩欄排，不整片拉寬 */
   #ai-dock #ai-tab-model #ai-fixed-head{columns:2;column-gap:18px}
   #ai-dock #ai-tab-model #ai-fixed-head>*{break-inside:avoid}
+  /* #ai-llama-box 是整塊大子元素，不准斷欄會讓左欄整片空白；
+     允許它在欄內斷開、內部小塊不切一半，兩欄才平均 */
+  #ai-dock #ai-tab-model #ai-llama-box{break-inside:auto}
+  #ai-dock #ai-tab-model #ai-llama-box>*{break-inside:avoid}
 }
