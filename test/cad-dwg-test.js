@@ -574,6 +574,60 @@ const nonUniform = Cad.parseDxf(dxfOf(symBlock,
 check('非等比縮放圓變橢圓',
   nonUniform.entities.some(e => e.type === 'ellipse' && Math.abs(e.rx - 4) < 1e-9 &&
     Math.abs(e.ry - 2) < 1e-9), JSON.stringify(nonUniform.entities));
+/* #456 複驗邊界：空圖塊巨大陣列/隱形屬性/OCS 鏡射/鏡射文字正向 */
+const emptyBlock = ['0','BLOCK','8','0','2','EMPTY','10','0','20','0','0','ENDBLK'];
+const t0 = Date.now();
+const hugeArr = Cad.parseDxf(dxfOf(emptyBlock,
+  ['0','INSERT','8','ELEC','2','EMPTY','10','0','20','0',
+   '70','100000','71','100000','44','10','45','10']));
+check('空圖塊巨大陣列不卡死且列遺失清單', Date.now() - t0 < 5000 &&
+  hugeArr.entities.length === 0 &&
+  hugeArr.diagnostics.some(d => d.code === 'block-expansion-limit' && d.kind === 'skipped'),
+  String(Date.now() - t0) + 'ms');
+const attrBlock = ['0','BLOCK','8','0','2','ATTRB','10','0','20','0',
+  '0','ATTDEF','8','ANNO','10','0','20','10','40','2','2','C1','1','可見常數','70','2',
+  '0','ATTDEF','8','ANNO','10','0','20','20','40','2','2','C2','1','隱形常數','70','3',
+  '0','ENDBLK'];
+const invis = Cad.parseDxf(dxfOf(attrBlock,
+  ['0','INSERT','8','ELEC','2','ATTRB','10','0','20','0','66','1',
+   '0','ATTRIB','8','ANNO','10','1','20','1','40','2','2','T1','1','隱形值','70','1',
+   '0','ATTRIB','8','ANNO','10','2','20','2','40','2','2','T2','1','顯示值','70','0',
+   '0','SEQEND']));
+check('隱形 ATTRIB 與隱形常數 ATTDEF 不繪製',
+  invis.entities.some(e => e.type === 'text' && e.text === '顯示值') &&
+  invis.entities.some(e => e.type === 'text' && e.text === '可見常數') &&
+  !invis.entities.some(e => e.type === 'text' &&
+    (e.text === '隱形值' || e.text === '隱形常數')),
+  JSON.stringify(invis.entities.filter(e => e.type === 'text').map(e => e.text)));
+const ocs = Cad.parseDxf(dxfOf(symBlock,
+  ['0','INSERT','8','ELEC','2','SYM','10','100','20','50','210','0','220','0','230','-1',
+   '66','1',
+   '0','ATTRIB','8','ANNO','10','3','20','4','40','2.5','2','TAG1','1','K1',
+   '210','0','220','0','230','-1',
+   '0','SEQEND']));
+const ocsLine = ocs.entities.find(e => e.type === 'line');
+const ocsText = ocs.entities.find(e => e.type === 'text' && e.text === 'K1');
+check('OCS 230=-1 圖塊鏡射換算', !!ocsLine &&
+  ocsLine.points[0][0] === -100 && ocsLine.points[0][1] === 50 &&
+  ocsLine.points[1][0] === -110 && ocsLine.points[1][1] === 50 &&
+  ocs.entities.some(e => e.type === 'circle' && e.cx === -105 && e.cy === 55),
+  JSON.stringify(ocs.entities));
+check('OCS 鏡射 ATTRIB 位置換算且文字正向', !!ocsText &&
+  ocsText.rotation === 0 && ocsText.x <= -3 && ocsText.y === 4,
+  JSON.stringify(ocsText));
+const ocsProj = Cad.parseDxf(dxfOf(symBlock,
+  ['0','INSERT','8','ELEC','2','SYM','10','0','20','0','210','1','220','0','230','0']));
+check('擠出方向非 Z 軸列提醒清單',
+  ocsProj.diagnostics.some(d => d.code === 'ocs-extrusion-projection' && d.kind === 'approx'));
+const textBlock = ['0','BLOCK','8','0','2','TXTB','10','0','20','0',
+  '0','TEXT','8','ANNO','10','5','20','0','40','2','1','K1','50','0',
+  '0','ENDBLK'];
+const mirrorText = Cad.parseDxf(dxfOf(textBlock,
+  ['0','INSERT','8','ELEC','2','TXTB','10','0','20','0','41','-1','42','1']));
+const mt = mirrorText.entities.find(e => e.type === 'text');
+check('鏡射圖塊文字正向可讀不倒置', !!mt && mt.rotation === 0 && mt.x <= -5 &&
+  mirrorText.diagnostics.some(d => d.code === 'mirrored-text'),
+  JSON.stringify(mt));
 /* #455 前端錯誤字串/Rust ODA 失敗訊息/DXF 結構守門 */
 check('前端 errText 處理 Tauri 字串錯誤', diagApp.includes('function errText(err)') &&
   diagApp.includes("esc(errText(err))") && !/esc\(err\.message\)/.test(diagApp) &&
@@ -589,7 +643,8 @@ check('DXF 結構含 BLOCK_RECORD/Paper_Space/OBJECTS/AC1021',
   structDxf.includes('OBJECTS') && structDxf.includes('AC1021'));
 check('新圖塊診斷英俄字典同步',
   ['圖塊已展開繪製','圖塊定義找不到未繪製','圖塊循環巢狀未展開',
-   '圖塊展開數量超過上限','曲線以控制點折線近似','鏡射圖塊文字以正向繪製']
+   '圖塊展開數量超過上限','曲線以控制點折線近似','鏡射圖塊文字以正向繪製',
+   '擠出方向非 Z 軸以平面投影繪製']
     .every(k => k in I18n.DICT.en && k in I18n.DICT.ru));
 
 console.log(`\ncad-dwg: ${pass} passed, ${fail} failed`);

@@ -164,6 +164,7 @@
         e = { type: cur.type === 'ATTDEF' ? 'attdef' : 'text', layer: cur.layer,
           x: cur.cx, y: cur.cy, height: cur.h || 2.5, text: cleaned,
           rotation: cur.rotation || 0, tag: cur.tag || '', flags: cur.flags,
+          extrusion: cur.extrusion,
           _mtextFormat: cur.type === 'MTEXT' && mtextHasFormatting(cur.text || '') };
       }
       else if (cur.type === 'POINT') e = { type: 'point', layer: cur.layer,
@@ -175,7 +176,7 @@
           colCount: Math.max(1, cur.colCount || 1),
           rowCount: Math.max(1, cur.rowCount || 1),
           colSpacing: cur.colSpacing || 0, rowSpacing: cur.rowSpacing || 0,
-          attribs: [] };
+          extrusion: cur.extrusion, attribs: [] };
       if (e) {
         e._rawType = cur.type;
         e._style = !!((cur.linetype && !/^(bylayer|continuous)$/i.test(cur.linetype)) ||
@@ -198,7 +199,7 @@
           x1: 0, y1: 0, x2: 0, y2: 0, cx: 0, cy: 0, r: 0, start: 0, end: 360,
           mx: 1, my: 0, ratio: 1, h: 0, text: '', rotation: 0, name: '', tag: '',
           sx: null, sy: null, colCount: 1, rowCount: 1, colSpacing: 0,
-          rowSpacing: 0, pts4: {},
+          rowSpacing: 0, pts4: {}, extrusion: [0, 0, 1],
           linetype: '', color: null, trueColor: null, lineweight: null, thickness: null };
       else unsupported = { type: val, layer: '0', name: '' };
     }
@@ -277,6 +278,11 @@
         case 370: cur.lineweight = parseInt(val, 10); break;
         case 39: cur.thickness = num(val); break;
         case 51: cur.end = num(val); break;
+        /* OCS 擠出方向（210/220/230）：INSERT/TEXT/ATTRIB 座標在
+           OCS 內，230=-1 代表鏡射，展開時要換算回圖面座標。 */
+        case 210: cur.extrusion[0] = num(val); break;
+        case 220: cur.extrusion[1] = num(val); break;
+        case 230: cur.extrusion[2] = num(val); break;
         case 70:
           cur.flags = parseInt(val, 10) || 0;
           if (cur.type === 'INSERT') cur.colCount = cur.flags;
@@ -384,6 +390,40 @@
     function applyV(m, x, y) { return [m[0] * x + m[2] * y, m[1] * x + m[3] * y]; }
     var entities = [], expandedInserts = 0, expansionStopped = false;
     var MAX_EXPANDED = 300000;
+    var arrayCells = 0; // 陣列總格數（空圖塊不產生圖元也要有上限，防巨大陣列卡死）
+    function stopExpansion() {
+      if (expansionStopped) return;
+      expansionStopped = true;
+      diag.add('skipped', 'block-expansion-limit', '圖塊展開數量超過上限',
+        '展開後圖元或陣列格數超過 300000，後段圖元未繪製；請用 AutoCAD 出圖。',
+        { entityType: 'INSERT' });
+    }
+    /* OCS 擠出方向 → 平面投影基底 [a,b,c,d]（OCS x 軸、y 軸投影到
+       圖面 XY）。任意軸演算法：N 近 ±Z 時 Ax=Wy×N，否則 Ax=Wz×N，
+       Ay=N×Ax。N=(0,0,-1) 得 diag(-1,1) 鏡射；N 非 ±Z 時為正投影，
+       深度方向不保留，列提醒清單。 */
+    function ocsBasis(extr, entityType, layer) {
+      var n = extr || [0, 0, 1];
+      var len = Math.hypot(n[0], n[1], n[2]);
+      if (!len) return [1, 0, 0, 1];
+      var nx = n[0] / len, ny = n[1] / len, nz = n[2] / len;
+      if (Math.abs(nx) < 1e-9 && Math.abs(ny) < 1e-9)
+        return nz < 0 ? [-1, 0, 0, 1] : [1, 0, 0, 1];
+      diag.add('approx', 'ocs-extrusion-projection',
+        '擠出方向非 Z 軸以平面投影繪製',
+        '圖元擠出方向不是 ±Z，已依 OCS 基底投影到平面繪製，深度方向不保留。',
+        { entityType: entityType, layer: layer });
+      var ax, ay, az;
+      if (Math.abs(nx) < 1 / 64 && Math.abs(ny) < 1 / 64) {
+        ax = nz; ay = 0; az = -nx; // Wy×N = (Nz, 0, -Nx)
+      } else {
+        ax = -ny; ay = nx; az = 0; // Wz×N = (-Ny, Nx, 0)
+      }
+      var al = Math.hypot(ax, ay, az) || 1;
+      ax /= al; ay /= al; az /= al;
+      var bx = ny * az - nz * ay, by = nz * ax - nx * az; // Ay = N×Ax（取 XY）
+      return [ax, ay, bx, by];
+    }
     function entityDiag(e, layer) {
       if (e._mtextFormat)
         diag.add('approx', 'mtext-formatting', '文字格式碼已移除',
@@ -407,6 +447,9 @@
           { entityType: e._rawType, layer: layer });
     }
     function transformEntity(e, m, inheritLayer) {
+      /* ATTRIB/ATTDEF flags bit 1 = invisible：原圖不顯示，不繪製 */
+      if ((e._rawType === 'ATTRIB' || e._rawType === 'ATTDEF') && (e.flags & 1))
+        return;
       var layer = (e.layer === '0' && inheritLayer) ? inheritLayer : e.layer;
       layers[layer] = true;
       var det = m[0] * m[3] - m[1] * m[2];
@@ -467,20 +510,47 @@
               0.5 * Math.atan2(2 * sxy, sxx - syy)) };
         }
       } else if (e.type === 'text') {
-        var p = applyM(m, e.x, e.y);
-        var dir = applyV(m, Math.cos(e.rotation * Math.PI / 180),
+        /* TEXT/ATTRIB/ATTDEF 插入點在 OCS 內（MTEXT 在圖面座標），
+           先套 OCS 基底（230=-1 鏡射）再套上層變換。 */
+        var tm = m;
+        if (e._rawType !== 'MTEXT' && e.extrusion &&
+            (e.extrusion[0] || e.extrusion[1] || e.extrusion[2] !== 1)) {
+          var ob = ocsBasis(e.extrusion, e._rawType, layer);
+          tm = compose(m, [ob[0], ob[1], ob[2], ob[3], 0, 0]);
+        }
+        var tdet = tm[0] * tm[3] - tm[1] * tm[2];
+        var p = applyM(tm, e.x, e.y);
+        var dir = applyV(tm, Math.cos(e.rotation * Math.PI / 180),
           Math.sin(e.rotation * Math.PI / 180));
-        var up = applyV(m, -Math.sin(e.rotation * Math.PI / 180),
+        var up = applyV(tm, -Math.sin(e.rotation * Math.PI / 180),
           Math.cos(e.rotation * Math.PI / 180));
+        var rotDeg = Math.atan2(dir[1], dir[0]) * 180 / Math.PI;
+        if (tdet < 0) {
+          diag.add('approx', 'mirrored-text', '鏡射圖塊文字以正向繪製',
+            '圖塊被鏡射插入，文字位置已換算但不鏡射字形，以免文字反向難讀。',
+            { entityType: e._rawType, layer: layer });
+          /* 鏡射後基線若指向左/下（>90° 或 <=-90°），字會倒著畫；
+             翻 180° 保持正向可讀，並沿原基線方向移一個估計字寬，
+             讓文字仍落在原鏡射範圍內（寬字 1.0、窄字 0.6 倍字高）。 */
+          if (rotDeg > 90 || rotDeg <= -90) {
+            var estW = 0;
+            String(e.text || '').split('\n').forEach(function (ln) {
+              var w = 0;
+              for (var ci = 0; ci < ln.length; ci++)
+                w += ln.charCodeAt(ci) >= 0x1100 ? 1 : (ln[ci] === ' ' ? 0.3 : 0.6);
+              if (w > estW) estW = w;
+            });
+            var dl = Math.hypot(dir[0], dir[1]) || 1;
+            var shift = estW * (e.height || 2.5) * dl;
+            p = [p[0] + dir[0] / dl * shift, p[1] + dir[1] / dl * shift];
+            rotDeg += rotDeg > 90 ? -180 : 180;
+          }
+        }
         out = { type: 'text', layer: layer, x: p[0], y: p[1],
           height: (e.height || 2.5) * Math.hypot(up[0], up[1]),
           text: e.text, rotation: (function (r) {
             return Math.abs(r - Math.round(r)) < 1e-9 ? Math.round(r) : r;
-          })(Math.atan2(dir[1], dir[0]) * 180 / Math.PI) };
-        if (det < 0)
-          diag.add('approx', 'mirrored-text', '鏡射圖塊文字以正向繪製',
-            '圖塊被鏡射插入，文字位置已換算但不鏡射字形，以免文字反向難讀。',
-            { entityType: e._rawType, layer: layer });
+          })(rotDeg) };
       } else if (e.type === 'point') {
         var pp = applyM(m, e.x, e.y);
         out = { type: 'point', layer: layer, x: pp[0], y: pp[1] };
@@ -490,13 +560,7 @@
     function expandList(list, m, inheritLayer, stack) {
       for (var i = 0; i < list.length; i++) {
         if (expansionStopped) return;
-        if (entities.length >= MAX_EXPANDED) {
-          expansionStopped = true;
-          diag.add('skipped', 'block-expansion-limit', '圖塊展開數量超過上限',
-            '展開後圖元超過 300000 個，後段圖元未繪製；請用 AutoCAD 出圖。',
-            { entityType: 'INSERT' });
-          return;
-        }
+        if (entities.length >= MAX_EXPANDED) { stopExpansion(); return; }
         var e = list[i];
         if (e.type === 'unsupported') {
           /* DIMENSION 的匿名圖塊（*D…）已含標註圖形，展開它 */
@@ -532,15 +596,25 @@
         expandedInserts++;
         var rot = e.rotation * Math.PI / 180;
         var cosR = Math.cos(rot), sinR = Math.sin(rot);
+        /* INSERT 插入點/陣列間距在 OCS 內：先在 OCS 算旋轉縮放，
+           再以 OCS 基底換回圖面（230=-1 鏡射、非 Z 軸投影彙報）。 */
+        var ob = ocsBasis(e.extrusion, 'INSERT', insLayer);
+        var la = cosR * e.sx, lb = sinR * e.sx, lc = -sinR * e.sy, ld = cosR * e.sy;
+        var lin = [ob[0] * la + ob[2] * lb, ob[1] * la + ob[3] * lb,
+          ob[0] * lc + ob[2] * ld, ob[1] * lc + ob[3] * ld];
         var firstCellM = null;
         for (var row = 0; row < e.rowCount; row++)
           for (var col = 0; col < e.colCount; col++) {
+            /* 空圖塊不產生圖元，圖元上限擋不住巨大陣列雙迴圈；
+               總格數一併計入同一上限，超限列遺失清單並停止。 */
+            if (++arrayCells > MAX_EXPANDED) { stopExpansion(); return; }
             var ox = col * e.colSpacing, oy = row * e.rowSpacing;
             var ix = e.x + ox * cosR - oy * sinR;
             var iy = e.y + ox * sinR + oy * cosR;
-            var local = [cosR * e.sx, sinR * e.sx, -sinR * e.sy, cosR * e.sy,
-              ix - (cosR * e.sx * block.base[0] - sinR * e.sy * block.base[1]),
-              iy - (sinR * e.sx * block.base[0] + cosR * e.sy * block.base[1])];
+            var wx = ob[0] * ix + ob[2] * iy, wy = ob[1] * ix + ob[3] * iy;
+            var local = [lin[0], lin[1], lin[2], lin[3],
+              wx - (lin[0] * block.base[0] + lin[2] * block.base[1]),
+              wy - (lin[1] * block.base[0] + lin[3] * block.base[1])];
             var cellM = compose(m, local);
             if (!firstCellM) firstCellM = cellM;
             expandList(block.entities, cellM, insLayer, stack.concat([key]));
@@ -554,10 +628,11 @@
           if (at.text) transformEntity(at, m, insLayer);
         });
         block.entities.forEach(function (be) {
-          if (be.type === 'attdef' && (be.flags & 2) && be.text &&
+          if (be.type === 'attdef' && (be.flags & 2) && !(be.flags & 1) && be.text &&
               !seenTags[(be.tag || '').toUpperCase()] && firstCellM)
             transformEntity({ type: 'text', layer: be.layer, x: be.x, y: be.y,
               height: be.height, text: be.text, rotation: be.rotation,
+              flags: be.flags, extrusion: be.extrusion,
               _rawType: 'ATTDEF', _style: be._style }, firstCellM, insLayer);
         });
       }
