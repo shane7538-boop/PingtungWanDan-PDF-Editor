@@ -196,6 +196,11 @@ ipcMain.handle('save-to-folder', async (_e, folder, files) => {
   }
   return saved;
 });
+ipcMain.handle('google-translate', async (_e, opts) => {
+  const { translateGoogle } = require('./google-translate.js');
+  return translateGoogle(opts && opts.text, opts && opts.source,
+    opts && opts.target);
+});
 ipcMain.handle('web-search', async (_e, opts) => {
   const { searchWeb } = require('./web-search.js');
   return searchWeb(opts && opts.query, opts || {});
