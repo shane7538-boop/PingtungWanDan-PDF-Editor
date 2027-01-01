@@ -48,7 +48,8 @@ ipcMain.handle('google-translate', async (_e, opts) => {
 let bingCalls = [];
 ipcMain.handle('bing-translate', async (_e, opts) => {
   bingCalls.push(opts);
-  if (bingCalls.length === 1)
+  if (bingCalls.length === 1 ||
+      String(opts.text).includes('ZZZFAIL'))
     throw new Error('Microsoft Bing 翻譯回應 500（非官方網頁端點，可能被限流或擋下）');
   return { text: 'Bing譯文：警告，飛行前請閱讀安全指南。',
     detectedLang: 'en', chunks: 1, backend: 'bing' };
@@ -167,6 +168,15 @@ app.whenReady().then(async () => {
     'bingCalls=' + bingCalls.length);
   check('Bing 重試確實送了兩次', bingCalls.length === 2,
     'bingCalls=' + bingCalls.length);
+  /* 長文多段：第二段一直失敗時成功段保留、失敗段明示，
+     不整批丟棄 */
+  await ev(`document.querySelector('#ai-paste-input').value =
+    'Hello world. '.repeat(80) + 'ZZZFAIL'`);
+  await click('#ai-paste-run');
+  check('Bing 長文一段失敗保留成功段並標示失敗段', await waitFor(
+    `document.querySelector('#ai-result').value.includes('Bing譯文') &&
+     document.querySelector('#ai-result').value.includes('段翻譯失敗')`,
+    60000));
   /* 翻譯取代：Google 批次，Warning 段一直 500 → 退避重試後
      標失敗段，出現「重試失敗段」按鈕，成功段保留 */
   await ev(`(async () => {

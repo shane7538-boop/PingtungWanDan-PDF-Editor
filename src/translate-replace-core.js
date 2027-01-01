@@ -1004,6 +1004,12 @@
   }
   function isRetryableTranslateError(err) {
     var status = translateErrorStatus(err);
+    /* Azure 官方 401/403 是金鑰或 region 不對，重試不會自己好，
+       直接標失敗不空轉退避；免金鑰網頁端點 403 可能是限流/
+       驗證碼，仍可退避重試。 */
+    if ((status === 401 || status === 403) &&
+        /Azure 官方/.test(String((err && err.message) || err || '')))
+      return false;
     if (status) return [403, 408, 425, 429, 500, 502, 503, 504]
       .indexOf(status) >= 0;
     var msg = String((err && err.message) || err || '');
@@ -1015,7 +1021,7 @@
     var base = Math.min(o.maxDelayMs,
       o.baseDelayMs * Math.pow(2, Math.max(0, attempt)));
     var jitter = Math.floor((randomFn || Math.random)() * 250);
-    return base + jitter;
+    return Math.min(o.maxDelayMs, base + jitter);
   }
   /* items 任意陣列；translateOne(item, index) 回譯文（或 {text}）；
      opts: intervalMs/maxRetries/baseDelayMs/maxDelayMs/sleep/
@@ -1028,12 +1034,23 @@
     var sleep = o.sleep || function (ms) {
       return new Promise(function (r) { setTimeout(r, ms); });
     };
+    /* 取消時不用等完整段間隔/退避才停：預設 sleep 切小段
+       輪詢取消旗標（自訂 sleep 的測試路徑維持單次呼叫）。
+       進行中的單次請求仍等它回來或逾時，無法中途中止。 */
+    async function sleepCancellable(ms) {
+      if (!o.isCancelled || o.sleep) { await sleep(ms); return; }
+      var end = Date.now() + ms;
+      while (Date.now() < end) {
+        if (o.isCancelled()) return;
+        await sleep(Math.min(100, end - Date.now()));
+      }
+    }
     var list = items || [];
     var results = new Array(list.length);
     var okCount = 0, failedCount = 0, cancelled = false;
     for (var i = 0; i < list.length; i++) {
       if (o.isCancelled && o.isCancelled()) { cancelled = true; break; }
-      if (i > 0 && o.intervalMs > 0) await sleep(o.intervalMs);
+      if (i > 0 && o.intervalMs > 0) await sleepCancellable(o.intervalMs);
       if (o.isCancelled && o.isCancelled()) { cancelled = true; break; }
       var attempts = 0, lastErr = null, text = '';
       while (attempts <= o.maxRetries) {
@@ -1054,7 +1071,7 @@
           if (o.onProgress) o.onProgress({ index: i, total: list.length,
             ok: okCount, failed: failedCount, attempt: attempts,
             retryInMs: delay, error: e });
-          await sleep(delay);
+          await sleepCancellable(delay);
           if (o.isCancelled && o.isCancelled()) break;
         }
       }

@@ -210,6 +210,40 @@ ok('批次可取消：取消後未處理段 attempts=0 標 cancelled', async () 
   assert.strictEqual(r.results[2].attempts, 0);
 });
 
+ok('Azure 403 金鑰/region 錯誤不重試，網頁端點 403 仍重試', async () => {
+  assert(!Core.isRetryableTranslateError(
+    new Error('Microsoft Bing 翻譯（Azure 官方）回應 403（金鑰或 region 可能不對）')));
+  assert(Core.isRetryableTranslateError(
+    new Error('Microsoft Bing 翻譯回應 403（非官方網頁端點）')));
+  /* 驗證碼錯誤訊息提到「填 Azure 金鑰」備援，不可誤判成
+     Azure 官方金鑰錯誤而放棄重試 */
+  const cap = new Error('Microsoft Bing 翻譯要求驗證碼（非官方網頁' +
+    '端點被限流）；或填 Azure 金鑰走官方 API');
+  cap.status = 403;
+  assert(Core.isRetryableTranslateError(cap));
+  let calls = 0;
+  const r = await Core.runThrottledTranslate(['x'], async () => {
+    calls++;
+    throw new Error('Microsoft Bing 翻譯（Azure 官方）回應 403（金鑰或 region 可能不對）');
+  }, { sleep: async () => {}, random: () => 0 });
+  assert.strictEqual(calls, 1, 'Azure 403 只送一次，不空轉退避');
+  assert.strictEqual(r.results[0].attempts, 1);
+});
+
+ok('退避含抖動仍不超過上限；取消不用等完退避', async () => {
+  assert.strictEqual(
+    Core.translateBackoffDelay(10, {}, () => 0.999), 15000);
+  let cancelled = false;
+  setTimeout(() => { cancelled = true; }, 100);
+  const t0 = Date.now();
+  const r = await Core.runThrottledTranslate(['a'], async () => {
+    throw new Error('Google 翻譯回應 429（可能被限流）');
+  }, { isCancelled: () => cancelled, baseDelayMs: 5000,
+    random: () => 0 });
+  assert(Date.now() - t0 < 2000, '取消後應很快停，不等 5 秒退避');
+  assert.strictEqual(r.results[0].attempts, 1);
+});
+
 (async () => {
   for (const [name, fn] of queue) { await fn(); pass++;
     console.log('PASS ' + name); }

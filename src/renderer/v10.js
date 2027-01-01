@@ -714,9 +714,16 @@ async function onlineTranslateText(engine, text, sourceLang, targetLang,
               ' / ' + chunks.length + ' 段…' });
       }
     });
-    const failed = r.results.find(x => !x.ok);
-    if (failed) throw new Error(failed.error);
-    out = r.results.map(x => x.text);
+    /* 部分段失敗（退避重試後仍失敗）不丟棄成功段：失敗段在
+       譯文中明示第幾段與原因，使用者可只補翻該段；全段失敗
+       才整體報錯。 */
+    const failedCount = r.results.filter(x => !x.ok).length;
+    if (failedCount === r.results.length)
+      throw new Error(r.results[0].error);
+    out = r.results.map((x, i) => x.ok ? x.text
+      : '（第 ' + (i + 1) + ' 段翻譯失敗：' + x.error + '）');
+    return { text: out.join('\n\n'), chunks: chunks.length,
+      backend: engine, detectedLang, failedChunks: failedCount };
   } else {
     out = [];
     for (let i = 0; i < chunks.length; i++) {
@@ -972,6 +979,8 @@ async function runAi(kind, scopeLabel, getText, opts) {
         : onlineEngine === 'bing'
           ? 'Microsoft Bing 翻譯（免費線上）'
           : engineDescription(cfg)) +
+      (r.failedChunks ? '，其中 ' + r.failedChunks +
+        ' 段翻譯失敗（已在譯文中標示，成功段保留）' : '') +
       (onlineEngine ? '。' : '，傳輸 ' +
         (r.backend === 'rust' ? 'Rust 後端' : 'JS（Electron 主程序）') + '。'));
   } catch (e) {
