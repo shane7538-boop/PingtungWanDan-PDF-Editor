@@ -17,10 +17,10 @@ Security and Electronic Signatures / Printing PDFs / Appendix / 虛擬印表機�
 v10 Tauri 架構列已由 v12「Tauri 版全部功能」取代），並補列 v12.2–v12.10.2 新功能 8 項、
 修正過期狀態（分割檢視改已完成；列印/偏好等更新說明但維持部分完成，理由見各列）。
 舊統計（v10：188 項/完成 92/部分 81/未完成 6/不做 6/無法等效 3）無法由逐列重現，已作廢，勿再引用。
-證據基準：docs-function-inventory.md（入口/handler 盤點）、docs-completion-inventory.md（深度缺口）、
-各 RELEASE-v12.x.md 與程式碼/測試；2026-12-25 本機 `npm test` 全套 exit 0。
+證據基準：docs/function-inventory.md（入口/handler 盤點）、docs/completion-inventory.md（深度缺口）、
+各 docs/releases/RELEASE-v12.x.md 與程式碼/測試；2026-12-25 本機 `npm test` 全套 exit 0。
 「已完成」＝已實作且有自動化/模擬輸入測試證據，不等於真實 Windows 實機驗證通過；
-實機未驗項目（列印、GPU 推論、掃描器、Tauri 打包開啟等）見 docs-full-test-buglist-2026-12-25.md。
+實機未驗項目（列印、GPU 推論、掃描器、Tauri 打包開啟等）見 docs/full-test-buglist-2026-12-25.md。
 
 標記原則：沒實際做完並驗證的功能不標「已完成」；近似實現標「部分完成」並寫明替代做法。
 「不做」為使用者決定或需外部服務帳號者，不算未完成。「無法等效」為專有技術
@@ -233,7 +233,7 @@ v10 Tauri 架構列已由 v12「Tauri 版全部功能」取代），並補列 v1
 | 通用慣例 | 游標隨工具、狀態列提示、Esc、Delete、方向鍵微移、Ctrl+D/Ctrl+拖曳複製、右鍵選單、復原/重做涵蓋編輯 | 一致 |
 
 QA 驗收（歷史，2026-12-21）：S1 7 項、S2 15 項全修，S3 多數修復（詳見修復清單.txt）；
-當時自動測試 241/241。現行證據見文首統計段與 docs-full-test-buglist-2026-12-25.md。
+當時自動測試 241/241。現行證據見文首統計段與 docs/full-test-buglist-2026-12-25.md。
 
 ## 介面（v4 大改版+v4.1 截圖對齊，詳見 UI_PARITY.md）
 
