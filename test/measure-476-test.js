@@ -79,12 +79,46 @@ ok(s.point[0] === 10 && s.point[1] === 10, 'snap zero length');
 ok(M.pickAxis([30, 10]) === 'h', 'pick horizontal');
 ok(M.pickAxis([10, -30]) === 'v', 'pick vertical');
 ok(M.pickAxis([1, 1]) === null, 'pick below threshold');
-/* 拖移序列：先水平拖得多→鎖水平，垂直分量被吃掉 */
+/* 拖移序列：先水平拖得多→鎖水平，小幅垂直分量被吃掉不切換 */
 let lock = M.createDragLock([0, 0]);
 let d = M.dragLockDelta(lock, [30, 10], true);
 ok(d[0] === 30 && d[1] === 0, 'lock h first delta');
+d = M.dragLockDelta(lock, [40, 14], true);
+ok(d[0] === 10 && d[1] === 0 && lock.axis === 'h', 'lock h ignores small vertical');
+/* 同一次拖曳改往垂直主導移動累積達門檻→切換鎖垂直，以當下為新基準不跳位 */
+d = M.dragLockDelta(lock, [40, 18], true);
+ok(d[0] === 0 && d[1] === 0 && lock.axis === 'h', 'turn accumulating below switch threshold');
+d = M.dragLockDelta(lock, [40, 22], true);
+ok(d[0] === 0 && d[1] === 0 && lock.axis === 'v', 'switch to vertical at threshold, no jump');
+d = M.dragLockDelta(lock, [45, 42], true);
+ok(d[0] === 0 && d[1] === 20, 'after switch moves vertical only');
+/* 再改往水平主導→切回鎖水平（先左移再上移、不用放開重來的反向亦然） */
+d = M.dragLockDelta(lock, [49, 42], true);
+ok(lock.axis === 'v', 'turn back accumulating');
+d = M.dragLockDelta(lock, [53, 42], true);
+ok(d[0] === 0 && d[1] === 0 && lock.axis === 'h', 'switch back to horizontal, no jump');
+d = M.dragLockDelta(lock, [73, 47], true);
+ok(d[0] === 20 && d[1] === 0, 'after switch back moves horizontal only');
+/* 抖動/斜向不誤切：垂直累積未達門檻就回到水平主導，累積清掉 */
+lock = M.createDragLock([0, 0]);
+M.dragLockDelta(lock, [30, 0], true);
+M.dragLockDelta(lock, [30, 5], true);
+d = M.dragLockDelta(lock, [50, 6], true);
+ok(d[0] === 20 && d[1] === 0 && lock.axis === 'h', 'jitter resets turn accumulation');
+d = M.dragLockDelta(lock, [50, 12], true);
+ok(lock.axis === 'h', 'perpendicular below threshold after reset stays h');
+/* 一步大幅改方向（事件合併）也切換，切換當步不跳位、之後跟著走 */
+lock = M.createDragLock([0, 0]);
+M.dragLockDelta(lock, [-60, 0], true);
+d = M.dragLockDelta(lock, [-60, 50], true);
+ok(d[0] === 0 && d[1] === 0 && lock.axis === 'v', 'big direction change switches axis');
+d = M.dragLockDelta(lock, [-55, 80], true);
+ok(d[0] === 0 && d[1] === 30, 'vertical follow after big switch');
+/* 切換後放開 Shift 回自由且不跳位（接續下方舊序列的 lock 狀態另建） */
+lock = M.createDragLock([0, 0]);
+M.dragLockDelta(lock, [30, 10], true);
 d = M.dragLockDelta(lock, [40, 50], true);
-ok(d[0] === 10 && d[1] === 0, 'lock h ignores vertical');
+ok(d[0] === 0 && d[1] === 0 && lock.axis === 'v', 'lock h then vertical dominant switches');
 /* 放開 Shift 回自由且不跳位 */
 d = M.dragLockDelta(lock, [45, 60], false);
 ok(d[0] === 5 && d[1] === 10, 'release shift free no jump');

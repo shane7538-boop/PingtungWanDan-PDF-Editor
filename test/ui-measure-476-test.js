@@ -3,7 +3,8 @@
    2. 結果視窗內校準入口：已知長度校準（本文件）→ 回結果視窗即時重算
    3. 只限本頁校準蓋過本文件、別頁不受影響；回復實際尺寸；舊填法直接填比例
    4. 切換/新開文件不串用別份文件的校準
-   5. Shift 測量落點吸附水平、Shift 拉線吸附、Shift 拖移物件鎖水平
+   5. Shift 測量落點吸附水平、Shift 拉線吸附、Shift 拖移物件鎖水平、
+      同一次 Shift 拖曳先右移再上移切換鎖垂直
    只用自產測試 PDF。執行：xvfb-run -a npx electron --no-sandbox test/ui-measure-476-test.js */
 const { app, BrowserWindow, ipcMain } = require('electron');
 const fs = require('fs');
@@ -274,6 +275,29 @@ await js(`window.AppBridge.setTool('select')`);
       JSON.stringify({ stamp0, stamp1 }));
     ok(stamp1 && Math.abs(stamp1.y - stamp0.y) < 1.5, 'shift drag locked vertical movement',
       JSON.stringify({ stamp0, stamp1 }));
+
+    /* ---- I. 同一次 Shift 拖曳切換軸向（#476 wang 補充）：
+       先向右移鎖水平、接著向上移改鎖垂直，不放開滑鼠也不放開 Shift ---- */
+    const sc = { x: stamp1.x + stamp0.w / 2, y: stamp1.y + stamp0.h / 2 };
+    const dragPts = [[0, 0], [20, 5], [40, 10], [60, 15], [60, 25], [60, 35], [60, 55], [60, 75]];
+    const screenPts = [];
+    for (const [ox, oy] of dragPts) screenPts.push(await pdfPt(sc.x + ox, sc.y + oy));
+    mouse('mouseMove', screenPts[0].x, screenPts[0].y);
+    mouse('mouseDown', screenPts[0].x, screenPts[0].y, { button: 'left', clickCount: 1, buttons: 1 });
+    await sleep(100);
+    for (let i = 1; i < screenPts.length; i++) {
+      mouse('mouseMove', screenPts[i].x, screenPts[i].y, { modifiers: ['shift'], buttons: 1 });
+      await sleep(90);
+    }
+    const lastPt = screenPts[screenPts.length - 1];
+    mouse('mouseUp', lastPt.x, lastPt.y, { button: 'left', clickCount: 1, buttons: 0, modifiers: ['shift'] });
+    await sleep(350);
+    const stamp2 = await js(`(()=>{ const a=window.AppBridge.pages[0].anns.filter(x=>x.type==='stamp').pop();
+      return a ? {x:a.x,y:a.y} : null; })()`);
+    ok(stamp2 && stamp2.x - stamp1.x > 40, 'shift drag switch: horizontal phase moved right',
+      JSON.stringify({ stamp1, stamp2 }));
+    ok(stamp2 && stamp2.y - stamp1.y > 20, 'shift drag switch: same drag then moved vertical',
+      JSON.stringify({ stamp1, stamp2 }));
 
     ok(errors.length === 0, 'zero console errors', errors.join(' | '));
   } catch (e) {

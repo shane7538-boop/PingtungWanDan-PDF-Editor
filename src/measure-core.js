@@ -126,8 +126,14 @@
 
   /* Shift 拖移鎖方向：依拖曳主方向（先拖得多者）鎖水平或垂直。
      tracker 記錄拖曳起點與已套用位移，每次 move 回傳本次增量；
-     放開 Shift 回自由拖移並重新錨定（不跳位），再按 Shift 以新錨點重新判定主方向。 */
+     放開 Shift 回自由拖移並重新錨定（不跳位），再按 Shift 以新錨點重新判定主方向。
+     同一次拖曳可切換軸向（#476 wang 實機補充）：鎖水平時若游標改往垂直
+     主導方向移動、累積垂直位移超過門檻，就以當下位置為新基準改鎖垂直
+     （先向左移、接著向上移，不用放開重來）；反之亦然。切換當下物件
+     不跳位，之後沿新軸向跟著游標走。斜向拖（兩軸相當）不切換，
+     小抖動累積不到門檻、或回到原軸主導就清掉累積，不會誤切。 */
   var LOCK_THRESHOLD = 2; // pt：位移太小時不判定主方向，避免抖動誤鎖
+  var SWITCH_THRESHOLD = 8; // pt：垂直主導累積達此值才切換軸向
   function pickAxis(rawTotal) {
     if (Math.max(Math.abs(rawTotal[0]), Math.abs(rawTotal[1])) < LOCK_THRESHOLD) return null;
     return Math.abs(rawTotal[0]) >= Math.abs(rawTotal[1]) ? 'h' : 'v';
@@ -135,7 +141,8 @@
   function createDragLock(origin) {
     return { axis: null, origin: origin ? [origin[0], origin[1]] : null,
       last: origin ? [origin[0], origin[1]] : null,
-      applied: [0, 0], wasShift: false, pressPoint: null, pressApplied: null };
+      applied: [0, 0], wasShift: false, pressPoint: null, pressApplied: null,
+      turn: 0 };
   }
   function dragLockDelta(lock, point, shift) {
     if (!lock.origin) { lock.origin = [point[0], point[1]]; lock.last = [point[0], point[1]]; }
@@ -147,9 +154,32 @@
         lock.pressPoint = [lock.last[0], lock.last[1]];
         lock.pressApplied = [lock.applied[0], lock.applied[1]];
         lock.axis = null;
+        lock.turn = 0;
       }
       var disp = [point[0] - lock.pressPoint[0], point[1] - lock.pressPoint[1]];
-      if (!lock.axis) lock.axis = pickAxis(disp);
+      if (!lock.axis) {
+        lock.axis = pickAxis(disp);
+        lock.turn = 0;
+      } else {
+        /* 軸向切換偵測：看本步游標位移，垂直分量主導才累積；
+           累積達門檻＝使用者明顯改方向，以當下位置為新基準改鎖另一軸。 */
+        var step = [point[0] - lock.last[0], point[1] - lock.last[1]];
+        var para = lock.axis === 'h' ? step[0] : step[1];
+        var perp = lock.axis === 'h' ? step[1] : step[0];
+        if (Math.abs(perp) > Math.abs(para)) {
+          if (lock.turn && (lock.turn > 0) !== (perp > 0)) lock.turn = 0;
+          lock.turn += perp;
+        } else {
+          lock.turn = 0;
+        }
+        if (Math.abs(lock.turn) >= SWITCH_THRESHOLD) {
+          lock.axis = lock.axis === 'h' ? 'v' : 'h';
+          lock.pressPoint = [point[0], point[1]];
+          lock.pressApplied = [lock.applied[0], lock.applied[1]];
+          lock.turn = 0;
+          disp = [0, 0];
+        }
+      }
       var proj = lock.axis === 'h' ? [disp[0], 0]
         : lock.axis === 'v' ? [0, disp[1]] : disp;
       eff = [lock.pressApplied[0] + proj[0], lock.pressApplied[1] + proj[1]];
@@ -159,6 +189,7 @@
         lock.origin = [lock.last[0] - lock.applied[0],
           lock.last[1] - lock.applied[1]];
         lock.axis = null;
+        lock.turn = 0;
       }
       eff = [point[0] - lock.origin[0], point[1] - lock.origin[1]];
     }
