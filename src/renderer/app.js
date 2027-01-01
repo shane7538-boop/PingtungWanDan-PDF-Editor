@@ -1177,6 +1177,15 @@ function drawAnnsToCanvas(canvasEl, pageIdx, scaleVal, draft) {
   try {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
+    /* #465 殘影真因：右頁/分割/連續 overlay 以前不畫向量編輯預覽，
+       多選移動後原線還在（殘影）、新位置不畫，圈選也看不到高亮。
+       #502 繪製順序：向量編輯預覽（白色遮罩蓋原幾何＋重繪交叉線＋
+       新位置）屬於頁面內容層，必須畫在 overlay 最底、緊貼底頁；
+       舊版畫在註解/框選草稿之後，不透明白色遮罩描邊壓在框選的
+       半透明藍色填色之上，再框選原位置就浮現白色線條殘影。
+       註解、框選填色、浮水印、選取高亮全畫在遮罩之上，遮罩只
+       蓋底頁原線（存檔真改寫內容串流，不寫入白色遮罩）。 */
+    drawVectorEditsPreview(ctx, pageIdx);
     /* #473 浮水印/頁首頁尾預覽也要畫在雙頁右頁/分割區/連續捲動頁，
        舊版只畫單頁 overlay，其他模式按確定後看不到預覽。 */
     drawWatermarkPreview(ctx, pageIdx, scaleVal,
@@ -1188,9 +1197,6 @@ function drawAnnsToCanvas(canvasEl, pageIdx, scaleVal, draft) {
       try { drawAnn(ctx, a); } catch (e) { /* skip bad ann */ }
     });
     scheduleThumbRefresh(pageIdx); // 雙頁/分割/連續捲動改的頁也要同步縮圖
-    /* #465 殘影真因：右頁/分割/連續 overlay 以前不畫向量編輯預覽，
-       多選移動後原線還在（殘影）、新位置不畫，圈選也看不到高亮。 */
-    drawVectorEditsPreview(ctx, pageIdx);
     drawVectorSelection(ctx, pageIdx);
     const selIds = new Set(multiSel);
     if (selectedId != null) selIds.add(selectedId);
@@ -3055,6 +3061,12 @@ function drawOverlay() {
   const ctx = overlay.getContext('2d');
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, overlay.width, overlay.height);
+  /* #502 向量編輯預覽畫在 overlay 最底（頁面內容層）：白色遮罩
+     只蓋底頁原幾何；舊版畫在註解/框選草稿之後，遮罩描邊壓在
+     框選半透明藍色填色（及格線/浮水印）之上，線條移開後再框選
+     原位置就浮現白色線條殘影。格線/尺規/輔助線/浮水印/註解/
+     框選填色/選取高亮全在其上，遮罩不再切出白線。 */
+  drawVectorEditsPreview(ctx);
   if (store.prefs && store.prefs.showGrid) drawGrid(ctx);
   if (rulersOn) drawRulers(ctx);
   drawGuides(ctx);
@@ -3079,7 +3091,6 @@ function drawOverlay() {
     ctx.closePath(); ctx.stroke();
     ctx.restore();
   });
-  drawVectorEditsPreview(ctx);
   drawVectorSelection(ctx);
   /* crop 已是檢視範圍本身（#402），不再疊虛線框假裝裁切。 */
 }
