@@ -8,20 +8,61 @@ const ROOT = path.join(__dirname, '..');
 app.commandLine.appendSwitch('no-sandbox');
 app.disableHardwareAcceleration();
 let store = { prefs: { uiLanguage: 'zh-Hant' } }, saved = null;
-const layoutObj = (name, order, w, h) => ['0','LAYOUT','5','AA','330','0',
-  '100','AcDbPlotSettings','1','','2','DWG To PDF.pc3','4','ISO A3',
+/* #491 真實 ODA DXF 結構：410 不寫入檔案；ENTITIES 只放模型＋作用中
+   SheetA，非作用 SheetB 內容在 BLOCKS 的 *Paper_Space0，SheetC 空白。
+   分版面靠 owner 330→BLOCK_RECORD（340→LAYOUT）／LAYOUT 330。 */
+const layoutObj = (name, order, w, h, handle, recHandle) =>
+  ['0','LAYOUT','5',handle,'330','1A',
+  '100','AcDbPlotSettings','1','','2','none','4','ISO A3',
   '44',String(w),'45',String(h),'73','0',
-  '100','AcDbLayout','1',name,'70','0','71',String(order)];
-const DXF = ['0','SECTION','2','ENTITIES',
-  '0','LINE','8','M','10','0','20','0','11','1000','21','500',
-  '0','TEXT','8','M','10','100','20','100','40','25','1','MODEL-TEXT',
-  '0','LINE','8','P','67','1','410','SheetA','10','0','20','0','11','420','21','297',
-  '0','VIEWPORT','8','VP','67','1','410','SheetA','10','210','20','148.5',
-  '40','400','41','280','12','500','22','250','45','560','68','2','69','2',
-  '0','TEXT','8','P','67','1','410','SheetB','10','10','20','10','40','5','1','B-SHEET',
+  '100','AcDbLayout','1',name,'70','0','71',String(order),
+  '330',recHandle,'331','0'];
+const blockRec = (name, handle, layoutHandle) =>
+  ['0','BLOCK_RECORD','5',handle,'330','2','100','AcDbSymbolTableRecord',
+   '100','AcDbBlockTableRecord','2',name,'340',layoutHandle,'70','0'];
+const spaceBlock = (name, owner, body) =>
+  ['0','BLOCK','5','B1','330',owner,'100','AcDbEntity','8','0',
+   '100','AcDbBlockBegin','2',name,'70','0','10','0','20','0',
+   ...body,
+   '0','ENDBLK','5','B2','330',owner,'100','AcDbEntity','8','0',
+   '100','AcDbBlockEnd'];
+const DXF = ['0','SECTION','2','TABLES',
+  '0','TABLE','2','BLOCK_RECORD','5','2','330','0',
+  '100','AcDbSymbolTable','70','5',
+  ...blockRec('*Model_Space','R0','L0'),
+  ...blockRec('*Paper_Space','R1','L1'),
+  ...blockRec('*Paper_Space0','R2','L2'),
+  ...blockRec('*Paper_Space1','R3','L3'),
+  '0','ENDTAB','0','ENDSEC',
+  '0','SECTION','2','BLOCKS',
+  ...spaceBlock('*Model_Space','R0',[]),
+  ...spaceBlock('*Paper_Space','R1',[]),
+  ...spaceBlock('*Paper_Space0','R2',[
+    '0','VIEWPORT','5','V1','330','R2','100','AcDbEntity','67','1','8','VP',
+    '100','AcDbViewport','10','148','20','105','40','260','41','180',
+    '68','2','69','1','12','148','22','105','45','180',
+    '0','TEXT','5','T1','330','R2','100','AcDbEntity','67','1','8','P',
+    '100','AcDbText','10','10','20','10','40','5','1','B-SHEET',
+    '0','VIEWPORT','5','V2','330','R2','100','AcDbEntity','67','1','8','VP',
+    '100','AcDbViewport','10','148','20','105','40','260','41','180',
+    '68','-1','69','2','12','500','22','250','45','360']),
+  ...spaceBlock('*Paper_Space1','R3',[]),
+  '0','ENDSEC',
+  '0','SECTION','2','ENTITIES',
+  '0','LINE','5','E1','330','R0','100','AcDbEntity','8','M',
+  '100','AcDbLine','10','0','20','0','11','1000','21','500',
+  '0','TEXT','5','E2','330','R0','100','AcDbEntity','8','M',
+  '100','AcDbText','10','100','20','100','40','25','1','MODEL-TEXT',
+  '0','LINE','5','E3','330','R1','100','AcDbEntity','67','1','8','P',
+  '100','AcDbLine','10','0','20','0','11','420','21','297',
+  '0','VIEWPORT','5','E4','330','R1','100','AcDbEntity','67','1','8','VP',
+  '100','AcDbViewport','10','210','20','148.5','40','400','41','280',
+  '68','2','69','2','12','500','22','250','45','560',
   '0','ENDSEC','0','SECTION','2','OBJECTS',
-  ...layoutObj('Model',0,420,297), ...layoutObj('SheetA',1,420,297),
-  ...layoutObj('SheetB',2,297,210), ...layoutObj('SheetC',3,420,297),
+  ...layoutObj('Model',0,420,297,'L0','R0'),
+  ...layoutObj('SheetA',1,420,297,'L1','R1'),
+  ...layoutObj('SheetB',2,297,210,'L2','R2'),
+  ...layoutObj('SheetC',3,420,297,'L3','R3'),
   '0','ENDSEC','0','EOF',''].join('\n');
 ipcMain.handle('store-get', async () => store);
 ipcMain.handle('store-set', async (_e, d) => { store = Object.assign({}, store, d); return store; });
@@ -113,6 +154,10 @@ app.whenReady().then(async () => {
     return m?m.innerText.replace(/\\s+/g,' '):''})()`);
   ok(modal.includes('DWG/DXF 轉 PDF 完成'), '完成視窗出現');
   ok(modal.includes('已依勾選頁籤逐頁轉換'), '完成清單列逐頁籤轉換');
+  ok(modal.includes('非作用版面內容已讀取繪製'),
+    '#491 完成清單列非作用版面已讀取');
+  ok(modal.includes('空白版面沒有可繪製圖元') && modal.includes('SheetC'),
+    '#491 空白版面逐一列名：' + modal.slice(0, 300));
   /* 產出 PDF 實查：2 頁（A3＋A4 橫式）、書籤 SheetA/SheetB 順序 */
   const { PDFDocument, PDFName } = require('pdf-lib');
   const outDoc = await PDFDocument.load(saved.bytes);
@@ -130,6 +175,17 @@ app.whenReady().then(async () => {
     mRef = d.lookup(PDFName.of('Next'));
   }
   ok(marks.join(',') === 'SheetA,SheetB', 'PDF 書籤頁籤名順序：' + marks.join(','));
+  /* #491 每頁內容串流都要有繪製指令（非作用 SheetB 不再空白頁） */
+  const { PDFRawStream, decodePDFRawStream } = require('pdf-lib');
+  const contentLens = outDoc.getPages().map(pg => {
+    const c = pg.node.Contents();
+    const streams = c && c.asArray ? c.asArray().map(r => outDoc.context.lookup(r))
+      : [outDoc.context.lookup(c)];
+    return streams.reduce((a, st) => a + (st instanceof PDFRawStream
+      ? decodePDFRawStream(st).decode().length : 0), 0);
+  });
+  ok(contentLens.every(n => n > 200),
+    '#491 每頁內容串流非空：' + JSON.stringify(contentLens));
   ok(errors.length === 0, 'console error 0' + (errors[0] ? ' ' + errors[0] : ''));
   console.log(`ui-cad-layouts-test: ${pass} pass, ${fail} fail`);
   app.exit(fail ? 1 : 0);

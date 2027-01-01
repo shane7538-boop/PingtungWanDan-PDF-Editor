@@ -768,5 +768,128 @@ check('只選一頁籤仍有書籤守門',
   diagApp.includes('selPages.length > 1 || allPages.length > 1') &&
   diagApp.includes('layoutNames && layoutNames.length'));
 
+
+/* #491 真實 DXF（ODA/AutoCAD）結構：410 不寫入檔案、ENTITIES 只放
+   模型＋作用中版面、非作用版面內容在 BLOCKS 的 *Paper_SpaceN。
+   舊版靠 410 分版面且丟棄 *Paper_SpaceN，9 頁籤只剩前 2 頁有內容。 */
+function odaStyleDxf(activeIdx, opts) {
+  opts = opts || {};
+  let hh = 0x100; const H = () => (hh++).toString(16).toUpperCase();
+  const names = opts.names || ['Sheet1','Sheet2','Sheet3','Sheet4','Sheet5','Sheet6','Sheet7','Sheet8'];
+  const inactive = names.filter((n, i) => i !== activeIdx);
+  const recs = [{ name: '*Model_Space', layout: 'Model' },
+    { name: '*Paper_Space', layout: names[activeIdx] }]
+    .concat(inactive.map((n, i) => ({ name: '*Paper_Space' + i, layout: n })));
+  recs.forEach(r => { r.handle = H(); r.layoutHandle = H(); });
+  const recOf = n => recs.find(r => r.layout === n);
+  const P = []; const pair = (c, v) => { P.push(String(c), String(v)); };
+  const ent = (type, owner, paper, body) => {
+    pair(0, type); pair(5, H()); pair(330, owner);
+    pair(100, 'AcDbEntity'); if (paper) pair(67, 1); pair(8, 'L');
+    body.forEach(([c, v]) => pair(c, v));
+  };
+  const layoutBody = (owner, label, vpStatus, vpFlags) => {
+    ent('VIEWPORT', owner, 1, [[100,'AcDbViewport'],[10,210],[20,148],[40,400],[41,280],[68,2],[69,1],[12,210],[22,148],[45,280]]);
+    ent('LINE', owner, 1, [[100,'AcDbLine'],[10,0],[20,0],[11,420],[21,297]]);
+    ent('TEXT', owner, 1, [[100,'AcDbText'],[10,10],[20,10],[40,5],[1,label]]);
+    ent('INSERT', owner, 1, [[100,'AcDbBlockReference'],[2,'FRAME'],[10,20],[20,20]]);
+    const vp = [[100,'AcDbViewport'],[10,210],[20,148],[40,380],[41,260],[69,2],[12,500],[22,250],[45,520]];
+    if (vpStatus != null) vp.splice(6, 0, [68, vpStatus]);
+    if (vpFlags) vp.push([90, vpFlags]);
+    ent('VIEWPORT', owner, 1, vp);
+  };
+  pair(0,'SECTION'); pair(2,'TABLES');
+  pair(0,'TABLE'); pair(2,'BLOCK_RECORD'); pair(5,H()); pair(330,0);
+  pair(100,'AcDbSymbolTable'); pair(70,recs.length+1);
+  recs.concat([{ name:'FRAME', handle:H(), layoutHandle:'0' }]).forEach(r => {
+    pair(0,'BLOCK_RECORD'); pair(5,r.handle); pair(330,'2');
+    pair(100,'AcDbSymbolTableRecord'); pair(100,'AcDbBlockTableRecord');
+    pair(2,r.name); pair(340,r.layoutHandle); pair(70,0);
+  });
+  pair(0,'ENDTAB'); pair(0,'ENDSEC');
+  pair(0,'SECTION'); pair(2,'BLOCKS');
+  const block = (name, owner, fill) => {
+    pair(0,'BLOCK'); pair(5,H()); pair(330,owner); pair(100,'AcDbEntity');
+    pair(8,'0'); pair(100,'AcDbBlockBegin'); pair(2,name); pair(70,0);
+    pair(10,0); pair(20,0);
+    if (fill) fill();
+    pair(0,'ENDBLK'); pair(5,H()); pair(330,owner); pair(100,'AcDbEntity');
+    pair(8,'0'); pair(100,'AcDbBlockEnd');
+  };
+  block('FRAME', '0', () =>
+    ent('LINE','0',0,[[100,'AcDbLine'],[10,0],[20,0],[11,50],[21,50]]));
+  block('*Model_Space', recOf('Model').handle, opts.duplicate ? () => {
+    ent('LINE', recOf('Model').handle, 0, [[100,'AcDbLine'],[10,0],[20,0],[11,1000],[21,500]]);
+    ent('TEXT', recOf('Model').handle, 0, [[100,'AcDbText'],[10,100],[20,100],[40,25],[1,'MODEL-TEXT']]);
+  } : null);
+  block('*Paper_Space', recOf(names[activeIdx]).handle, opts.duplicate ? () =>
+    layoutBody(recOf(names[activeIdx]).handle, names[activeIdx] + ' title', 3) : null);
+  inactive.forEach((n, i) => block('*Paper_Space' + i, recOf(n).handle, () =>
+    layoutBody(recOf(n).handle, n + ' title',
+      opts.vpStatus ? opts.vpStatus[n] : -1,
+      opts.vpFlags ? opts.vpFlags[n] : 0)));
+  pair(0,'ENDSEC');
+  pair(0,'SECTION'); pair(2,'ENTITIES');
+  ent('LINE', recOf('Model').handle, 0, [[100,'AcDbLine'],[10,0],[20,0],[11,1000],[21,500]]);
+  ent('TEXT', recOf('Model').handle, 0, [[100,'AcDbText'],[10,100],[20,100],[40,25],[1,'MODEL-TEXT']]);
+  layoutBody(recOf(names[activeIdx]).handle, names[activeIdx] + ' title', 3);
+  pair(0,'ENDSEC');
+  pair(0,'SECTION'); pair(2,'OBJECTS');
+  [['Model',0]].concat(names.map((n, i) => [n, i + 1])).forEach(([n, order]) => {
+    const r = recOf(n);
+    pair(0,'LAYOUT'); pair(5,r.layoutHandle); pair(330,'1A');
+    pair(100,'AcDbPlotSettings'); pair(1,''); pair(2,'none'); pair(4,'ISO A3');
+    pair(44,420); pair(45,297); pair(73,0);
+    pair(100,'AcDbLayout'); pair(1,n); pair(70,0); pair(71,order);
+    pair(330,r.handle); pair(331,'0');
+  });
+  pair(0,'ENDSEC'); pair(0,'EOF');
+  return P.join('\n');
+}
+const oda9 = Cad.parseDxf(odaStyleDxf(0));
+check('#491 九頁籤全部有內容（非作用版面不再空白）',
+  oda9.pages.length === 9 && oda9.pages[0].entityCount === 2 &&
+    oda9.pages.slice(1).every(pg => pg.entityCount === 5),
+  JSON.stringify(oda9.pages.map(pg => [pg.name, pg.entityCount])));
+check('#491 每版面有自己的圖框文字＋視埠模型圖',
+  oda9.pages.slice(1).every((pg, i) =>
+    pg.entities.some(e => e.type === 'text' && e.text === 'Sheet' + (i + 1) + ' title') &&
+    pg.entities.some(e => e.type === 'text' && e.text === 'MODEL-TEXT' && e.clipRect)));
+check('#491 非作用版面讀取列遺失清單',
+  oda9.diagnostics.some(d => d.code === 'layout-block-content' && d.count === 7) &&
+  !oda9.diagnostics.some(d => d.code === 'empty-layout'),
+  JSON.stringify(oda9.diagnostics.map(d => d.code)));
+const odaActive3 = Cad.parseDxf(odaStyleDxf(2));
+check('#491 作用版面不在第一頁籤時內容不串頁',
+  odaActive3.pages.slice(1).every((pg, i) =>
+    pg.entityCount === 5 &&
+    pg.entities.some(e => e.type === 'text' && e.text === 'Sheet' + (i + 1) + ' title')),
+  JSON.stringify(odaActive3.pages.map(pg => [pg.name, pg.entityCount])));
+const odaVp = Cad.parseDxf(odaStyleDxf(0, {
+  vpStatus: { Sheet2: 0, Sheet3: -1 },
+  vpFlags: { Sheet4: 131072 } }));
+const vpPage = n => odaVp.pages.find(pg => pg.name === n);
+check('#491 視埠 68=-1（開啟非作用）照繪模型圖',
+  vpPage('Sheet3').entities.some(e => e.text === 'MODEL-TEXT'));
+check('#491 視埠 68=0（關閉）不繪模型圖但版面圖元保留',
+  !vpPage('Sheet2').entities.some(e => e.text === 'MODEL-TEXT') &&
+  vpPage('Sheet2').entities.some(e => e.text === 'Sheet2 title'));
+check('#491 視埠 90 關閉旗標不繪模型圖',
+  !vpPage('Sheet4').entities.some(e => e.text === 'MODEL-TEXT') &&
+  vpPage('Sheet4').entities.some(e => e.text === 'Sheet4 title'));
+const odaDup = Cad.parseDxf(odaStyleDxf(0, { duplicate: true }));
+check('#491 模型/作用版面兩處重複存放去重不加倍',
+  odaDup.pages[0].entityCount === 2 && odaDup.pages[1].entityCount === 5 &&
+  odaDup.diagnostics.some(d => d.code === 'layout-duplicate-dropped'),
+  JSON.stringify(odaDup.pages.map(pg => [pg.name, pg.entityCount])));
+check('#491 空白版面逐一列名遺失清單',
+  multi.diagnostics.some(d => d.code === 'empty-layout' &&
+    d.entityType === 'SheetC' && d.kind === 'skipped'),
+  JSON.stringify(multi.diagnostics.filter(d => d.code === 'empty-layout')));
+check('#491 新診斷英俄字典同步',
+  ['空白版面沒有可繪製圖元','非作用版面內容已讀取繪製','重複的版面圖元已去重',
+   '版面對應以順序推定','版面對應不明以內部名稱列出']
+    .every(k => k in I18n.DICT.en && k in I18n.DICT.ru));
+
 console.log(`\ncad-dwg: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
