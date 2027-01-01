@@ -345,12 +345,15 @@
     const dock = $('#ai-dock');
     $$('#side-tabs button[data-side]').forEach((b) => {
       const open = b.classList.contains('active') &&
-        (b.dataset.side === 'ai' ? !!(dock && !dock.hidden) : !collapsed);
+        (b.dataset.side === 'ai'
+          ? !!(dock && !dock.hidden && !dock.classList.contains('panel-yielded'))
+          : !collapsed);
       b.setAttribute('aria-expanded', open ? 'true' : 'false');
     });
     const props = $('#props');
     const rp = $('#rail-props');
-    if (rp) rp.setAttribute('aria-expanded', props && !props.hidden ? 'true' : 'false');
+    if (rp) rp.setAttribute('aria-expanded',
+      props && !props.hidden && !props.classList.contains('panel-yielded') ? 'true' : 'false');
   }
   $('#side-tabs').addEventListener('click', (e) => {
     /* 開啟路徑：等其他模組 handler 跑完再同步 aria（AI/順序等按鈕是模組後加的） */
@@ -361,6 +364,11 @@
     if (b.dataset.side === 'ai') {
       const dock = $('#ai-dock');
       if (!dock || dock.hidden) return;
+      /* #490 窄視窗暫藏中：點 AI 圖示是切回顯示，不是關閉 */
+      if (dock.classList.contains('panel-yielded')) {
+        e.preventDefault(); e.stopPropagation();
+        activateRightPanel('ai'); return;
+      }
       /* 剛滑過入口浮出（未釘選）就點下去＝確認開啟，不要被當成再點關閉 */
       if (Date.now() - (window.__aiHoverOpenedAt || 0) < 800) {
         window.__aiHoverOpenedAt = 0; /* 只吞這一下，下一點照常關閉 */
@@ -418,6 +426,93 @@
      開啟 AI 功能（openAiPane/showSide 把 dock.hidden=false）浮動時
      一樣正確浮出；Esc 或關閉鈕可關。 */
   const aiDock = $('#ai-dock');
+  /* #490 右側兩面板重疊截斷：屬性面板浮動貼右緣（z70），AI 面板開著時
+     整片蓋住 AI 右側約 244px，兩邊都沒有讓位。修法：兩面板同時開且
+     寬度夠，屬性面板左移並排在 AI 左側（仍浮動、不擠壓 PDF，關任一
+     面板就還原貼右）；寬度不夠（並排後 PDF 只剩不到 200px、或 AI
+     最大化/浮動視窗擋住左移位置）改切換顯示——後開啟/後操作的那個
+     顯示，先開的暫藏（panel-yielded，hidden 不動、內容與狀態保留），
+     顯示中的關閉後暫藏的自動還原。無新字串。 */
+  let lastRightPanel = null; /* 'props' | 'ai'：後開啟/後操作者，窄視窗切換用 */
+  function layoutRightPanels() {
+    const props = $('#props');
+    const main = $('#main');
+    if (!props || !aiDock || !main) return;
+    if (props.hidden || aiDock.hidden) {
+      props.classList.remove('panel-yielded', 'props-beside-ai');
+      aiDock.classList.remove('panel-yielded');
+      props.style.right = '';
+      return;
+    }
+    /* 先解除暫藏再量測（暫藏元素 rect 為 0）；同幀內完成、不閃爍 */
+    props.classList.remove('panel-yielded', 'props-beside-ai');
+    aiDock.classList.remove('panel-yielded');
+    props.style.right = '';
+    const mainR = main.getBoundingClientRect();
+    const aiR = aiDock.getBoundingClientRect();
+    const propsR = props.getBoundingClientRect();
+    const overlap = propsR.left < aiR.right - 1 && aiR.left < propsR.right - 1 &&
+      propsR.top < aiR.bottom - 1 && aiR.top < propsR.bottom - 1;
+    if (!overlap) return; /* AI 浮動視窗擺在別處，屬性面板照舊貼右 */
+    const propsW = propsR.width || 244;
+    const shiftedLeft = aiR.left - propsW;
+    /* 並排條件：屬性面板左緣不蓋左窗格，且左邊至少留 200px PDF 可看 */
+    if (shiftedLeft >= sidebar.getBoundingClientRect().right + 200) {
+      props.style.right = Math.round(mainR.right - aiR.left) + 'px';
+      props.classList.add('props-beside-ai');
+      return;
+    }
+    const winner = lastRightPanel || 'props';
+    (winner === 'props' ? aiDock : props).classList.add('panel-yielded');
+  }
+  function activateRightPanel(name) {
+    lastRightPanel = name;
+    layoutRightPanels();
+    syncSideRailAria();
+  }
+  /* 開/關任一面板都重新排版；開啟者視為後開啟（窄視窗由它顯示） */
+  [['props', '#props'], ['ai', '#ai-dock']].forEach(([name, sel]) => {
+    const el = $(sel);
+    if (!el) return;
+    new MutationObserver(() => {
+      if (!el.hidden) lastRightPanel = name;
+      layoutRightPanels();
+      syncSideRailAria();
+    }).observe(el, { attributes: true, attributeFilter: ['hidden'] });
+  });
+  window.addEventListener('resize', layoutRightPanels);
+  /* 後操作者優先：點 AI 入口/面板、屬性入口/面板、功能列 AI 按鈕，
+     或點文件區選取物件（屬性面板隨選取出現/更新）都算啟用該面板。
+     程式化開啟走 hidden 變化（上方 observer）；已開著被暫藏時靠這裡切回。 */
+  document.addEventListener('pointerdown', (e) => {
+    if (!e.target.closest) return;
+    if (e.target.closest('#ai-dock,button[data-side="ai"]')) {
+      lastRightPanel = 'ai';
+    } else if (e.target.closest('#props,#rail-props')) {
+      lastRightPanel = 'props';
+    } else if (e.target.closest('[data-act^="v10Ai"],[data-act^="v10Translate"]')) {
+      lastRightPanel = 'ai';
+      setTimeout(() => activateRightPanel('ai'), 0);
+    } else if (e.target.closest('[data-act="props"]')) {
+      lastRightPanel = 'props';
+      setTimeout(() => activateRightPanel('props'), 0);
+    } else if (e.target.closest('#viewer-wrap,#scroll-view,#split-scroll')) {
+      setTimeout(() => {
+        const props = $('#props');
+        if (props && !props.hidden) activateRightPanel('props');
+      }, 0);
+    }
+  }, true);
+  document.addEventListener('focusin', (e) => {
+    if (!e.target.closest) return;
+    if (e.target.closest('#ai-dock')) lastRightPanel = 'ai';
+    else if (e.target.closest('#props')) lastRightPanel = 'props';
+  }, true);
+  window.__rightPanels = { layout: layoutRightPanels,
+    activate: activateRightPanel,
+    state: () => ({ last: lastRightPanel,
+      propsYielded: !!($('#props') && $('#props').classList.contains('panel-yielded')),
+      aiYielded: !!(aiDock && aiDock.classList.contains('panel-yielded')) }) };
   let aiDockPinned = true;
   try { aiDockPinned = localStorage.getItem('aiDockPinned') !== '0'; } catch (e) { /* 無法讀取時預設釘選 */ }
   let aiHideTimer = null;
@@ -520,6 +615,7 @@
       aiDock.style.width = ''; aiDock.style.height = '';
       delete aiDock.dataset.aiScale;
     }
+    layoutRightPanels(); /* #490 AI 位置/大小/釘選改變，屬性面板跟著讓位 */
   }
   function aiEnsureWindow(geom) {
     if (!aiWin) {
@@ -612,6 +708,7 @@
   }
   function hideAiDockAuto() {
     if (aiDockPinned || aiWinPlaced() || aiWinOp || !aiDock || aiDock.hidden || aiDockBusy()) return;
+    if (aiDock.classList.contains('panel-yielded')) return; /* #490 窄視窗暫藏中，等屬性面板關閉還原 */
     aiDock.hidden = true;
     const b = $('#side-tabs button[data-side="ai"]');
     if (b) b.classList.remove('active');
@@ -890,9 +987,14 @@
     const props = $('#props');
     const w = Math.max(300, Math.min(560, props.getBoundingClientRect().right - ev.clientX));
     props.style.width = w + 'px';
+    layoutRightPanels(); /* #490 拉寬後放不下並排就改切換 */
   });
   $('#props-close').addEventListener('click', () => { $('#props').hidden = true; syncSideRailAria(); });
   $('#rail-props').addEventListener('click', () => {
+    /* #490 窄視窗暫藏中：點屬性圖示是切回顯示，不是關閉 */
+    if ($('#props').classList.contains('panel-yielded')) {
+      activateRightPanel('props'); return;
+    }
     /* 左側欄同規則：屬性窗格開著再點一次就關閉 */
     if (!$('#props').hidden) { $('#props').hidden = true; syncSideRailAria(); return; }
     if (B() && B().selectedId != null) B().updateProps();

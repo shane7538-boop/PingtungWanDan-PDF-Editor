@@ -7,6 +7,7 @@
   var LOCALES = ['zh-Hant', 'en', 'ru'];
   var DICT = {
     "en": {
+      "此圖片已刪除（Ctrl+Z 可復原），存檔時真移除": "Image deleted (Ctrl+Z to undo); it will be truly removed when saving",
       "擷取選取頁面開成新文件": "Extract selected pages into a new document",
       "-擷取頁面 (": "-Extracted pages (",
       "-擷取頁面": "-Extracted pages",
@@ -6323,6 +6324,7 @@
       "目前比例": "Current scale",
     },
     "ru": {
+      "此圖片已刪除（Ctrl+Z 可復原），存檔時真移除": "Изображение удалено (Ctrl+Z — отмена); при сохранении будет удалено окончательно",
       "擷取選取頁面開成新文件": "Извлечь выбранные страницы в новый документ",
       "-擷取頁面 (": "-Извлечённые страницы (",
       "-擷取頁面": "-Извлечённые страницы",

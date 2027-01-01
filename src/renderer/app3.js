@@ -956,8 +956,15 @@ function enterScroll(columns) {
   scrollAnnHash = '';
   scrollAnnTimer = setInterval(() => {
     if (!scrollMode) return;
-    const hash = B.pages.map(pg => (pg.anns || []).length + ':' +
-      (pg.anns || []).map(a => a.id + ',' + (a.x || 0) + ',' + (a.y || 0) + ',' +
+    /* #490 hash 含尺寸/型別/旋轉/選取：舊版只看 id/x/y，縮放圖片、
+       刪除後復原、選取/取消選取都不觸發重畫，連續頁選取框與
+       圖片位置不一致、刪除殘影要等下一次操作才消失。 */
+    const hash = (B.selectedId == null ? '' : B.selectedId) + '#' +
+      [...(B.multiSel || [])].join(',') + '#' +
+      B.pages.map(pg => (pg.anns || []).length + ':' +
+      (pg.anns || []).map(a => a.id + ',' + a.type + ',' + (a.x || 0) + ',' + (a.y || 0) + ',' +
+        (a.w || 0) + ',' + (a.h || 0) + ',' + (a.rotation || 0) + ',' +
+        (a.dataUrl ? a.dataUrl.length : 0) + ',' + (a.bg || '') + ',' +
         (a.color || '') + ',' + (a.fill || '') + ',' + (a.arrowStyle || '') + ',' + (a.arrowSize || '') + ',' + (a.leaderStyle || '') + ',' + (a.lineWidth || '') + ',' + (a.text || '')).join(';')).join('|');
     if (hash !== scrollAnnHash) {
       scrollAnnHash = hash;

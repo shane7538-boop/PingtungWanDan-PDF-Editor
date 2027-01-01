@@ -2855,3 +2855,9 @@ body.ai-win-dragging iframe{pointer-events:none}
 .hf-manage-item.active{border-color:var(--accent);background:var(--btn-hover);font-weight:700}
 #hf-error,#hf-manage-error{color:#c62828;min-height:1em}
 @media (max-width:760px){.hf-grid{grid-template-columns:1fr 1fr}}
+
+/* #490 右側 AI 面板與屬性面板重疊：並排時屬性面板左移貼 AI 左側
+   （shell.js layoutRightPanels 設定 right），右邊補邊框與 AI 分隔；
+   窄視窗切換時先開的暫藏（hidden 不動，關閉顯示中面板後自動還原）。 */
+#props.props-beside-ai{border-right:1px solid var(--border)}
+#props.panel-yielded,#ai-dock.panel-yielded{display:none!important}

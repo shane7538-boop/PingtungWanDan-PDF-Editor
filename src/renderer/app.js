@@ -239,6 +239,28 @@ function pushHistory() {
   redoStack = [];
   markDirty(); // #474 編輯前先記歷史＝即將改內容，標未存（snapshot 本身不標）
 }
+/* #490 刪除/復原後同步刷新所有檢視面：單頁 overlay、雙頁/分割
+   overlay2、連續捲動各頁 overlay、選取控制點。舊版 deleteSelected
+   只畫單頁、restore 只 refreshAll（連續版面簽名沒變就不重畫註解），
+   連續模式刪除後原圖＋選取框殘留到 600ms 定時器才消失，
+   控制點靠 400ms 定時器清，看起來像物件還在、框與圖片不一致。 */
+function refreshAnnSurfaces() {
+  drawOverlay();
+  if (viewMode !== 'single' && typeof drawAltOverlay === 'function')
+    drawAltOverlay();
+  if (window.ScrollView && window.ScrollView.refreshAnns)
+    window.ScrollView.refreshAnns();
+  if (window.UxLayer && window.UxLayer.drawHandles)
+    window.UxLayer.drawHandles();
+}
+/* #490 內部擦除遮蓋（刪除既有圖片留的背景貼片/白底 cover、
+   刪除還原圖章/表格留的擦除 cover）不是使用者物件：不可選取、
+   不可拖曳/刪除、不進註解清單。舊版是一般 image/cover 註解，
+   點刪除處就重選出大框（圖片已移走時框還在原位置，與圖片
+   不一致），刪掉它原圖還會復活。 */
+function isEraseCoverAnn(a) {
+  return !!(a && (a._eraseCover || a._eraseRestored));
+}
 function restore(entry) {
   let json = entry;
   if (entry && typeof entry === 'object') {
@@ -251,9 +273,10 @@ function restore(entry) {
     if (a.bytesB64) { a.bytes = Uint8Array.from(atob(a.bytesB64), c => c.charCodeAt(0)); delete a.bytesB64; }
   });
   current = pages.length ? Math.max(0, Math.min(s.current, pages.length - 1)) : 0;
-  selectedId = null; multiSel.clear();
+  selectedId = null; multiSel.clear(); setVectorSelection([]);
   recomputeDirty(); // #474 回到已存狀態清星號，離開已存狀態亮星號
   refreshAll(); buildFormPanel(); buildAnnotList(); renderOutline(); updateProps();
+  refreshAnnSurfaces(); // #490 復原當下清選取框/連續頁殘影，不等定時器
 }
 function undo() { if (activeDoc < 0 || !undoStack.length) return; redoStack.push(historyEntry()); restore(undoStack.pop()); status('已復原'); }
 function redo() { if (activeDoc < 0 || !redoStack.length) return; undoStack.push(historyEntry()); restore(redoStack.pop()); status('已重做'); }
@@ -696,7 +719,8 @@ function clearAnnClipboard() { annClipboard = null; }
 function selectedAnnsWithPage() {
   const out = [];
   pages.forEach((pg, pi) => (pg.anns || []).forEach(a => {
-    if (multiSel.size ? multiSel.has(a.id) : a.id === selectedId)
+    if (!isEraseCoverAnn(a) &&
+        (multiSel.size ? multiSel.has(a.id) : a.id === selectedId))
       out.push({ ann: a, pageIdx: pi });
   }));
   return out;
@@ -719,9 +743,8 @@ function copyAnnSelection(cut) {
       leaveRestoredCover(pg, ann);
     });
     selectedId = null; multiSel.clear();
-    drawOverlay(); buildAnnotList(); buildFormPanel(); updateProps();
-    if (window.ScrollView && window.ScrollView.refreshAnns) window.ScrollView.refreshAnns();
-    if (window.UxLayer && window.UxLayer.drawHandles) window.UxLayer.drawHandles();
+    buildAnnotList(); buildFormPanel(); updateProps();
+    refreshAnnSurfaces();
   }
   status('已' + (cut ? '剪下' : '複製') + ' ' + sel.length +
     ' 個註解/圖片，換頁按 Ctrl+V 貼上' + (cut ? '（Ctrl+Z 可復原）' : ''));
@@ -751,9 +774,8 @@ function pasteAnnSelection(pageIdx) {
   });
   selectedId = pasted[pasted.length - 1].id;
   multiSel.clear(); pasted.forEach(c => multiSel.add(c.id));
-  drawOverlay(); buildAnnotList(); updateProps();
-  if (window.ScrollView && window.ScrollView.refreshAnns) window.ScrollView.refreshAnns();
-  if (window.UxLayer && window.UxLayer.drawHandles) window.UxLayer.drawHandles();
+  buildAnnotList(); updateProps();
+  refreshAnnSurfaces();
   status('已貼上 ' + pasted.length + ' 個註解/圖片到第 ' + (pi + 1) + ' 頁');
   return pasted.length;
 }
@@ -1259,6 +1281,7 @@ function inlineEditAnn(pageIdx, ann, ctx) {
 function hitTestPage(pageIdx, px, py) {
   const anns = pages[pageIdx].anns || [];
   for (let i = anns.length - 1; i >= 0; i--) {
+    if (isEraseCoverAnn(anns[i])) continue; // #490 擦除遮蓋不可選
     const b = annBBox(anns[i]);
     if (px >= b.x - 3 && px <= b.x + b.w + 3 && py >= b.y - 3 && py <= b.y + b.h + 3)
       return anns[i];
@@ -1753,7 +1776,8 @@ async function marqueeSelectObjects(idx, rect, opts) {
   opts = opts || {};
   const pg = pages[idx];
   if (!pg || !rect || rect.w < 1 || rect.h < 1) return 0;
-  const annHits = (pg.anns || []).filter(a => rectsIntersect(annBBox(a), rect));
+  const annHits = (pg.anns || []).filter(a =>
+    !isEraseCoverAnn(a) && rectsIntersect(annBBox(a), rect));
   let shapes = [];
   try { shapes = await loadVectorShapes(idx); } catch (e) { shapes = []; }
   let vectorHits = shapes.filter(sh => {
@@ -2917,13 +2941,18 @@ function annAnchor(a) {
 }
 function leaveImageCover(page, a) {
   if (!page || !a || a.type !== 'imageedit' || !a.orig) return;
+  const r = a.bgPatch ? (a.bgPatchRect || a.orig) : a.orig;
+  /* 同位置已有擦除遮蓋不重複疊（刪除/跨頁來回會疊出多層殘框） */
+  const dup = (page.anns || []).some(x => isEraseCoverAnn(x) &&
+    Math.abs(x.x - r.x) <= 1 && Math.abs(x.y - r.y) <= 1 &&
+    Math.abs(x.w - r.w) <= 2 && Math.abs(x.h - r.h) <= 2);
+  if (dup) return;
   if (a.bgPatch) {
-    const r = a.bgPatchRect || a.orig;
     page.anns.push({ id: uid++, type: 'image', dataUrl: a.bgPatch,
-      x: r.x, y: r.y, w: r.w, h: r.h, opacity: 1 });
+      _eraseCover: true, x: r.x, y: r.y, w: r.w, h: r.h, opacity: 1 });
   } else {
     page.anns.push({ id: uid++, type: 'cover', text: '', size: 12,
-      color: '#000000', bg: '#ffffff',
+      color: '#000000', bg: '#ffffff', _eraseCover: true,
       x: a.orig.x, y: a.orig.y, w: a.orig.w, h: a.orig.h });
   }
 }
@@ -2945,7 +2974,7 @@ function restoredCoverAnn(a) {
   if (!isRestoredAnn(a)) return null;
   const r = a._restoredRect;
   return { id: uid++, type: 'cover', text: '', size: 12,
-    color: '#000000', bg: '#ffffff', _eraseRestored: true,
+    color: '#000000', bg: '#ffffff', _eraseRestored: true, _eraseCover: true,
     x: r.x - 1, y: r.y - 1, w: r.w + 2, h: r.h + 2 };
 }
 function leaveRestoredCover(page, a) {
@@ -3821,7 +3850,9 @@ function drawDataUrlRect(ctx, dataUrl, r) {
   let img = imgCache.get(dataUrl);
   if (!img) {
     img = new Image();
-    img.onload = () => drawOverlay();
+    /* #490 載入完成要刷新所有檢視面，舊版只畫單頁，連續/雙頁
+       的刪除遮蓋要等定時器才出現，原圖殘影停留。 */
+    img.onload = () => refreshAnnSurfaces();
     img.src = dataUrl;
     imgCache.set(dataUrl, img);
   }
@@ -3838,7 +3869,7 @@ function drawImageAnn(ctx, a, rotRad) {
   let img = imgCache.get(a.dataUrl);
   if (!img) {
     img = new Image();
-    img.onload = () => drawOverlay();
+    img.onload = () => refreshAnnSurfaces(); // #490 同上
     img.src = a.dataUrl;
     imgCache.set(a.dataUrl, img);
   }
@@ -4744,6 +4775,7 @@ function buildAnnotList() {
   let total = 0;
   pages.forEach((pg, pi) => {
     pg.anns.forEach(a => {
+      if (isEraseCoverAnn(a)) return; // #490 內部遮蓋不進清單
       total++;
       const div = document.createElement('div');
       div.className = 'annot-item';
@@ -4754,8 +4786,13 @@ function buildAnnotList() {
       del.addEventListener('click', e => {
         e.stopPropagation(); pushHistory();
         pg.anns = pg.anns.filter(x => x.id !== a.id);
+        /* #490 清單刪除既有圖片也要留擦除遮蓋，舊版只留還原
+           圖章/表格 cover，圖片刪掉原圖立刻復活、框還在。 */
+        leaveImageCover(pg, a);
         leaveRestoredCover(pg, a);
-        buildAnnotList(); drawOverlay();
+        if (selectedId === a.id) selectedId = null;
+        multiSel.delete(a.id);
+        buildAnnotList(); updateProps(); refreshAnnSurfaces();
       });
       div.appendChild(del);
       div.addEventListener('click', async () => { await goPage(pi); selectedId = a.id; drawOverlay(); updateProps(); });
@@ -4775,7 +4812,7 @@ function selectedAnn() {
     return teEd.draftAnn;
   for (const pg of pages) {
     const found = (pg.anns || []).find(a => a.id === selectedId);
-    if (found) return found;
+    if (found) return isEraseCoverAnn(found) ? null : found;
   }
   return null;
 }
@@ -5633,6 +5670,7 @@ function annPageIndex(id) {
 function hitTest(px, py) {
   const anns = curPage().anns;
   for (let i = anns.length - 1; i >= 0; i--) {
+    if (isEraseCoverAnn(anns[i])) continue; // #490 擦除遮蓋不可選
     const b = annBBox(anns[i]);
     if (px >= b.x - 3 && px <= b.x + b.w + 3 && py >= b.y - 3 && py <= b.y + b.h + 3) return anns[i];
   }
@@ -7817,18 +7855,18 @@ async function deleteSelected() {
     if (!wasAnn) {
       const nBorder = await deleteLegacyStampBorders(
         draftPage, draftRect, draftText);
-      if (nBorder) {
-        drawOverlay();
+      if (nBorder)
         status('圖章已刪除（文字與邊框整顆移除），存檔時真移除；Ctrl+Z 可復原');
-      }
     }
+    refreshAnnSurfaces(); // #490 草稿刪除也同步清所有檢視面殘框
     return;
   }
   const ids = new Set(multiSel);
   if (selectedId != null) ids.add(selectedId);
   const targets = [];
   pages.forEach((pg, pi) => (pg.anns || []).forEach(a => {
-    if (ids.has(a.id)) targets.push({ ann: a, pageIdx: pi });
+    if (ids.has(a.id) && !isEraseCoverAnn(a))
+      targets.push({ ann: a, pageIdx: pi });
   }));
   if (!targets.length && !selectedVectors.length) {
     status('請先用「選取」點選一個註解'); return;
@@ -7856,6 +7894,7 @@ async function deleteSelected() {
         { x: ann.x, y: ann.y, w: ann.w, h: ann.h };
       const origText = ann.text || '';
       ann.text = '';
+      ann._eraseCover = true; // #490 空擦除區塊不可再被選出大框
       nAnn++;
       nBorder += await deleteLegacyStampBorders(pageIdx, rect, origText);
       continue;
@@ -7867,8 +7906,11 @@ async function deleteSelected() {
   }
   selectedId = null; multiSel.clear();
   setVectorSelection([]);
-  drawOverlay(); buildAnnotList(); buildFormPanel(); updateProps();
-  if (viewMode !== 'single') renderSecondPage();
+  buildAnnotList(); buildFormPanel(); updateProps();
+  /* #490 同步刷新單頁/雙頁/分割/連續 overlay 與控制點：
+     舊版只畫單頁＋非同步重渲染右頁，連續模式原圖與選取框
+     殘留到定時器才消失，看起來像刪除沒生效。 */
+  refreshAnnSurfaces();
   status(nBorder
     ? '圖章已刪除（文字與邊框整顆移除），存檔時真移除；Ctrl+Z 可復原'
     : '已刪除 ' + (nAnn + nVec) + ' 個物件' +
@@ -13035,7 +13077,7 @@ window.AppBridge = {
   get multiSel() { return multiSel; },
   get undoStack() { return undoStack; },
   get actions() { return actions; },
-  deleteSelected, updateProps, applyArrowStyle: (v) => setArrowStyle(v),
+  deleteSelected, isEraseCoverAnn, refreshAnnSurfaces, updateProps, applyArrowStyle: (v) => setArrowStyle(v),
   pageText, ocrItemsForExport, pdfToView, viewToPdf, getTextLines, buildTextLines, clearTextSelection, selectAllText,
   caretFromPoint, selectionFromCarets, selectionAcrossPages, setTextSelection,
   get selection() { return selection; },
