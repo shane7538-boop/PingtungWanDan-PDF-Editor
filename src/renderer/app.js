@@ -3173,7 +3173,7 @@ function drawAnn(ctx, a) {
   ctx.globalAlpha = a.opacity == null ? 1 : a.opacity;
   ctx.strokeStyle = a.color || '#d32f2f';
   ctx.fillStyle = a.color || '#d32f2f';
-  ctx.lineWidth = (a.lineWidth || 2) * Math.max(scale, 0.6);
+  ctx.lineWidth = (a.lineWidth || 2) * scale; /* #489 低縮放不墊粗，否則線身比箭頭頭幾何粗、端角凸出 */
   if (a.dashed && ['rect','ellipse','polygon','polyline','cloud','line','arrow','freehand'].includes(a.type))
     ctx.setLineDash([7 * scale, 5 * scale]); // #92 虛線（匯出同步分段繪製）
   const poly = (pts, fill, alpha) => {
@@ -3256,7 +3256,9 @@ function drawAnn(ctx, a) {
         ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
       } else {
         const ux = Math.cos(ang), uy = Math.sin(ang), nx = -uy, ny = ux;
-        const pts = [tip, [cx + nx * r * 0.75, cy + ny * r * 0.75],
+        /* #489 描邊圓角半徑半線寬：尖端頂點內縮半線寬，描邊外緣剛好到尖端 */
+        const vt = [tip[0] - ux * ctx.lineWidth / 2, tip[1] - uy * ctx.lineWidth / 2];
+        const pts = [vt, [cx + nx * r * 0.75, cy + ny * r * 0.75],
           [tip[0] - ux * head, tip[1] - uy * head],
           [cx - nx * r * 0.75, cy - ny * r * 0.75]];
         pts.forEach((q, i) => i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]));
@@ -3268,14 +3270,18 @@ function drawAnn(ctx, a) {
                 tip[1] - head * Math.sin(ang - Math.PI / 6)];
     const p2 = [tip[0] - head * Math.cos(ang + Math.PI / 6),
                 tip[1] - head * Math.sin(ang + Math.PI / 6)];
+    /* #489 空心/開放描邊圓角半徑半線寬：頂點內縮半線寬，外緣剛好到尖端 */
+    const vt = (style === 'open' || style === 'hollow')
+      ? [tip[0] - Math.cos(ang) * ctx.lineWidth / 2,
+         tip[1] - Math.sin(ang) * ctx.lineWidth / 2] : tip;
     if (style === 'open') {
       ctx.beginPath();
-      ctx.moveTo(p1[0], p1[1]); ctx.lineTo(tip[0], tip[1]); ctx.lineTo(p2[0], p2[1]);
+      ctx.moveTo(p1[0], p1[1]); ctx.lineTo(vt[0], vt[1]); ctx.lineTo(p2[0], p2[1]);
       ctx.stroke();
       return;
     }
     ctx.beginPath();
-    ctx.moveTo(tip[0], tip[1]); ctx.lineTo(p1[0], p1[1]); ctx.lineTo(p2[0], p2[1]);
+    ctx.moveTo(vt[0], vt[1]); ctx.lineTo(p1[0], p1[1]); ctx.lineTo(p2[0], p2[1]);
     ctx.closePath();
     if (style === 'hollow') {
       if (a.fill) {
@@ -3408,7 +3414,8 @@ function drawAnn(ctx, a) {
           [v0[0] + nx * sw, v0[1] + ny * sw],
           [base[0] + nx * sw, base[1] + ny * sw],
           [base[0] + nx * hw, base[1] + ny * hw],
-          v1,
+          /* #489 描邊圓角半徑半線寬：尖端頂點內縮半線寬 */
+          [v1[0] - ux * ctx.lineWidth / 2, v1[1] - uy * ctx.lineWidth / 2],
           [base[0] - nx * hw, base[1] - ny * hw],
           [base[0] - nx * sw, base[1] - ny * sw],
           [v0[0] - nx * sw, v0[1] - ny * sw]

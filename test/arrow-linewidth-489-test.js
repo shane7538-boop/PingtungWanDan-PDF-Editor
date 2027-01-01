@@ -158,6 +158,16 @@ function segments(content) {
     const c = await contentOf({ ...base, arrowStyle: style });
     check(`存檔 ${style} 描邊圓角接合（1 j）`, c.includes('\n1 j\n'));
   }
+  /* 描邊樣式尖端頂點內縮：圓角描邊外緣剛好到尖端(400)，不凸出。
+     hollow/open/thick 內縮半線寬 7.25 → 392.75；diamond 描邊 lw*0.6
+     內縮 0.3lw=4.35 → 395.65。路徑裡不得出現尖端座標 400 作為頂點。 */
+  for (const [style, vx] of [['hollow','392.75'],['open','392.75'],
+                             ['thick','392.75'],['diamond','395.65']]) {
+    const c = await contentOf({ ...base, arrowStyle: style });
+    check(`存檔 ${style} 尖端頂點內縮至 ${vx}`,
+      c.includes(vx) && !/(^|\s)400(\.0+)?\s+-?600/.test(c),
+      'hasVx=' + c.includes(vx));
+  }
   /* 斜向箭頭存檔回縮（45 度） */
   {
     const ann = { ...base, arrowStyle: 'solid', points: [[100, 400], [400, 700]] };

@@ -210,7 +210,9 @@
       return;
     }
     var ux = Math.cos(ang), uy = Math.sin(ang), nx = -uy, ny = ux;
-    var pts = [tip, [cx + nx * r * 0.75, cy + ny * r * 0.75],
+    /* #489 描邊(borderWidth=lw*0.6)圓角半徑 0.3lw：尖端頂點內縮 0.3lw */
+    var vt = [tip[0] - ux * lw * 0.3, tip[1] - uy * lw * 0.3];
+    var pts = [vt, [cx + nx * r * 0.75, cy + ny * r * 0.75],
       [tip[0] - ux * head, tip[1] - uy * head],
       [cx - nx * r * 0.75, cy - ny * r * 0.75]];
     if (page.drawSvgPath) {
@@ -234,15 +236,20 @@
               tip[1] - head * Math.sin(ang - Math.PI / 6)];
     var q2 = [tip[0] - head * Math.cos(ang + Math.PI / 6),
               tip[1] - head * Math.sin(ang + Math.PI / 6)];
+    /* #489 開放箭頭改單一路徑描邊圓角接合，頂點內縮半線寬，
+       描邊外緣剛好到尖端（兩段 drawLine 平端點端角會凸出） */
+    var vt = (style === 'open' || style === 'hollow')
+      ? [tip[0] - Math.cos(ang) * lw / 2, tip[1] - Math.sin(ang) * lw / 2] : tip;
     if (style === 'open') {
-      page.drawLine({ start: { x: q1[0], y: q1[1] }, end: { x: tip[0], y: tip[1] },
-        thickness: lw, color: color, opacity: op });
-      page.drawLine({ start: { x: q2[0], y: q2[1] }, end: { x: tip[0], y: tip[1] },
-        thickness: lw, color: color, opacity: op });
+      if (page.drawSvgPath) drawRoundJoin(page, PDFLib, function () {
+        page.drawSvgPath('M' + q1[0] + ' ' + (-q1[1]) + ' L' + vt[0] + ' ' + (-vt[1]) +
+          ' L' + q2[0] + ' ' + (-q2[1]),
+          { x: 0, y: 0, borderColor: color, borderWidth: lw, borderOpacity: op, opacity: 0 });
+      });
       return;
     }
     if (page.drawSvgPath) {
-      var hp = 'M' + tip[0] + ' ' + (-tip[1]) + ' L' + q1[0] + ' ' + (-q1[1]) +
+      var hp = 'M' + vt[0] + ' ' + (-vt[1]) + ' L' + q1[0] + ' ' + (-q1[1]) +
         ' L' + q2[0] + ' ' + (-q2[1]) + ' Z';
       if (style === 'hollow') {
         drawRoundJoin(page, PDFLib, function () {
@@ -478,15 +485,19 @@
                     tip[1] - head * Math.sin(a - Math.PI / 6)];
           var q2 = [tip[0] - head * Math.cos(a + Math.PI / 6),
                     tip[1] - head * Math.sin(a + Math.PI / 6)];
+          /* #489 開放箭頭單一路徑描邊圓角，頂點內縮半線寬到尖端為止 */
+          var vt = (style === 'open' || style === 'hollow')
+            ? [tip[0] - Math.cos(a) * lw / 2, tip[1] - Math.sin(a) * lw / 2] : tip;
           if (style === 'open') {
-            page.drawLine({ start: { x: q1[0], y: q1[1] }, end: { x: tip[0], y: tip[1] },
-              thickness: lw, color: color, opacity: op });
-            page.drawLine({ start: { x: q2[0], y: q2[1] }, end: { x: tip[0], y: tip[1] },
-              thickness: lw, color: color, opacity: op });
+            if (page.drawSvgPath) drawRoundJoin(page, PDFLib, function () {
+              page.drawSvgPath('M' + q1[0] + ' ' + (-q1[1]) + ' L' + vt[0] + ' ' + (-vt[1]) +
+                ' L' + q2[0] + ' ' + (-q2[1]),
+                { x: 0, y: 0, borderColor: color, borderWidth: lw, borderOpacity: op, opacity: 0 });
+            });
             return;
           }
           if (page.drawSvgPath) {
-            var hp = 'M' + tip[0] + ' ' + (-tip[1]) + ' L' + q1[0] + ' ' + (-q1[1]) +
+            var hp = 'M' + vt[0] + ' ' + (-vt[1]) + ' L' + q1[0] + ' ' + (-q1[1]) +
               ' L' + q2[0] + ' ' + (-q2[1]) + ' Z';
             if (style === 'hollow') {
               drawRoundJoin(page, PDFLib, function () {
@@ -509,7 +520,9 @@
           var bx = p[1][0] - ux * headLen, by = p[1][1] - uy * headLen;
           var tpts = [
             [p[0][0] + nx * sw, p[0][1] + ny * sw], [bx + nx * sw, by + ny * sw],
-            [bx + nx * hw, by + ny * hw], p[1],
+            [bx + nx * hw, by + ny * hw],
+            /* #489 描邊圓角半徑半線寬：尖端頂點內縮半線寬 */
+            [p[1][0] - ux * lw / 2, p[1][1] - uy * lw / 2],
             [bx - nx * hw, by - ny * hw], [bx - nx * sw, by - ny * sw],
             [p[0][0] - nx * sw, p[0][1] - ny * sw]
           ];

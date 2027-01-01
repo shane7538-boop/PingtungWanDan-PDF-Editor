@@ -577,7 +577,9 @@
       if (style === 'dot') { c.arc(cx, cy, r, 0, Math.PI * 2); c.fill(); }
       else {
         var ux = Math.cos(ang), uy = Math.sin(ang), nx = -uy, ny = ux;
-        var pts = [[tipX, tipY], [cx + nx * r * 0.75, cy + ny * r * 0.75],
+        /* #489 描邊圓角半徑半線寬：尖端頂點內縮半線寬 */
+        var vt = [tipX - ux * lineWidthVal() / 2, tipY - uy * lineWidthVal() / 2];
+        var pts = [vt, [cx + nx * r * 0.75, cy + ny * r * 0.75],
           [tipX - ux * head, tipY - uy * head],
           [cx - nx * r * 0.75, cy - ny * r * 0.75]];
         pts.forEach(function (q, i) { i ? c.lineTo(q[0], q[1]) : c.moveTo(q[0], q[1]); });
@@ -590,14 +592,18 @@
     var p2x = tipX - head * Math.cos(ang + Math.PI / 6);
     var p2y = tipY - head * Math.sin(ang + Math.PI / 6);
     var f = fillStyle();
+    /* #489 空心/開放描邊頂點內縮半線寬，外緣剛好到尖端 */
+    var vt = (style === 'open' || style === 'hollow')
+      ? [tipX - Math.cos(ang) * lineWidthVal() / 2,
+         tipY - Math.sin(ang) * lineWidthVal() / 2] : [tipX, tipY];
     if (style === 'open') {
       c.beginPath();
-      c.moveTo(p1x, p1y); c.lineTo(tipX, tipY); c.lineTo(p2x, p2y);
+      c.moveTo(p1x, p1y); c.lineTo(vt[0], vt[1]); c.lineTo(p2x, p2y);
       c.stroke();
       return;
     }
     c.beginPath();
-    c.moveTo(tipX, tipY); c.lineTo(p1x, p1y); c.lineTo(p2x, p2y);
+    c.moveTo(vt[0], vt[1]); c.lineTo(p1x, p1y); c.lineTo(p2x, p2y);
     c.closePath();
     if (style === 'hollow') {
       if (f.on) {
@@ -648,7 +654,9 @@
         var bx = x1 - ux * headLen, by = y1 - uy * headLen;
         var pts = [
           [x0 + nx * sw, y0 + ny * sw], [bx + nx * sw, by + ny * sw],
-          [bx + nx * hw, by + ny * hw], [x1, y1],
+          [bx + nx * hw, by + ny * hw],
+          /* #489 描邊圓角半徑半線寬：尖端頂點內縮半線寬 */
+          [x1 - ux * lineWidthVal() / 2, y1 - uy * lineWidthVal() / 2],
           [bx - nx * hw, by - ny * hw], [bx - nx * sw, by - ny * sw],
           [x0 - nx * sw, y0 - ny * sw]
         ];
