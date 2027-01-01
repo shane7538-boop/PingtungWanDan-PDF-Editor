@@ -987,7 +987,119 @@
       textColor: orig || contrastTextColor(bg),
       colorFallback: !orig };
   }
+  /* #479 線上翻譯（Google/Bing）批次節流＋失敗退避重試。
+     真因：翻譯取代 124 段逐段連續送 Google，106 段回 500 被限流。
+     逐段間隔送出（預設 350ms，124 段約多 43 秒，換取不被限流）、
+     失敗指數退避自動重試（預設最多重試 3 次，1s→2s→4s＋抖動，
+     上限 15s）；仍失敗只標該段，介面提供「重試失敗段」只重跑
+     失敗段。金鑰錯誤（401）等不可重試錯誤直接標失敗，不空轉。 */
+  var ONLINE_TRANSLATE_DEFAULTS = {
+    intervalMs: 350, maxRetries: 3, baseDelayMs: 1000, maxDelayMs: 15000
+  };
+  function translateErrorStatus(err) {
+    if (err && typeof err.status === 'number') return err.status;
+    var m = String((err && err.message) || err || '')
+      .match(/(?:回應|HTTP|status)\s*[:：]?\s*(\d{3})/i);
+    return m ? Number(m[1]) : 0;
+  }
+  function isRetryableTranslateError(err) {
+    var status = translateErrorStatus(err);
+    /* Azure 官方 401/403 是金鑰或 region 不對，重試不會自己好，
+       直接標失敗不空轉退避；免金鑰網頁端點 403 可能是限流/
+       驗證碼，仍可退避重試。 */
+    if ((status === 401 || status === 403) &&
+        /Azure 官方/.test(String((err && err.message) || err || '')))
+      return false;
+    if (status) return [403, 408, 425, 429, 500, 502, 503, 504]
+      .indexOf(status) >= 0;
+    var msg = String((err && err.message) || err || '');
+    return /連線失敗|逾時|timeout|timed out|network|fetch failed|ECONN|ENOTFOUND|EAI_AGAIN|socket|沒有回傳譯文|格式異常|驗證碼|captcha/i
+      .test(msg);
+  }
+  function translateBackoffDelay(attempt, opts, randomFn) {
+    var o = Object.assign({}, ONLINE_TRANSLATE_DEFAULTS, opts || {});
+    var base = Math.min(o.maxDelayMs,
+      o.baseDelayMs * Math.pow(2, Math.max(0, attempt)));
+    var jitter = Math.floor((randomFn || Math.random)() * 250);
+    return Math.min(o.maxDelayMs, base + jitter);
+  }
+  /* items 任意陣列；translateOne(item, index) 回譯文（或 {text}）；
+     opts: intervalMs/maxRetries/baseDelayMs/maxDelayMs/sleep/
+     isCancelled/onProgress({index,total,ok,failed,attempt,retryInMs,error})。
+     回 {results:[{ok,text,error,attempts}], okCount, failedCount, cancelled}，
+     results 與 items 同序，取消後未處理段 ok=false、error='cancelled'、
+     attempts=0，呼叫端據此保留未處理段。 */
+  async function runThrottledTranslate(items, translateOne, opts) {
+    var o = Object.assign({}, ONLINE_TRANSLATE_DEFAULTS, opts || {});
+    var sleep = o.sleep || function (ms) {
+      return new Promise(function (r) { setTimeout(r, ms); });
+    };
+    /* 取消時不用等完整段間隔/退避才停：預設 sleep 切小段
+       輪詢取消旗標（自訂 sleep 的測試路徑維持單次呼叫）。
+       進行中的單次請求仍等它回來或逾時，無法中途中止。 */
+    async function sleepCancellable(ms) {
+      if (!o.isCancelled || o.sleep) { await sleep(ms); return; }
+      var end = Date.now() + ms;
+      while (Date.now() < end) {
+        if (o.isCancelled()) return;
+        await sleep(Math.min(100, end - Date.now()));
+      }
+    }
+    var list = items || [];
+    var results = new Array(list.length);
+    var okCount = 0, failedCount = 0, cancelled = false;
+    for (var i = 0; i < list.length; i++) {
+      if (o.isCancelled && o.isCancelled()) { cancelled = true; break; }
+      if (i > 0 && o.intervalMs > 0) await sleepCancellable(o.intervalMs);
+      if (o.isCancelled && o.isCancelled()) { cancelled = true; break; }
+      var attempts = 0, lastErr = null, text = '';
+      while (attempts <= o.maxRetries) {
+        attempts++;
+        try {
+          var r = await translateOne(list[i], i);
+          text = typeof r === 'string' ? r
+            : String((r && r.text) || '');
+          if (!text.trim()) throw new Error('沒有回傳譯文');
+          lastErr = null;
+          break;
+        } catch (e) {
+          lastErr = e;
+          if (attempts > o.maxRetries ||
+              !isRetryableTranslateError(e) ||
+              (o.isCancelled && o.isCancelled())) break;
+          var delay = translateBackoffDelay(attempts - 1, o, o.random);
+          if (o.onProgress) o.onProgress({ index: i, total: list.length,
+            ok: okCount, failed: failedCount, attempt: attempts,
+            retryInMs: delay, error: e });
+          await sleepCancellable(delay);
+          if (o.isCancelled && o.isCancelled()) break;
+        }
+      }
+      if (lastErr) {
+        failedCount++;
+        results[i] = { ok: false, text: '', attempts: attempts,
+          error: String((lastErr && lastErr.message) || lastErr) };
+      } else {
+        okCount++;
+        results[i] = { ok: true, text: text.trim(), attempts: attempts,
+          error: '' };
+      }
+      if (o.onProgress) o.onProgress({ index: i, total: list.length,
+        ok: okCount, failed: failedCount, attempt: attempts,
+        done: okCount + failedCount });
+    }
+    for (var j = 0; j < list.length; j++)
+      if (!results[j]) results[j] = { ok: false, text: '', attempts: 0,
+        error: 'cancelled' };
+    return { results: results, okCount: okCount,
+      failedCount: failedCount, cancelled: cancelled };
+  }
   var api = {
+    ONLINE_TRANSLATE_DEFAULTS: ONLINE_TRANSLATE_DEFAULTS,
+    translateErrorStatus: translateErrorStatus,
+    isRetryableTranslateError: isRetryableTranslateError,
+    translateBackoffDelay: translateBackoffDelay,
+    runThrottledTranslate: runThrottledTranslate,
     pickBackgroundColor: pickBackgroundColor,
     pickOriginalTextColor: pickOriginalTextColor,
     pickTextAndBackgroundColors: pickTextAndBackgroundColors,

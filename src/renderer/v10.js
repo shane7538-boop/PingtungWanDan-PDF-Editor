@@ -163,8 +163,18 @@ aiPane.innerHTML =
   '<label><input type="radio" name="ai-translate-engine" value="ai" checked>' +
   '<span>AI 模型</span></label>' +
   '<label><input type="radio" name="ai-translate-engine" value="google">' +
-  '<span>Google 翻譯</span></label></div>' +
+  '<span>Google 翻譯</span></label>' +
+  '<label><input type="radio" name="ai-translate-engine" value="bing">' +
+  '<span>Microsoft Bing 翻譯</span></label></div>' +
   '<p class="hint" id="ai-google-note" hidden>Google 翻譯是免費線上服務、免金鑰；要翻譯的文字會送到 Google，機密文件請改用 AI 模型（本機）。</p>' +
+  '<p class="hint" id="ai-bing-note" hidden>Microsoft Bing 翻譯是免費線上服務；要翻譯的文字會送到 Microsoft，機密文件請改用 AI 模型（本機）。免金鑰走 Bing 網頁端點（非官方，可能限流或失效）；填 Azure 金鑰則走官方 API。</p>' +
+  '<div class="ai-bing-box" hidden>' +
+  '<div class="row"><label>Azure 金鑰（可選）</label>' +
+  '<input type="password" class="bing-key-input" id="ai-bing-key" style="flex:1;min-width:0" ' +
+  'placeholder="留空用免金鑰網頁端點（非官方）" autocomplete="off"></div>' +
+  '<div class="row"><label>Azure region（可選）</label>' +
+  '<input type="text" class="bing-region-input" id="ai-bing-region" style="flex:1;min-width:0" ' +
+  'placeholder="如 eastasia，全球資源可留空" autocomplete="off"></div></div>' +
   /* #470 原始語言自動偵測＋目標語言一起；按鈕/選單寬窄自動排列 */
   '<div class="ai-lang-pair">' +
   '<label class="ai-lang-field"><span>原始語言</span><select id="ai-source-lang">' +
@@ -594,7 +604,12 @@ $('#ai-source-lang').addEventListener('change', async (e) => {
    文字會送到 Google（介面明示），AI 則走使用者選的模型。 */
 function translateEngine() {
   const p = (B.store && B.store.prefs) || {};
-  return p.translateEngine === 'google' ? 'google' : 'ai';
+  return ['google', 'bing'].includes(p.translateEngine)
+    ? p.translateEngine : 'ai';
+}
+function bingCredentials() {
+  const p = (B.store && B.store.prefs) || {};
+  return { apiKey: p.bingApiKey || '', region: p.bingRegion || '' };
 }
 function syncTranslateEngineUI() {
   const eng = translateEngine();
@@ -605,41 +620,129 @@ function syncTranslateEngineUI() {
   if (note) note.hidden = eng !== 'google';
   const trNote = $('#ai-tr-google-note');
   if (trNote) trNote.hidden = eng !== 'google';
+  const bingNote = $('#ai-bing-note');
+  if (bingNote) bingNote.hidden = eng !== 'bing';
+  const trBingNote = $('#ai-tr-bing-note');
+  if (trBingNote) trBingNote.hidden = eng !== 'bing';
+  document.querySelectorAll('.ai-bing-box')
+    .forEach(el => { el.hidden = eng !== 'bing'; });
+  const cred = bingCredentials();
+  document.querySelectorAll('.bing-key-input').forEach(el => {
+    if (document.activeElement !== el && el.value !== cred.apiKey)
+      el.value = cred.apiKey;
+  });
+  document.querySelectorAll('.bing-region-input').forEach(el => {
+    if (document.activeElement !== el && el.value !== cred.region)
+      el.value = cred.region;
+  });
 }
 async function setTranslateEngine(eng) {
   B.store.prefs = B.store.prefs || {};
-  B.store.prefs.translateEngine = eng === 'google' ? 'google' : 'ai';
+  B.store.prefs.translateEngine =
+    ['google', 'bing'].includes(eng) ? eng : 'ai';
   syncTranslateEngineUI();
   await window.api.storeSet({ prefs: B.store.prefs });
   B.status('翻譯方式：' + (eng === 'google'
-    ? 'Google 翻譯（免費線上，文字會送到 Google）' : 'AI 模型'));
+    ? 'Google 翻譯（免費線上，文字會送到 Google）'
+    : eng === 'bing'
+      ? 'Microsoft Bing 翻譯（免費線上，文字會送到 Microsoft）'
+      : 'AI 模型'));
+}
+/* #479 Azure 金鑰/region 兩處欄位共用偏好；金鑰存檔時加密
+   （secret-store / Rust secrets 的 bingApiKey）。 */
+function bindBingCredentialInputs() {
+  document.querySelectorAll('.bing-key-input,.bing-region-input')
+    .forEach(el => {
+      if (el.dataset.bingBound) return;
+      el.dataset.bingBound = '1';
+      el.addEventListener('change', async () => {
+        B.store.prefs = B.store.prefs || {};
+        if (el.classList.contains('bing-key-input'))
+          B.store.prefs.bingApiKey = el.value.trim();
+        else B.store.prefs.bingRegion = el.value.trim();
+        syncTranslateEngineUI();
+        await window.api.storeSet({ prefs: B.store.prefs });
+        B.status(el.classList.contains('bing-key-input')
+          ? (el.value.trim()
+            ? '已儲存 Azure 金鑰，Bing 翻譯改走官方 API'
+            : '已清除 Azure 金鑰，Bing 翻譯改走免金鑰網頁端點（非官方）')
+          : '已儲存 Azure region');
+      });
+    });
 }
 document.querySelectorAll('input[name="ai-translate-engine"]')
   .forEach(r => r.addEventListener('change', () => {
     if (r.checked) setTranslateEngine(r.value);
   }));
-/* Google 翻譯逐段呼叫後端（Electron IPC / Tauri Rust），回形狀與
-   Llm.translate 對齊，runAi 共用顯示路徑。 */
-async function googleTranslateText(text, sourceLang, targetLang, onProgress) {
-  if (!window.api || !window.api.googleTranslate)
-    throw new Error('此版本不支援 Google 翻譯，請改用 AI 模型');
-  const chunks = Llm.chunkText(text, 1500);
-  const out = [];
+bindBingCredentialInputs();
+/* Google/Bing 線上翻譯逐段呼叫後端（Electron IPC / Tauri Rust），
+   回形狀與 Llm.translate 對齊，runAi 共用顯示路徑。#479 逐段
+   間隔＋失敗退避重試（runThrottledTranslate），避免連續請求
+   被限流整批失敗。 */
+async function onlineTranslateText(engine, text, sourceLang, targetLang,
+    onProgress) {
+  const isBing = engine === 'bing';
+  const label = isBing ? 'Microsoft Bing 翻譯' : 'Google 翻譯';
+  const call = window.api &&
+    (isBing ? window.api.bingTranslate : window.api.googleTranslate);
+  if (!call)
+    throw new Error('此版本不支援' + label + '，請改用 AI 模型');
+  const chunks = Llm.chunkText(text, isBing ? 900 : 1500);
   let detectedLang = 'auto';
-  for (let i = 0; i < chunks.length; i++) {
-    if (onProgress) onProgress({ stage: 'translate', index: i,
-      total: chunks.length,
-      message: 'Google 翻譯第 ' + (i + 1) + ' / ' + chunks.length + ' 段…' });
-    const r = await window.api.googleTranslate({ text: chunks[i],
-      source: sourceLang || 'auto', target: targetLang });
+  const translateOne = async (chunk) => {
+    const r = await call.call(window.api, { text: chunk,
+      source: sourceLang || 'auto', target: targetLang,
+      ...(isBing ? bingCredentials() : {}) });
     if (!r || !String(r.text || '').trim())
-      throw new Error('Google 翻譯沒有回傳譯文，請稍後再試或改用 AI 模型');
+      throw new Error(label + '沒有回傳譯文，請稍後再試或改用 AI 模型');
     if (detectedLang === 'auto' && r.detectedLang)
       detectedLang = r.detectedLang;
-    out.push(String(r.text).trim());
+    return String(r.text).trim();
+  };
+  const Core = window.TranslateReplaceCore;
+  let out;
+  if (Core && Core.runThrottledTranslate) {
+    const r = await Core.runThrottledTranslate(chunks, translateOne, {
+      onProgress: (p) => {
+        if (!onProgress) return;
+        onProgress({ stage: 'translate', index: p.index,
+          total: chunks.length,
+          message: p.retryInMs
+            ? label + '第 ' + (p.index + 1) + ' 段失敗，' +
+              Math.round(p.retryInMs / 100) / 10 + ' 秒後自動重試…'
+            : label + '第 ' + Math.min(p.index + 2, chunks.length) +
+              ' / ' + chunks.length + ' 段…' });
+      }
+    });
+    /* 部分段失敗（退避重試後仍失敗）不丟棄成功段：失敗段在
+       譯文中明示第幾段與原因，使用者可只補翻該段；全段失敗
+       才整體報錯。 */
+    const failedCount = r.results.filter(x => !x.ok).length;
+    if (failedCount === r.results.length)
+      throw new Error(r.results[0].error);
+    out = r.results.map((x, i) => x.ok ? x.text
+      : '（第 ' + (i + 1) + ' 段翻譯失敗：' + x.error + '）');
+    return { text: out.join('\n\n'), chunks: chunks.length,
+      backend: engine, detectedLang, failedChunks: failedCount };
+  } else {
+    out = [];
+    for (let i = 0; i < chunks.length; i++) {
+      if (onProgress) onProgress({ stage: 'translate', index: i,
+        total: chunks.length,
+        message: label + '第 ' + (i + 1) + ' / ' + chunks.length + ' 段…' });
+      out.push(await translateOne(chunks[i]));
+    }
   }
   return { text: out.join('\n\n'), chunks: chunks.length,
-    backend: 'google', detectedLang };
+    backend: engine, detectedLang };
+}
+async function googleTranslateText(text, sourceLang, targetLang, onProgress) {
+  return onlineTranslateText('google', text, sourceLang, targetLang,
+    onProgress);
+}
+async function bingTranslateText(text, sourceLang, targetLang, onProgress) {
+  return onlineTranslateText('bing', text, sourceLang, targetLang,
+    onProgress);
 }
 /* wang 2026-12-31：中間箭頭做成雙向 ⇄，點了直接交換原始/譯成語言；
    原始語言是自動偵測時，用偵測到的語言交換（貼上文字也可即時偵測）。
@@ -819,8 +922,9 @@ async function runAi(kind, scopeLabel, getText, opts) {
   if (langSel && langSel.value) cfg.targetLang = langSel.value;
   const srcSel = $('#ai-source-lang');
   if (srcSel && srcSel.value) cfg.sourceLang = srcSel.value;
-  const useGoogle = kind === 'translate' && translateEngine() === 'google';
-  const invalid = useGoogle ? '' : Llm.validateConfig(cfg);
+  const onlineEngine = kind === 'translate' &&
+    translateEngine() !== 'ai' ? translateEngine() : '';
+  const invalid = onlineEngine ? '' : Llm.validateConfig(cfg);
   openAiPane();
   if (invalid) {
     setResult('', kind === 'summarize' ? 'AI 總結' : 'AI 翻譯');
@@ -858,9 +962,9 @@ async function runAi(kind, scopeLabel, getText, opts) {
     }
     const r = kind === 'summarize'
       ? await Llm.summarize(text, cfg, fn, onProgress, onDelta)
-      : useGoogle
-        ? await googleTranslateText(text, cfg.sourceLang, cfg.targetLang,
-            onProgress)
+      : onlineEngine
+        ? await onlineTranslateText(onlineEngine, text, cfg.sourceLang,
+            cfg.targetLang, onProgress)
         : await Llm.translate(text, cfg, fn, onProgress, onDelta);
     setResult(r.text + searchNote, title);
     updateEngineLabel(r.backend);
@@ -871,8 +975,13 @@ async function runAi(kind, scopeLabel, getText, opts) {
         ' → 譯成' + Llm.languageLabel(cfg.targetLang);
     }
     setProgress('完成：' + title + '，共 ' + r.chunks + ' 段，引擎 ' +
-      (useGoogle ? 'Google 翻譯（免費線上）' : engineDescription(cfg)) +
-      (useGoogle ? '。' : '，傳輸 ' +
+      (onlineEngine === 'google' ? 'Google 翻譯（免費線上）'
+        : onlineEngine === 'bing'
+          ? 'Microsoft Bing 翻譯（免費線上）'
+          : engineDescription(cfg)) +
+      (r.failedChunks ? '，其中 ' + r.failedChunks +
+        ' 段翻譯失敗（已在譯文中標示，成功段保留）' : '') +
+      (onlineEngine ? '。' : '，傳輸 ' +
         (r.backend === 'rust' ? 'Rust 後端' : 'JS（Electron 主程序）') + '。'));
   } catch (e) {
     setProgress('AI 處理失敗：' + Llm.redactKey(errText(e), cfg.apiKey));
@@ -1443,6 +1552,8 @@ window.addEventListener('pdf-doc-changed', (e) => {
 setTimeout(refreshEngineLabel, 600);
 window.V10UI = { openAiPane, runAi, llmConfig, chatFn, refreshEngineLabel, sendChat, showAiTab,
   translateEngine, setTranslateEngine, syncTranslateEngineUI, googleTranslateText,
+  bingTranslateText, onlineTranslateText, bingCredentials,
+  bindBingCredentialInputs,
   visionCapability, visionPageImages,
   get chatHistory() { return chatHistory; }, pagesTextInfo,
   _test: { errText, needsVcHelp, VC_REDIST_URL, showAiVcHelp } };

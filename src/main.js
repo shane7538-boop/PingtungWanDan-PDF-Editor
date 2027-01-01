@@ -8,7 +8,7 @@ let win = null;
 function createWindow() {
   win = new BrowserWindow({
     width: 1500, height: 950, minWidth: 1024, minHeight: 640,
-    title: 'PWD-Editor v12.10.47',
+    title: 'PWD-Editor v12.10.48',
     // Windows 工作列/標題列圖示：明確指定，避免退回通用視窗圖示
     icon: path.join(__dirname, '..', 'src-tauri', 'icons', 'icon.png'),
     skipTaskbar: false,
@@ -200,6 +200,14 @@ ipcMain.handle('google-translate', async (_e, opts) => {
   const { translateGoogle } = require('./google-translate.js');
   return translateGoogle(opts && opts.text, opts && opts.source,
     opts && opts.target);
+});
+/* #479 Microsoft Bing 翻譯：沒填金鑰走 Bing 網頁端點（非官方），
+   填了 Azure 金鑰走官方 API；主機固定於 bing-translate.js。 */
+ipcMain.handle('bing-translate', async (_e, opts) => {
+  const { translateBing } = require('./bing-translate.js');
+  return translateBing(opts && opts.text, opts && opts.source,
+    opts && opts.target,
+    { apiKey: opts && opts.apiKey, region: opts && opts.region });
 });
 ipcMain.handle('web-search', async (_e, opts) => {
   const { searchWeb } = require('./web-search.js');

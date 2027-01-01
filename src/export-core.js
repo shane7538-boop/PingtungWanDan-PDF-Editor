@@ -29,6 +29,39 @@
     var ic = imageCore();
     return !!(ic && ic.isUneditedImageEdit && ic.isUneditedImageEdit(ann));
   }
+  /* #472 圖章物件往返：圖章畫進頁面內容（文字＋向量邊框）後，
+     重開只剩一般文字/線條，選取/編輯註解/右鍵都找不到物件、
+     刪除走向量路徑刪 0 個。比照 #435 表格，圖章資料另存
+     PieceInfo，重開還原成 stamp 註解整顆選取/移動/刪除；
+     未修改不重畫（來源內容已有），已修改/刪除真擦舊文字與邊框。 */
+  var STAMP_FIELDS = ['text', 'dataUrl', 'x', 'y', 'w', 'h', 'size',
+    'color', 'bg', 'borderColor', 'borderStyle', 'shape', 'lineWidth',
+    'opacity', 'bold', 'italic', 'fontFamily', 'textColor', 'blendMode',
+    'stampId', 'rotation'];
+  function serializeStamp(ann) {
+    var out = { type: 'stamp' };
+    STAMP_FIELDS.forEach(function (k) {
+      if (ann && ann[k] !== undefined) out[k] = ann[k];
+    });
+    return out;
+  }
+  function stampDataEquals(ann, data) {
+    if (!ann || !data) return false;
+    return JSON.stringify(serializeStamp(ann)) ===
+      JSON.stringify(serializeStamp(data));
+  }
+  function validStampData(a) {
+    if (!a || a.type !== 'stamp') return false;
+    if (![a.x, a.y, a.w, a.h].every(function (v) {
+      return typeof v === 'number' && isFinite(v);
+    })) return false;
+    if (!(a.w > 0 && a.h > 0 && a.w < 10000 && a.h < 10000)) return false;
+    if (a.text != null && typeof a.text !== 'string') return false;
+    if (a.dataUrl != null &&
+        !/^data:image\/(png|jpe?g);base64,/.test(String(a.dataUrl)))
+      return false;
+    return !!(a.text || a.dataUrl);
+  }
 
   function hexToRgb(PDFLib, hex) {
     if (!/^#?[0-9a-f]{3}([0-9a-f]{3})?$/i.test(String(hex || ''))) return PDFLib.rgb(1, 1, 1);
@@ -260,7 +293,11 @@
           { bold: ann.bold, italic: ann.italic, underline: ann.underline, align: ann.align, lineSpacing: ann.lineSpacing || ann.lineHeight, bg: ann.bg, borderColor: ann.borderColor, borderWidth: ann.lineWidth, opacity: op });
         break;
       case 'cover':
-        if (ann.preserveBackground && ctx.erased) {
+        if (ann._eraseRestored && ctx.erased) {
+          /* #472 刪還原圖章/表格：舊文字與邊框已真移除，
+             不再貼白塊，原底色與底下內容保留。真刪不到
+             （圖片圖章/表單物件內）才落到下方白底遮蓋。 */
+        } else if (ann.preserveBackground && ctx.erased) {
           // 底色保留：真刪除後不畫底，原底色/分隔線/圖片保留
           if (borderHex(ann)) page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h,
             borderColor: hexToRgb(PDFLib, ann.borderColor), borderWidth: ann.lineWidth || 1, opacity: 0, borderOpacity: op });
@@ -651,6 +688,17 @@
         break;
       }
       case 'stamp': {
+        /* #472 重開還原且未修改：來源頁內容已有同一顆圖章，
+           不重畫避免疊字/邊框變粗；已修改先擦舊處（trueRewrite
+           真刪文字＋邊框），真刪不到才白底遮舊圖章再畫新的。 */
+        if (ann._restoredData && stampDataEquals(ann, ann._restoredData))
+          break;
+        if (ann._restoredRect && !ctx.erased) {
+          var srr = ann._restoredRect;
+          page.drawRectangle({ x: srr.x - 1, y: srr.y - 1,
+            width: srr.w + 2, height: srr.h + 2,
+            color: PDFLib.rgb(1, 1, 1), opacity: op });
+        }
         if (ann.dataUrl) {
           var sb = dataUrlToBytes(ann.dataUrl);
           var simg = /image\/png/.test(ann.dataUrl) ? await doc.embedPng(sb) : await doc.embedJpg(sb);
@@ -1410,20 +1458,44 @@
       .replace(/\{n\}/g, String(pageNo).padStart((extra && extra.pad) || 1, '0'))
       .replace(/\{date\}/g, new Date().toLocaleDateString('zh-TW'));
   }
+  /* #473 浮水印適用頁：pages（明確頁清單，如 [1,3,5]）優先，
+     舊資料只有 range [起,訖] 時沿用連續範圍；都沒有＝全部頁。
+     pages 為空清單＝範圍清空/無效，沒有任何頁適用，不可落回全部頁
+     （Egg W 複驗：範圍打錯字曾靜默套用到全部頁）。
+     畫面預覽與存檔寫入共用同一判斷，預覽才不會騙人。 */
+  function watermarkApplies(wm, pageNo) {
+    if (!wm || !wm.text) return false;
+    if (Array.isArray(wm.pages)) return wm.pages.indexOf(pageNo) >= 0;
+    return inRange(wm.range, pageNo);
+  }
+  /* #473 浮水印中心點（PDF pt，左下原點）：預覽與寫入共用同一組座標。
+     平鋪格點沿用既有間距（x 自 120 起每 320、y 自 80 起每 220）。 */
+  function watermarkCenters(wm, pageW, pageH) {
+    if (!wm || !wm.tile) return [[pageW / 2, pageH / 2]];
+    var pts = [];
+    for (var yy = 80; yy < pageH; yy += 220)
+      for (var xx = 120; xx < pageW; xx += 320) pts.push([xx, yy]);
+    return pts.length ? pts : [[pageW / 2, pageH / 2]];
+  }
   function drawWatermark(page, font, PDFLib, wm, pageNo, total) {
     var size = page.getSize();
     var text = formatPageText(wm.text, pageNo, total);
-    var fs = wm.size || 48;
+    var fs = Math.min(500, Math.max(1, wm.size || 48));
     var tw = font.widthOfTextAtSize(text, fs);
-    var op = wm.opacity == null ? 0.18 : wm.opacity;
+    var op = Math.min(1, Math.max(0, wm.opacity == null ? 0.18 : wm.opacity));
     var color = hexToRgb(PDFLib, wm.color || '#888888');
-    var draw = function (cx, cy) {
-      page.drawText(text, { x: cx - tw / 2, y: cy, size: fs, font: font, color: color, opacity: op,
-        rotate: PDFLib.degrees(wm.rotation == null ? 45 : wm.rotation) });
-    };
-    if (wm.tile) {
-      for (var yy = 80; yy < size.height; yy += 220) for (var xx = 120; xx < size.width; xx += 320) draw(xx, yy);
-    } else draw(size.width / 2, size.height / 2);
+    var rot = wm.rotation == null ? 45 : wm.rotation;
+    var rad = rot * Math.PI / 180, cos = Math.cos(rad), sin = Math.sin(rad);
+    /* 以文字中心為旋轉軸置於中心點（舊版以左端基線為軸，45 度時
+       整段偏離中心，與畫面預覽對不起來 #473）。基線下移約 0.35em
+       使字身垂直置中，與預覽 textBaseline=middle 一致。 */
+    watermarkCenters(wm, size.width, size.height).forEach(function (c) {
+      page.drawText(text, {
+        x: c[0] - cos * tw / 2 + sin * fs * 0.35,
+        y: c[1] - sin * tw / 2 - cos * fs * 0.35,
+        size: fs, font: font, color: color, opacity: op,
+        rotate: PDFLib.degrees(rot) });
+    });
   }
   /* 頁首/頁尾/頁碼寫入：每段包標記內容（/Artifact + /PWDHF kind），
      「全部移除」與重新加入時只刪自己寫的段落。邊距 mm（舊資料無邊距
@@ -1781,6 +1853,10 @@
         var TC2 = tableCore();
         return TC2 && !TC2.dataEquals(a, a._restoredData);
       }
+      /* #472 重開還原且已修改/移動的圖章：舊處文字真移除，
+         邊框向量在下方一併真刪，不只白底遮蓋。 */
+      if (a.type === 'stamp' && a._restoredRect && a._restoredData)
+        return !stampDataEquals(a, a._restoredData);
       return false;
     });
     /* #415 未編輯不底層替換 */
@@ -1799,11 +1875,18 @@
     else refs.push(contentsRaw);
     // 每個編輯區塊同時擦原文處（eraseRect）與目前位置，避免拖移後原文殘留（#53）
     var eraseRects = [], eraseRectAnn = [];
+    /* #472 還原圖章改/刪：舊邊框向量也要真刪，收集舊矩形；
+       完全落在矩形內的向量形狀（雙框/底色/虛線段）一併移除，
+       穿出矩形的原內容線條 bbox 較大、不受影響。 */
+    var vectorEraseRects = [];
     eraseAnns.forEach(function (a, ai) {
-      if (a.type === 'table') {
+      if (a.type === 'table' || a.type === 'stamp') {
         eraseRects.push(a._restoredRect); eraseRectAnn.push(ai);
+        if (a.type === 'stamp') vectorEraseRects.push(a._restoredRect);
         return;
       }
+      if (a._eraseRestored)
+        vectorEraseRects.push({ x: a.x, y: a.y, w: a.w, h: a.h });
       if (a.eraseRect) { eraseRects.push(a.eraseRect); eraseRectAnn.push(ai); }
       eraseRects.push({ x: a.x, y: a.y, w: a.w, h: a.h }); eraseRectAnn.push(ai);
     });
@@ -1841,15 +1924,35 @@
       var newText = rw.content;
       /* v8：原有向量形狀底層改寫（刪除/改色/線寬/移動/改點）。
          索引為整頁跨內容串流的解析順序；逐串流以 offset 對應。 */
-      if (vectorEdits.length && V8Core) {
-        var shapeCount = V8Core.parseVectorPaths(newText).length;
+      if ((vectorEdits.length || vectorEraseRects.length) && V8Core) {
+        var pageShapes = V8Core.parseVectorPaths(newText);
+        var shapeCount = pageShapes.length;
         var localEdits = vectorEdits
           .filter(function (e) { return e.index >= vectorOffset && e.index < vectorOffset + shapeCount; })
           .map(function (e) { return Object.assign({}, e, { index: e.index - vectorOffset }); });
+        /* #472 圖章舊邊框真刪：與使用者向量編輯同批套用，
+           索引以同一份解析為準，避免刪完邊框後索引位移。 */
+        if (vectorEraseRects.length) {
+          var haveEdit = {};
+          localEdits.forEach(function (e) { haveEdit[e.index] = true; });
+          pageShapes.forEach(function (sh) {
+            if (haveEdit[sh.index] || sh.hasClip || !sh.bbox) return;
+            var inside = vectorEraseRects.some(function (r) {
+              return sh.bbox[0] >= r.x - 2 && sh.bbox[1] >= r.y - 2 &&
+                sh.bbox[0] + sh.bbox[2] <= r.x + r.w + 2 &&
+                sh.bbox[1] + sh.bbox[3] <= r.y + r.h + 2;
+            });
+            if (inside) localEdits.push({ index: sh.index, delete: true });
+          });
+        }
         if (localEdits.length) {
           var vr = V8Core.rewriteVectorShapes(newText, localEdits);
           newText = vr.content;
-          vectorApplied += vr.applied;
+          vectorApplied += Math.min(vr.applied,
+            vectorEdits.filter(function (e) {
+              return e.index >= vectorOffset &&
+                e.index < vectorOffset + shapeCount;
+            }).length);
         }
         vectorOffset += shapeCount;
       }
@@ -1908,7 +2011,8 @@
     eraseAnns.forEach(function (a, i) {
       if (erasedPerRect[i] > 0 && remainingPerAnn[i] === 0)
         result.erasedAnns.add(a);
-      else if (a.type === 'table') { /* 無文字表格不警告，白底遮框線 */ }
+      else if (a.type === 'table' || a.type === 'stamp' || a._eraseRestored) {
+        /* 無文字表格/圖片圖章不警告，白底遮舊框線/圖片 */ }
       else if (onWarning) onWarning(erasedPerRect[i] > 0
         ? '有一處編輯區塊的舊文字只移除一部分（其餘可能在表單物件內或與鄰欄同行），已保留遮蓋避免新舊疊字；機密內容請用遮蔽。'
         : '有一處編輯區塊的舊文字無法自底層移除（可能是表單物件內文字），已保留遮蓋；機密內容請用遮蔽。');
@@ -1953,28 +2057,68 @@
     return result;
   }
 
-  /* #435 表格物件往返：向量之外，表格資料存文件目錄 PieceInfo，
-     重開可整張再編輯。壓平/清理模式不嵌入（定版不可再編輯）。 */
+  /* #435 表格/#472 圖章物件往返：內容向量之外，物件資料存文件
+     目錄 PieceInfo，重開可整張/整顆再編輯刪除。壓平/清理模式
+     不嵌入（定版不可再編輯）。兩種物件共用同一 PieceInfo，
+     不可互相覆蓋。 */
   function embedTables(out, PDFLib, opts, indices) {
+    if (opts.flattenAll || opts.sanitize) return 0;
     var TC = tableCore();
-    if (!TC || opts.flattenAll || opts.sanitize) return 0;
-    var list = [];
+    var tables = [], stamps = [];
     indices.forEach(function (idx, k) {
       var pg = opts.pages[idx];
       (pg.anns || []).forEach(function (a) {
-        if (a.type === 'table') list.push({ page: k, ann: TC.serialize(a) });
+        if (a.type === 'table' && TC)
+          tables.push({ page: k, ann: TC.serialize(a) });
+        /* 圖片圖章 dataUrl 過大就不嵌入（避免檔案膨脹），
+           該圖章重開維持一般圖片內容、誠實限制見 PR。 */
+        if (a.type === 'stamp' && validStampData(a) &&
+            (!a.dataUrl || a.dataUrl.length <= 4000000))
+          stamps.push({ page: k, ann: serializeStamp(a) });
       });
     });
-    if (!list.length) return 0;
-    var json = JSON.stringify({ app: 'PWD-Editor', kind: 'tables',
-      version: 1, tables: list });
+    if (!tables.length && !stamps.length) return 0;
     var piece = out.context.obj({});
-    var entry = out.context.obj({});
-    entry.set(PDFLib.PDFName.of('Version'), PDFLib.PDFNumber.of(1));
-    entry.set(PDFLib.PDFName.of('Data'), PDFLib.PDFHexString.fromText(json));
-    piece.set(PDFLib.PDFName.of('PWDTable'), entry);
+    var put = function (name, kind, key, list) {
+      if (!list.length) return;
+      var payload = { app: 'PWD-Editor', kind: kind, version: 1 };
+      payload[key] = list;
+      var json = JSON.stringify(payload);
+      var entry = out.context.obj({});
+      entry.set(PDFLib.PDFName.of('Version'), PDFLib.PDFNumber.of(1));
+      entry.set(PDFLib.PDFName.of('Data'),
+        PDFLib.PDFHexString.fromText(json));
+      piece.set(PDFLib.PDFName.of(name), entry);
+    };
+    put('PWDTable', 'tables', 'tables', tables);
+    put('PWDStamp', 'stamps', 'stamps', stamps);
     out.catalog.set(PDFLib.PDFName.of('PieceInfo'), piece);
-    return list.length;
+    return tables.length + stamps.length;
+  }
+  async function readStamps(PDFLib, bytes) {
+    try {
+      var doc = await PDFLib.PDFDocument.load(bytes,
+        { ignoreEncryption: true });
+      var piece = doc.catalog.lookup(PDFLib.PDFName.of('PieceInfo'));
+      if (!piece || !piece.lookup) return [];
+      var entry = piece.lookup(PDFLib.PDFName.of('PWDStamp'));
+      if (!entry || !entry.lookup) return [];
+      var data = entry.lookup(PDFLib.PDFName.of('Data'));
+      if (!data || !data.decodeText) return [];
+      var parsed = JSON.parse(data.decodeText());
+      if (!parsed || parsed.kind !== 'stamps' ||
+          !Array.isArray(parsed.stamps)) return [];
+      return parsed.stamps.filter(function (it) {
+        return it && typeof it.page === 'number' &&
+          validStampData(it.ann);
+      }).map(function (it) {
+        var ann = serializeStamp(
+          JSON.parse(JSON.stringify(it.ann)));
+        ann._restoredRect = { x: ann.x, y: ann.y, w: ann.w, h: ann.h };
+        ann._restoredData = serializeStamp(ann);
+        return { page: it.page, ann: ann };
+      });
+    } catch (e) { return []; }
   }
   async function readTables(PDFLib, bytes) {
     var TC = tableCore();
@@ -2134,7 +2278,7 @@
           page.drawText(w.text, { x: w.x, y: w.y, size: Math.max(4, w.h || 10), font: font, color: PDFLib.rgb(0, 0, 0), opacity: 0 });
         } catch (e) { /* 字元不在字型內時略過 */ }
       });
-      if (opts.watermark && inRange(opts.watermark.range, k + 1)) drawWatermark(page, font, PDFLib, opts.watermark, k + 1, total);
+      if (watermarkApplies(opts.watermark, k + 1)) drawWatermark(page, font, PDFLib, opts.watermark, k + 1, total);
       /* 頁首頁尾/頁碼：先移除同類舊標記（重新加入取代舊的、不疊加；
          removeHeaderFooter 旗標=全部移除存檔時生效），縮小內容後再畫新的 */
       var removeKinds = opts.removeHeaderFooter === true
@@ -2300,7 +2444,7 @@
       catch (e) { if (opts.onWarning) opts.onWarning('標籤樹寫入失敗：' + e.message); }
     }
     try { embedTables(out, PDFLib, opts, indices); } catch (e) {
-      if (opts.onWarning) opts.onWarning('表格資料嵌入失敗，重開將無法整張編輯：' + e.message);
+      if (opts.onWarning) opts.onWarning('表格/圖章資料嵌入失敗，重開將無法整張/整顆編輯：' + e.message);
     }
     out.setProducer('PWD-Editor');
     out.setCreator(opts.organization ? ('PWD-Editor（' + opts.organization + '）') : 'PWD-Editor');
@@ -2400,11 +2544,13 @@
   var api = {
     buildPdf: buildPdf, getFormFields: getFormFields, hexToRgb: hexToRgb, wrapLines: wrapLines,
     batchTransform: batchTransform, imposePdf: imposePdf, bookletOrder: bookletOrder,
-    readTables: readTables,
+    readTables: readTables, readStamps: readStamps,
+    serializeStamp: serializeStamp, stampDataEquals: stampDataEquals,
     createFormFields: createFormFields, formatPageText: formatPageText, flattenSourceAnnots: flattenSourceAnnots,
     drawHeaderFooter: drawHeaderFooter, stripHeaderFooterFromPage: stripHeaderFooterFromPage,
     removeHeaderFooterFromBytes: removeHeaderFooterFromBytes,
-    hasHeaderFooterInBytes: hasHeaderFooterInBytes
+    hasHeaderFooterInBytes: hasHeaderFooterInBytes,
+    watermarkApplies: watermarkApplies, watermarkCenters: watermarkCenters
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.ExportCore = api;

@@ -462,6 +462,485 @@
     if (j < 0 || j >= masters.length) return null;
     return masters[j];
   }
+  /* ---------- #475 壓平/物件遺失表格辨認 ----------
+     表格物件資料不在檔案裡時（壓平、清理、最佳化移除、其他程式
+     產生的表格），頁面只剩個別底色矩形、框線與文字。點選時若只選
+     到單一矩形拖曳，底色/框線就與文字分離、遮住表頭（#475 真因）。
+     這裡以嚴格幾何辨認相鄰框線/底色構成的完整格線＋格內文字，
+     重建成整張表格物件，之後整表選取/移動/編輯/存檔都走既有
+     還原表格路徑。辨認不到（格線不完整、斜線、圖片表格）回傳
+     null，維持原有單一向量/文字編輯，不硬湊。
+     shapes: V8Core.parseVectorPaths 形狀；textItems: {str,x,y
+     （基線）,w,h,size,bold}；px,py 為點選位置（PDF 座標）。 */
+  function rgbHex(c) {
+    if (!c || c.length < 3) return '#000000';
+    return '#' + c.slice(0, 3).map(function (v) {
+      return Math.round(Math.max(0, Math.min(1, v)) * 255)
+        .toString(16).padStart(2, '0');
+    }).join('');
+  }
+  function detectFlattenedTable(shapes, textItems, px, py) {
+    var TOL = 2.2;
+    var near = function (a, b) { return Math.abs(a - b) <= TOL; };
+    var overlap = function (a0, a1, b0, b1) {
+      return Math.max(0, Math.min(a1, b1) - Math.max(a0, b0));
+    };
+    /* 分類形狀：軸對齊底色矩形 / 水平框線 / 垂直框線。
+       描邊矩形外框拆成四邊；斜線、曲線、裁切路徑不參與。 */
+    var fills = [], hSegs = [], vSegs = [];
+    (shapes || []).forEach(function (sh) {
+      if (!sh || sh.hasClip || !sh.bbox) return;
+      var bx = sh.bbox[0], by = sh.bbox[1], bw = sh.bbox[2], bh = sh.bbox[3];
+      if (!(bw >= 0) || !(bh >= 0)) return;
+      var axisRect = sh.closed && bw >= 18 && bh >= 9 &&
+        (sh.segments || []).every(function (seg) {
+          return (seg.pts || []).every(function (p) {
+            return (near(p[0], bx) || near(p[0], bx + bw)) &&
+              p[1] >= by - TOL && p[1] <= by + bh + TOL ||
+              (near(p[1], by) || near(p[1], by + bh)) &&
+              p[0] >= bx - TOL && p[0] <= bx + bw + TOL;
+          });
+        });
+      var segOf = function (kind, fixed, from, to) {
+        return { kind: kind, fixed: fixed, from: from, to: to,
+          index: sh.index, color: rgbHex(sh.stroke),
+          width: sh.lineWidth || 0.75,
+          dashed: !!(sh.dash && sh.dash.array && sh.dash.array.length) };
+      };
+      if (axisRect && sh.paint !== 'stroke')
+        fills.push({ x: bx, y: by, w: bw, h: bh, index: sh.index,
+          bg: rgbHex(sh.fill), opacity: sh.opacity == null ? 1 : sh.opacity });
+      if (axisRect && sh.paint !== 'fill') {
+        hSegs.push(segOf('h', by, bx, bx + bw));
+        hSegs.push(segOf('h', by + bh, bx, bx + bw));
+        vSegs.push(segOf('v', bx, by, by + bh));
+        vSegs.push(segOf('v', bx + bw, by, by + bh));
+      } else if (sh.paint !== 'fill' && bh <= 2.5 && bw >= 15)
+        hSegs.push(segOf('h', by + bh / 2, bx, bx + bw));
+      else if (sh.paint !== 'fill' && bw <= 2.5 && bh >= 15)
+        vSegs.push(segOf('v', bx + bw / 2, by, by + bh));
+    });
+    if (!fills.length && !(hSegs.length && vSegs.length)) return null;
+    if (fills.length + hSegs.length + vSegs.length > 4000) return null;
+    /* 被後畫的不透明大矩形遮住的元素畫面上看不到（例如表格
+       移動存檔留下的白底遮蓋＋舊表格），不參與辨認，否則新舊
+       兩套格線會黏在一起。遮蓋後才畫的新表格元素不受影響。 */
+    var coveredByLater = function (bb, index) {
+      return fills.some(function (f) {
+        if (f.index <= index || f.opacity < 0.99) return false;
+        var iw = overlap(bb[0], bb[2], f.x, f.x + f.w);
+        var ih = overlap(bb[1], bb[3], f.y, f.y + f.h);
+        var w = bb[2] - bb[0], h = bb[3] - bb[1];
+        /* 框線 bbox 一邊為 0：以固定座標是否落在遮蓋內判定 */
+        var fx = w <= 0.1 ? (bb[0] >= f.x && bb[0] <= f.x + f.w ? 1 : 0)
+          : iw / w;
+        var fy = h <= 0.1 ? (bb[1] >= f.y && bb[1] <= f.y + f.h ? 1 : 0)
+          : ih / h;
+        return fx >= 0.85 && fy >= 0.85 &&
+          f.w * f.h >= Math.max(0.1, w) * Math.max(0.1, h) * 1.2;
+      });
+    };
+    fills = fills.filter(function (f) {
+      return !coveredByLater([f.x, f.y, f.x + f.w, f.y + f.h], f.index);
+    });
+    hSegs = hSegs.filter(function (sg) {
+      return !coveredByLater([sg.from, sg.fixed, sg.to, sg.fixed], sg.index);
+    });
+    vSegs = vSegs.filter(function (sg) {
+      return !coveredByLater([sg.fixed, sg.from, sg.fixed, sg.to], sg.index);
+    });
+    var cFills = null, cH = null, cV = null;
+    var fillAdjacent = function (A, B) {
+      if ((near(A.x + A.w, B.x) || near(B.x + B.w, A.x)) &&
+          overlap(A.y, A.y + A.h, B.y, B.y + B.h) >=
+            Math.min(A.h, B.h) * 0.5) return true;
+      if ((near(A.y + A.h, B.y) || near(B.y + B.h, A.y)) &&
+          overlap(A.x, A.x + A.w, B.x, B.x + B.w) >=
+            Math.min(A.w, B.w) * 0.5) return true;
+      return false;
+    };
+    /* 第一優先：底色鋪排。點到最上層底色矩形時，只沿共邊鋪排
+       擴散（新表格的底色彼此共邊；白底遮蓋與舊表格底色不共邊，
+       不會黏入）。鋪排外若有對齊框線往外延伸（例如只有表頭
+       有底色、表身只有框線），改走框線辨認整張。 */
+    var seedFills = fills.filter(function (f) {
+      return px >= f.x - 1 && px <= f.x + f.w + 1 &&
+        py >= f.y - 1 && py <= f.y + f.h + 1;
+    }).sort(function (a, b) { return b.index - a.index; });
+    if (seedFills.length) {
+      var comp = [seedFills[0]], seenF = new Set(comp), q = comp.slice();
+      while (q.length) {
+        var curF = q.shift();
+        fills.forEach(function (f) {
+          if (!seenF.has(f) && fillAdjacent(curF, f)) {
+            seenF.add(f); comp.push(f); q.push(f);
+          }
+        });
+      }
+      if (comp.length >= 3 && comp.length <= 800) {
+        var fx0 = Math.min.apply(null, comp.map(function (f) { return f.x; }));
+        var fx1 = Math.max.apply(null, comp.map(function (f) { return f.x + f.w; }));
+        var fy0 = Math.min.apply(null, comp.map(function (f) { return f.y; }));
+        var fy1 = Math.max.apply(null, comp.map(function (f) { return f.y + f.h; }));
+        var area = comp.reduce(function (sum, f) { return sum + f.w * f.h; }, 0);
+        var extendsBeyond =
+          vSegs.some(function (sg) {
+            return comp.some(function (f) {
+              return near(sg.fixed, f.x) || near(sg.fixed, f.x + f.w);
+            }) && (sg.from < fy0 - 10 || sg.to > fy1 + 10) &&
+              sg.fixed >= fx0 - TOL && sg.fixed <= fx1 + TOL;
+          }) || hSegs.some(function (sg) {
+            return comp.some(function (f) {
+              return near(sg.fixed, f.y) || near(sg.fixed, f.y + f.h);
+            }) && (sg.from < fx0 - 10 || sg.to > fx1 + 10) &&
+              sg.fixed >= fy0 - TOL && sg.fixed <= fy1 + TOL;
+          });
+        if (area >= (fx1 - fx0) * (fy1 - fy0) * 0.9 && !extendsBeyond) {
+          cFills = comp;
+          cH = hSegs.filter(function (sg) {
+            return comp.some(function (f) {
+              return near(sg.fixed, f.y) || near(sg.fixed, f.y + f.h);
+            }) && overlap(sg.from, sg.to, fx0, fx1) > 0 &&
+              sg.fixed >= fy0 - TOL && sg.fixed <= fy1 + TOL;
+          });
+          cV = vSegs.filter(function (sg) {
+            return comp.some(function (f) {
+              return near(sg.fixed, f.x) || near(sg.fixed, f.x + f.w);
+            }) && overlap(sg.from, sg.to, fy0, fy1) > 0 &&
+              sg.fixed >= fx0 - TOL && sg.fixed <= fx1 + TOL;
+          });
+        }
+      }
+    }
+    /* 第二優先：框線格線。種子是點到的框線，或包住點的上下
+       左右最近框線；擴散只接受與已知格線座標對齊的框線，
+       錯位的舊格線/其他圖形線不黏入。 */
+    if (!cFills) {
+      var seedSegs = [];
+      hSegs.forEach(function (sg) {
+        if (Math.abs(py - sg.fixed) <= 3.5 &&
+            px >= sg.from - 2 && px <= sg.to + 2)
+          seedSegs.push({ t: 'h', o: sg });
+      });
+      vSegs.forEach(function (sg) {
+        if (Math.abs(px - sg.fixed) <= 3.5 &&
+            py >= sg.from - 2 && py <= sg.to + 2)
+          seedSegs.push({ t: 'v', o: sg });
+      });
+      if (!seedSegs.length) {
+        var above = null, below = null, left = null, right = null;
+        hSegs.forEach(function (sg) {
+          if (px < sg.from - 2 || px > sg.to + 2) return;
+          if (sg.fixed > py && (!above || sg.fixed < above.fixed)) above = sg;
+          if (sg.fixed < py && (!below || sg.fixed > below.fixed)) below = sg;
+        });
+        vSegs.forEach(function (sg) {
+          if (py < sg.from - 2 || py > sg.to + 2) return;
+          if (sg.fixed < px && (!left || sg.fixed > left.fixed)) left = sg;
+          if (sg.fixed > px && (!right || sg.fixed < right.fixed)) right = sg;
+        });
+        if (above && below && left && right &&
+            above.fixed - below.fixed <= 160 &&
+            right.fixed - left.fixed <= 320)
+          seedSegs = [{ t: 'h', o: above }, { t: 'h', o: below },
+            { t: 'v', o: left }, { t: 'v', o: right }];
+      }
+      if (!seedSegs.length) return null;
+      var knownX = [], knownY = [];
+      var addKnown = function (arr, v) {
+        if (!arr.some(function (x) { return near(x, v); })) arr.push(v);
+      };
+      var inSegComp = new Set();
+      seedSegs.forEach(function (e) {
+        inSegComp.add(e.o);
+        if (e.t === 'h') {
+          addKnown(knownY, e.o.fixed);
+          addKnown(knownX, e.o.from); addKnown(knownX, e.o.to);
+        } else {
+          addKnown(knownX, e.o.fixed);
+          addKnown(knownY, e.o.from); addKnown(knownY, e.o.to);
+        }
+      });
+      var segAdjacent = function (a, b) {
+        if (a.t !== b.t) {
+          var h = (a.t === 'h' ? a : b).o, v = (a.t === 'h' ? b : a).o;
+          return v.fixed >= h.from - TOL && v.fixed <= h.to + TOL &&
+            h.fixed >= v.from - TOL && h.fixed <= v.to + TOL;
+        }
+        return near(a.o.fixed, b.o.fixed) &&
+          (overlap(a.o.from, a.o.to, b.o.from, b.o.to) > 0 ||
+           Math.min(Math.abs(a.o.to - b.o.from),
+             Math.abs(b.o.to - a.o.from)) <= TOL);
+      };
+      var allSegs = hSegs.map(function (sg) { return { t: 'h', o: sg }; })
+        .concat(vSegs.map(function (sg) { return { t: 'v', o: sg }; }));
+      var changed = true, guardN = 0;
+      while (changed && guardN++ < 60) {
+        changed = false;
+        var compSegs = allSegs.filter(function (e) { return inSegComp.has(e.o); });
+        allSegs.forEach(function (e) {
+          if (inSegComp.has(e.o)) return;
+          var aligned = e.t === 'h'
+            ? knownY.some(function (y) { return near(y, e.o.fixed); }) ||
+              (knownX.some(function (x) { return near(x, e.o.from); }) &&
+               knownX.some(function (x) { return near(x, e.o.to); }))
+            : knownX.some(function (x) { return near(x, e.o.fixed); }) ||
+              (knownY.some(function (y) { return near(y, e.o.from); }) &&
+               knownY.some(function (y) { return near(y, e.o.to); }));
+          if (!aligned) return;
+          if (!compSegs.some(function (c) { return segAdjacent(c, e); }))
+            return;
+          inSegComp.add(e.o); changed = true;
+          if (e.t === 'h') {
+            addKnown(knownY, e.o.fixed);
+            addKnown(knownX, e.o.from); addKnown(knownX, e.o.to);
+          } else {
+            addKnown(knownX, e.o.fixed);
+            addKnown(knownY, e.o.from); addKnown(knownY, e.o.to);
+          }
+        });
+        if (inSegComp.size > 800) return null;
+      }
+      cH = hSegs.filter(function (sg) { return inSegComp.has(sg); });
+      cV = vSegs.filter(function (sg) { return inSegComp.has(sg); });
+      if (!cH.length || !cV.length) return null;
+      var gx0 = Math.min.apply(null, cV.map(function (sg) { return sg.fixed; }));
+      var gx1 = Math.max.apply(null, cV.map(function (sg) { return sg.fixed; }));
+      var gy0 = Math.min.apply(null, cH.map(function (sg) { return sg.fixed; }));
+      var gy1 = Math.max.apply(null, cH.map(function (sg) { return sg.fixed; }));
+      cFills = fills.filter(function (f) {
+        return f.x >= gx0 - TOL && f.y >= gy0 - TOL &&
+          f.x + f.w <= gx1 + TOL && f.y + f.h <= gy1 + TOL &&
+          knownX.some(function (x) { return near(x, f.x); }) &&
+          knownX.some(function (x) { return near(x, f.x + f.w); }) &&
+          knownY.some(function (y) { return near(y, f.y); }) &&
+          knownY.some(function (y) { return near(y, f.y + f.h); });
+      });
+    }
+    var shapeIdx = new Set();
+    cFills.concat(cH, cV).forEach(function (o) { shapeIdx.add(o.index); });
+    /* 格線座標：框線位置＋底色邊緣，聚類後以覆蓋率驗證完整性。 */
+    var cluster = function (vals) {
+      var out = [];
+      vals.slice().sort(function (a, b) { return a - b; }).forEach(function (v) {
+        var last = out[out.length - 1];
+        if (last && Math.abs(v - last.v) <= TOL) {
+          last.v = (last.v * last.n + v) / (last.n + 1); last.n++;
+        } else out.push({ v: v, n: 1 });
+      });
+      return out.map(function (o) { return o.v; });
+    };
+    var xs = cluster(cV.map(function (s) { return s.fixed; }).concat(
+      cFills.flatMap(function (f) { return [f.x, f.x + f.w]; })));
+    var ys = cluster(cH.map(function (s) { return s.fixed; }).concat(
+      cFills.flatMap(function (f) { return [f.y, f.y + f.h]; })));
+    if (xs.length < 2 || ys.length < 2) return null;
+    var x0 = xs[0], x1 = xs[xs.length - 1];
+    var y0 = ys[0], y1 = ys[ys.length - 1];
+    if (x1 - x0 < 40 || y1 - y0 < 24) return null;
+    if (px < x0 - 3 || px > x1 + 3 || py < y0 - 3 || py > y1 + 3)
+      return null;
+    var coverOf = function (intervals, lo, hi) {
+      var iv = intervals.map(function (i) {
+        return [Math.max(lo, i[0]), Math.min(hi, i[1])];
+      }).filter(function (i) { return i[1] > i[0]; })
+        .sort(function (a, b) { return a[0] - b[0]; });
+      var total = 0, curLo = null, curHi = null;
+      iv.forEach(function (i) {
+        if (curLo === null) { curLo = i[0]; curHi = i[1]; }
+        else if (i[0] <= curHi + TOL) curHi = Math.max(curHi, i[1]);
+        else { total += curHi - curLo; curLo = i[0]; curHi = i[1]; }
+      });
+      if (curLo !== null) total += curHi - curLo;
+      return hi > lo ? total / (hi - lo) : 0;
+    };
+    var xCover = xs.map(function (x) {
+      var segIv = cV.filter(function (s) { return near(s.fixed, x); })
+        .map(function (s) { return [s.from, s.to]; });
+      var fillIv = cFills.filter(function (f) {
+        return near(f.x, x) || near(f.x + f.w, x);
+      }).map(function (f) { return [f.y, f.y + f.h]; });
+      return Math.max(coverOf(segIv, y0, y1), coverOf(fillIv, y0, y1));
+    });
+    var yCover = ys.map(function (y) {
+      var segIv = cH.filter(function (s) { return near(s.fixed, y); })
+        .map(function (s) { return [s.from, s.to]; });
+      var fillIv = cFills.filter(function (f) {
+        return near(f.y, y) || near(f.y + f.h, y);
+      }).map(function (f) { return [f.x, f.x + f.w]; });
+      return Math.max(coverOf(segIv, x0, x1), coverOf(fillIv, x0, x1));
+    });
+    /* 覆蓋不足的座標不是格線（例如合併格內的殘線）先剔除；
+       外框必須近乎完整，否則不是一張完整的表。 */
+    var keepX = xs.filter(function (_, i) { return xCover[i] >= 0.45; });
+    var keepY = ys.filter(function (_, i) { return yCover[i] >= 0.45; });
+    if (keepX.length < 2 || keepY.length < 2) return null;
+    xs = keepX; ys = keepY;
+    x0 = xs[0]; x1 = xs[xs.length - 1]; y0 = ys[0]; y1 = ys[ys.length - 1];
+    var cols = [], rows = [], i;
+    for (i = 0; i < xs.length - 1; i++) cols.push(xs[i + 1] - xs[i]);
+    for (i = ys.length - 1; i > 0; i--) rows.push(ys[i] - ys[i - 1]);
+    if (cols.length > 30 || rows.length > 50) return null;
+    if (cols.some(function (w) { return w < 12; }) ||
+        rows.some(function (h) { return h < 8; })) return null;
+    if (cols.length * rows.length < 3) return null;
+    if (cols.length < 2 && rows.length < 2) return null;
+    var fillArea = cFills.reduce(function (s, f) {
+      return s + overlap(f.x, f.x + f.w, x0, x1) *
+        overlap(f.y, f.y + f.h, y0, y1);
+    }, 0);
+    var fillRatio = fillArea / ((x1 - x0) * (y1 - y0));
+    var lineOk = xs.every(function (x, xi) {
+      var iv = cV.filter(function (s) { return near(s.fixed, x); })
+        .map(function (s) { return [s.from, s.to]; });
+      var need = (xi === 0 || xi === xs.length - 1) ? 0.8 : 0.45;
+      return coverOf(iv, y0, y1) >= need;
+    }) && ys.every(function (y, yi) {
+      var iv = cH.filter(function (s) { return near(s.fixed, y); })
+        .map(function (s) { return [s.from, s.to]; });
+      var need = (yi === 0 || yi === ys.length - 1) ? 0.8 : 0.45;
+      return coverOf(iv, x0, x1) >= need;
+    });
+    if (fillRatio < 0.9 && !lineOk) return null;
+    /* 格內文字：中心落在表內的文字項目才算；無文字又非底色
+       鋪滿的格線不辨認（避免把一般圖形格線當表格）。 */
+    var items = (textItems || []).filter(function (it) {
+      if (!it || !it.str || !String(it.str).trim()) return false;
+      var cx = it.x + (it.w || 0) / 2, cy = it.y + (it.size || it.h || 10) * 0.35;
+      return cx >= x0 - 1 && cx <= x1 + 1 && cy >= y0 - 1 && cy <= y1 + 1;
+    });
+    if (!items.length && fillRatio < 0.9) return null;
+    /* 重建表格物件：底色矩形決定底色與合併跨距，框線決定
+       每格四邊，文字依格歸位。 */
+    var t = create(x0, y0, x1 - x0, y1 - y0, rows.length, cols.length, 'grid');
+    t.cols = cols.slice(); t.rows = rows.slice(); t.style = 'grid';
+    var colAt = function (x) {
+      for (var c = 0; c < cols.length; c++)
+        if (x < xs[c + 1] - 0.5 || c === cols.length - 1) return c;
+      return cols.length - 1;
+    };
+    var rowAt = function (y) { /* y 為 PDF 座標，rows[0] 在最上 */
+      for (var r = 0; r < rows.length; r++) {
+        var top = ys[ys.length - 1 - r], bot = ys[ys.length - 2 - r];
+        if (y > bot + 0.5 || r === rows.length - 1) return r;
+        void top;
+      }
+      return rows.length - 1;
+    };
+    var spanOf = function (lo, hi, coords) {
+      var a = 0, b = coords.length - 2;
+      coords.forEach(function (v, ci) {
+        if (near(v, lo)) a = ci;
+        if (near(v, hi)) b = ci - 1;
+      });
+      return [a, Math.max(a, b)];
+    };
+    cFills.forEach(function (f) {
+      if (f.x < x0 - TOL || f.y < y0 - TOL ||
+          f.x + f.w > x1 + TOL || f.y + f.h > y1 + TOL) return;
+      var cs = spanOf(f.x, f.x + f.w, xs);
+      var rs = spanOf(f.y, f.y + f.h, ys);
+      var r0 = rows.length - 1 - rs[1], r1 = rows.length - 1 - rs[0];
+      var master = t.cells[r0][cs[0]];
+      if (master.covered) return;
+      master.bg = f.bg;
+      master.colSpan = cs[1] - cs[0] + 1;
+      master.rowSpan = r1 - r0 + 1;
+      for (var r = r0; r <= r1; r++)
+        for (var c = cs[0]; c <= cs[1]; c++)
+          if (r !== r0 || c !== cs[0]) t.cells[r][c].covered = true;
+    });
+    var borderOn = function (segs, fixed, from, to) {
+      var best = null;
+      segs.forEach(function (s) {
+        if (!near(s.fixed, fixed)) return;
+        if (overlap(s.from, s.to, from, to) < (to - from) * 0.5) return;
+        if (!best || s.width > best.width) best = s;
+      });
+      if (!best) return { style: 'none', width: 0.75, color: '#333333' };
+      return { style: best.dashed ? 'dashed' : 'solid',
+        width: Math.max(0.25, Math.min(4, best.width)), color: best.color };
+    };
+    t.cells.forEach(function (row, r) {
+      row.forEach(function (cell, c) {
+        if (cell.covered) return;
+        var rect = cellRect(t, r, c);
+        cell.borders = {
+          top: borderOn(cH, rect.y + rect.h, rect.x, rect.x + rect.w),
+          bottom: borderOn(cH, rect.y, rect.x, rect.x + rect.w),
+          left: borderOn(cV, rect.x, rect.y, rect.y + rect.h),
+          right: borderOn(cV, rect.x + rect.w, rect.y, rect.y + rect.h)
+        };
+        if (cell.bg == null && fillRatio >= 0.9) cell.bg = '#ffffff';
+      });
+    });
+    var byCell = {};
+    items.forEach(function (it) {
+      var cx = it.x + (it.w || 0) / 2;
+      var cy = it.y + (it.size || it.h || 10) * 0.35;
+      var m = masterOf(t, rowAt(cy), colAt(cx));
+      var k = key(m.r, m.c);
+      (byCell[k] = byCell[k] || []).push(it);
+    });
+    Object.keys(byCell).forEach(function (k) {
+      var p = parseKey(k), cell = t.cells[p.r][p.c];
+      var list = byCell[k].slice().sort(function (a, b) {
+        return (b.y - a.y) || (a.x - b.x);
+      });
+      var lines = [];
+      list.forEach(function (it) {
+        var size = it.size || it.h || 12;
+        var line = lines[lines.length - 1];
+        if (!line || Math.abs(line.y - it.y) > size * 0.7) {
+          line = { y: it.y, items: [] }; lines.push(line);
+        }
+        line.items.push(it);
+      });
+      cell.text = lines.map(function (line) {
+        var out = '', prev = null;
+        line.items.forEach(function (it) {
+          if (prev) {
+            var gap = it.x - (prev.x + (prev.w || 0));
+            var cjk = /[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]/;
+            if (gap > (it.size || 12) * 0.3 &&
+                !cjk.test(out.slice(-1)) &&
+                !cjk.test(String(it.str).charAt(0))) out += ' ';
+          }
+          out += it.str; prev = it;
+        });
+        return out.trim();
+      }).join('\n');
+      var sizes = list.map(function (it) { return it.size || it.h || 12; })
+        .sort(function (a, b) { return a - b; });
+      cell.size = Math.max(6, Math.min(72,
+        Math.round(sizes[Math.floor(sizes.length / 2)])));
+      cell.bold = list.some(function (it) { return !!it.bold; });
+      var rect = cellRect(t, p.r, p.c);
+      var textL = Math.min.apply(null, list.map(function (it) { return it.x; }));
+      var textR = Math.max.apply(null, list.map(function (it) {
+        return it.x + (it.w || 0);
+      }));
+      var padL = textL - rect.x, padR = rect.x + rect.w - textR;
+      cell.align = (padL > 8 && padR > 8 &&
+          Math.abs(padL - padR) <= Math.max(6, rect.w * 0.15)) ? 'center'
+        : (padR <= 8 && padR < padL * 0.5) ? 'right' : 'left';
+      if (cell.bg) {
+        var n = parseInt(cell.bg.slice(1), 16);
+        var lum = (0.299 * (n >> 16 & 255) + 0.587 * (n >> 8 & 255) +
+          0.114 * (n & 255)) / 255;
+        cell.color = lum < 0.45 ? '#ffffff' : '#000000';
+      }
+    });
+    /* 快速樣式標示跟實際底色一致，不誤標黑白格線 */
+    var headBg = t.cells[0] && t.cells[0][0] && t.cells[0][0].bg;
+    t.style = headBg === '#2f6fed' ? 'blue-header'
+      : headBg === '#dbe7fb' ? 'striped' : 'grid';
+    normalize(t);
+    return { table: t, rect: { x: x0, y: y0, w: x1 - x0, h: y1 - y0 },
+      shapeIndices: Array.from(shapeIdx),
+      rows: rows.length, cols: cols.length };
+  }
+
   /* 存檔往返：只存表格資料本身（不含 id/還原標記） */
   function serialize(t) {
     var c = clone(t);
@@ -486,5 +965,6 @@
     applyBorders: applyBorders, applyQuickStyle: applyQuickStyle,
     estimateLines: estimateLines, neededRowHeight: neededRowHeight,
     autoGrowRow: autoGrowRow, nextCell: nextCell,
+    detectFlattenedTable: detectFlattenedTable,
     serialize: serialize, dataEquals: dataEquals, clone: clone };
 });

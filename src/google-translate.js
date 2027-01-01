@@ -51,7 +51,10 @@ async function translateGoogle(text, source, target, fetchImpl) {
   if (!chunks.length) throw new Error('沒有可翻譯的文字');
   const out = [];
   let detectedLang = 'auto';
-  for (const chunk of chunks) {
+  for (let ci = 0; ci < chunks.length; ci++) {
+    const chunk = chunks[ci];
+    /* #479 段與段之間隔，避免連續請求被限流（批次層另有節流） */
+    if (ci > 0) await new Promise(r => setTimeout(r, 250));
     const url = 'https://translate.googleapis.com/translate_a/single' +
       '?client=gtx&sl=' + encodeURIComponent(src) +
       '&tl=' + encodeURIComponent(tgt) + '&dt=t';
@@ -70,9 +73,12 @@ async function translateGoogle(text, source, target, fetchImpl) {
       throw new Error('Google 翻譯連線失敗（可能離線）：' +
         String((e && e.message) || e));
     }
-    if (!res.ok)
-      throw new Error('Google 翻譯回應 ' + res.status +
-        '（可能被限流，稍後再試或改用 AI 模型）');
+    if (!res.ok) {
+      const err = new Error('Google 翻譯回應 ' + res.status +
+        '（可能被限流，稍後再試或改用 Microsoft Bing／AI 模型）');
+      err.status = res.status;
+      throw err;
+    }
     const parsed = parseGoogleTranslate(await res.json());
     if (!parsed) throw new Error('Google 翻譯回應格式異常，請改用 AI 模型再試');
     if (detectedLang === 'auto') detectedLang = parsed.detectedLang;

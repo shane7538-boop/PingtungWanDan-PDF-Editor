@@ -24,8 +24,18 @@ if (trHost) {
     '<label><input type="radio" name="ai-tr-translate-engine" value="ai" checked>' +
     '<span>AI 模型</span></label>' +
     '<label><input type="radio" name="ai-tr-translate-engine" value="google">' +
-    '<span>Google 翻譯</span></label></div>' +
+    '<span>Google 翻譯</span></label>' +
+    '<label><input type="radio" name="ai-tr-translate-engine" value="bing">' +
+    '<span>Microsoft Bing 翻譯</span></label></div>' +
     '<p class="hint" id="ai-tr-google-note" hidden>Google 翻譯是免費線上服務、免金鑰；要翻譯的文字會送到 Google，機密文件請改用 AI 模型（本機）。</p>' +
+    '<p class="hint" id="ai-tr-bing-note" hidden>Microsoft Bing 翻譯是免費線上服務；要翻譯的文字會送到 Microsoft，機密文件請改用 AI 模型（本機）。免金鑰走 Bing 網頁端點（非官方，可能限流或失效）；填 Azure 金鑰則走官方 API。</p>' +
+    '<div class="ai-bing-box" hidden>' +
+    '<div class="row"><label>Azure 金鑰（可選）</label>' +
+    '<input type="password" class="bing-key-input" id="ai-tr-bing-key" style="flex:1;min-width:0" ' +
+    'placeholder="留空用免金鑰網頁端點（非官方）" autocomplete="off"></div>' +
+    '<div class="row"><label>Azure region（可選）</label>' +
+    '<input type="text" class="bing-region-input" id="ai-tr-bing-region" style="flex:1;min-width:0" ' +
+    'placeholder="如 eastasia，全球資源可留空" autocomplete="off"></div></div>' +
     '<div class="ai-tr-controls">' +
     '<label class="ai-tr-field"><span>範圍</span><select id="ai-tr-scope">' +
     '<option value="selection">選取文字</option>' +
@@ -434,9 +444,15 @@ function renderTrPreview() {
   if (!trItems || !trItems.length) {
     el.innerHTML = ''; if (run) run.disabled = true; return;
   }
-  let html = '<div class="row" style="gap:6px">' +
+  const failedCount = trItems.filter(it => it.failed).length;
+  let html = '<div class="row" style="gap:6px;flex-wrap:wrap">' +
     '<button id="ai-tr-all">全選</button><button id="ai-tr-none">全不選</button>' +
-    '<span class="hint">共 ' + trItems.length + ' 段，譯文可直接修改</span></div>';
+    (failedCount
+      ? '<button id="ai-tr-retry-failed">重試失敗段（' + failedCount +
+        ' 段）</button>'
+      : '') +
+    '<span class="hint">共 ' + trItems.length + ' 段，譯文可直接修改' +
+    (failedCount ? '，失敗 ' + failedCount + ' 段' : '') + '</span></div>';
   let lastPage = -1;
   /* 整頁聯合排版：同頁譯文框互斥，不再每段各自擴框互相壓（炸開）。 */
   const jointPlans = Core.planTranslateLayouts
@@ -482,6 +498,8 @@ function renderTrPreview() {
     });
   $('#ai-tr-all').addEventListener('click', () => setAll(true));
   $('#ai-tr-none').addEventListener('click', () => setAll(false));
+  const retryBtn = $('#ai-tr-retry-failed');
+  if (retryBtn) retryBtn.addEventListener('click', retryFailedSegments);
   if (run) run.disabled = false;
 }
 async function makeTranslatePreview() {
@@ -609,36 +627,59 @@ async function makeTranslatePreview() {
           totalSegs);
       }
     }
-    const useGoogle = window.V10UI && window.V10UI.translateEngine &&
-      window.V10UI.translateEngine() === 'google';
-    if (useGoogle) {
-      /* Google 翻譯逐段呼叫（段落文字會送到 Google，介面已明示）；
-         單段失敗只標該段，不拖垮整批；取消在段與段之間生效。 */
-      for (const seg of segs) {
-        if (trCancel) break;
-        try {
-          const r = await window.api.googleTranslate({ text: seg.text,
-            source: srcSel, target: langCode });
-          if (!r || !String(r.text || '').trim())
-            throw new Error('Google 翻譯沒有回傳譯文');
-          done.push({ ...seg, translated: String(r.text).trim() });
-        } catch (e) {
-          failedSegs.push({ ...seg, translated: '', failed: true,
-            failReason: 'Google 翻譯失敗：' + errText(e) });
+    const onlineEngine = window.V10UI && window.V10UI.translateEngine &&
+      ['google', 'bing'].includes(window.V10UI.translateEngine())
+      ? window.V10UI.translateEngine() : '';
+    if (onlineEngine) {
+      /* #479 Google/Bing 逐段間隔送出＋失敗退避自動重試（舊版
+         連續送 124 段、106 段被限流回 500）；單段仍失敗只標該段，
+         預覽有「重試失敗段」只重跑失敗段，也可切換另一線上引擎
+         當備援。段落文字會送到 Google/Microsoft，介面已明示。 */
+      const label = onlineEngine === 'bing'
+        ? 'Microsoft Bing 翻譯' : 'Google 翻譯';
+      const call = onlineEngine === 'bing'
+        ? window.api.bingTranslate : window.api.googleTranslate;
+      if (!call) throw new Error('此版本不支援' + label + '，請改用 AI 模型');
+      const cred = onlineEngine === 'bing' && window.V10UI.bingCredentials
+        ? window.V10UI.bingCredentials() : {};
+      const batch = await Core.runThrottledTranslate(segs, async (seg) => {
+        const r = await call.call(window.api, { text: seg.text,
+          source: srcSel, target: langCode, ...cred });
+        if (!r || !String(r.text || '').trim())
+          throw new Error(label + '沒有回傳譯文');
+        return String(r.text).trim();
+      }, {
+        isCancelled: () => trCancel,
+        onProgress: (p) => {
+          trProgress(p.ok + p.failed, totalSegs);
+          trStatus(p.retryInMs
+            ? label + '第 ' + (p.index + 1) + ' 段失敗，' +
+              Math.round(p.retryInMs / 100) / 10 +
+              ' 秒後自動重試（成功 ' + p.ok + '、失敗 ' + p.failed +
+              ' / ' + totalSegs + ' 段，可按取消）'
+            : label + '中…成功 ' + p.ok + '、失敗 ' + p.failed +
+              ' / ' + totalSegs + ' 段（逐段間隔送出避免限流，可按取消）');
         }
-        trProgress(done.length + failedSegs.length, totalSegs);
-        trStatus('Google 翻譯中… ' +
-          (done.length + failedSegs.length) + ' / ' + totalSegs +
-          ' 段（可按取消）');
-      }
+      });
+      batch.results.forEach((r, i) => {
+        if (r.ok) done.push({ ...segs[i], translated: r.text });
+        else if (r.attempts === 0)
+          failedSegs.push({ ...segs[i], translated: '', failed: true,
+            failReason: '尚未處理（已取消），可按「重試失敗段」繼續' });
+        else
+          failedSegs.push({ ...segs[i], translated: '', failed: true,
+            failReason: label + '失敗：' + r.error +
+              '（已自動重試 ' + (r.attempts - 1) +
+              ' 次；可按「重試失敗段」，或切換翻譯方式當備援）' });
+      });
     } else {
       for (const chunk of chunks) {
         if (trCancel) break;
         await translateBatch(chunk, 0);
       }
     }
-    done.sort((a, b) => segOrder.get(a.id) - segOrder.get(b.id));
     failedSegs.forEach(seg => done.push(seg));
+    done.sort((a, b) => segOrder.get(a.id) - segOrder.get(b.id));
     if (docKey0 !== trDocKey) { // 翻譯期間換文件：預覽存回原文件
       const st = trDocStates.get(docKey0) || blankTrState();
       st.trItems = done;
@@ -654,10 +695,10 @@ async function makeTranslatePreview() {
     const okCount = done.filter(d => !d.failed).length;
     trStatus(trCancel
       ? '已取消翻譯；已完成 ' + okCount + ' 段可預覽套用，其餘未處理。'
-      : '翻譯完成共 ' + okCount + ' 段' +
+      : '翻譯完成：成功 ' + okCount + ' 段' +
         (failedSegs.length
-          ? '，另有 ' + failedSegs.length +
-            ' 段模型翻不好（預覽中未勾選，可手填譯文後勾選，或換大一點的模型重跑）'
+          ? '、失敗 ' + failedSegs.length + ' 段（預覽中未勾選；' +
+            '可按「重試失敗段」只重跑失敗段、切換翻譯方式當備援，或手填譯文後勾選）'
           : '') +
         (imagePages ? '（圖片頁自動 OCR／視覺辨識：' + imagePages + ' 頁）' : '') +
         (noTextPages ? '（仍未辨識出文字略過：' + noTextPages + ' 頁）' : '') +
@@ -727,6 +768,90 @@ function restoreViewState(v) {
   apply();
   requestAnimationFrame(() => requestAnimationFrame(apply));
   setTimeout(apply, 180); // refit timer(60ms) 之後再還原一次
+}
+
+/* #479 重試失敗段：只重跑預覽中失敗的段落，不必整批重跑；用目前
+   選的翻譯方式（Google 被限流時可切 Bing 當備援，反之亦然），
+   同樣逐段間隔＋退避重試、可取消。已手填譯文的失敗段不覆寫。 */
+async function retryFailedSegments() {
+  if (busy || !trItems || !trItems.length) return;
+  const engine = window.V10UI && window.V10UI.translateEngine
+    ? window.V10UI.translateEngine() : 'ai';
+  if (engine === 'ai') {
+    trStatus('重試失敗段請先選 Google 翻譯或 Microsoft Bing 翻譯' +
+      '（AI 模型請按「產生翻譯預覽」整批重跑）');
+    return;
+  }
+  const label = engine === 'bing' ? 'Microsoft Bing 翻譯' : 'Google 翻譯';
+  const call = engine === 'bing'
+    ? window.api.bingTranslate : window.api.googleTranslate;
+  if (!call) { trStatus('此版本不支援' + label + '，請改用 AI 模型'); return; }
+  const targets = [];
+  trItems.forEach((it, i) => {
+    if (!it.failed) return;
+    const ta = document.querySelector('.ai-tr-text[data-i="' + i + '"]');
+    if (ta && ta.value.trim()) return; // 已手填，不覆寫
+    targets.push(i);
+  });
+  if (!targets.length) {
+    trStatus('失敗段都已手填譯文，沒有需要重試的段落');
+    return;
+  }
+  busy = true; trCancel = false;
+  trAbort = new AbortController();
+  const cancelBtn = $('#ai-tr-cancel');
+  if (cancelBtn) cancelBtn.disabled = false;
+  const langCode = $('#ai-tr-lang').value;
+  const srcSel = ($('#ai-tr-source-lang') || {}).value || 'auto';
+  const cred = engine === 'bing' && window.V10UI.bingCredentials
+    ? window.V10UI.bingCredentials() : {};
+  try {
+    trStatus(label + '重試失敗段中…共 ' + targets.length + ' 段');
+    const batch = await Core.runThrottledTranslate(
+      targets.map(i => trItems[i]), async (it) => {
+        const r = await call.call(window.api, { text: it.orig,
+          source: srcSel, target: langCode, ...cred });
+        if (!r || !String(r.text || '').trim())
+          throw new Error(label + '沒有回傳譯文');
+        return String(r.text).trim();
+      }, {
+        isCancelled: () => trCancel,
+        onProgress: (p) => {
+          trProgress(p.ok + p.failed, targets.length);
+          trStatus(p.retryInMs
+            ? label + '重試第 ' + (p.index + 1) + ' 段失敗，' +
+              Math.round(p.retryInMs / 100) / 10 +
+              ' 秒後自動再試（成功 ' + p.ok + '、失敗 ' + p.failed +
+              ' / ' + targets.length + ' 段，可按取消）'
+            : label + '重試失敗段中…成功 ' + p.ok + '、失敗 ' +
+              p.failed + ' / ' + targets.length + ' 段（可按取消）');
+        }
+      });
+    let recovered = 0, stillFailed = 0;
+    batch.results.forEach((r, k) => {
+      const it = trItems[targets[k]];
+      if (r.ok) {
+        it.translated = r.text; it.failed = false; it.failReason = '';
+        recovered++;
+      } else if (r.attempts > 0) {
+        it.failReason = label + '失敗：' + r.error +
+          '（已自動重試 ' + (r.attempts - 1) +
+          ' 次；可再按「重試失敗段」，或切換翻譯方式當備援）';
+        stillFailed++;
+      }
+    });
+    renderTrPreview();
+    trStatus((batch.cancelled ? '已取消重試；' : '重試完成：') +
+      '成功 ' + recovered + ' 段' +
+      (stillFailed ? '，仍失敗 ' + stillFailed +
+        ' 段（可再重試、切換翻譯方式，或手填譯文後勾選）' : '') +
+      '。逐段勾選、需要可改譯文，再按「執行勾選取代」。');
+  } catch (e) {
+    trStatus('重試失敗段停下了：' + errText(e));
+  } finally {
+    busy = false; trProgress(0, 0); trAbort = null;
+    if (cancelBtn) cancelBtn.disabled = true;
+  }
 }
 
 async function runTranslateReplace() {
@@ -976,6 +1101,8 @@ if (trHost) {
       if (r.checked && window.V10UI && window.V10UI.setTranslateEngine)
         window.V10UI.setTranslateEngine(r.value);
     }));
+  if (window.V10UI && window.V10UI.bindBingCredentialInputs)
+    window.V10UI.bindBingCredentialInputs();
   if (window.V10UI && window.V10UI.syncTranslateEngineUI)
     window.V10UI.syncTranslateEngineUI();
   $('#ai-tr-plan').addEventListener('click', makeTranslatePreview);
@@ -983,7 +1110,7 @@ if (trHost) {
   $('#ai-tr-cancel').addEventListener('click', () => {
     trCancel = true;
     if (trAbort) trAbort.abort(); // #138 真中止，不等這批翻完
-    trStatus('取消中…正在中止模型請求。');
+    trStatus('取消中…目前這段完成後停止，已完成段落保留。');
   });
 }
 async function translateWholeDocReplace() {
@@ -998,7 +1125,7 @@ async function translateWholeDocReplace() {
   document.querySelectorAll('.ai-tr-pick').forEach((c,i)=>{ c.checked = !trItems[i].failed; });
   await runTranslateReplace();
 }
-window.TranslateReplaceUI = { makeTranslatePreview,
+window.TranslateReplaceUI = { makeTranslatePreview, retryFailedSegments,
   runTranslateReplace, translateWholeDocReplace, collectSegments, parseRangeInput,
   pageGridLines, pageLayoutObstacles,
   get trItems() { return trItems; },

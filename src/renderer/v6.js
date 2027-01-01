@@ -761,7 +761,7 @@ async function rasterizeFlow(enhance) {
 function collectSessionDocs() {
   return B.docs.map(d => ({
     name: d.name,
-    path: d.sources && d.sources[0] ? d.sources[0].path : null,
+    path: (d.sources && d.sources[0] && d.sources[0].path) || d.path || null,
     page: d.current || 0,
     scale: d.scale || 1.2
   })).filter(d => d.path);

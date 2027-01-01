@@ -322,7 +322,7 @@ function bindScrollPageEdit(holder, idx) {
     const move = (ev) => {
       if (drag !== d) return;
       const { px, py } = pos(ev);
-      const dx = px - d.last[0], dy = py - d.last[1];
+      const [dx, dy] = B.dragLockDeltaFor(d, px, py, ev.shiftKey); d.last = [px, py];
       if (dx || dy) {
         if (!d.moved && d.ownsHistory === false) {
           B.pushHistory(); d.ownsHistory = true;
@@ -521,8 +521,9 @@ function bindScrollPageEdit(holder, idx) {
       refreshScrollAnns(idx);
       B.updateProps();
       if (res && res.ann && tool === 'editobjects' && down &&
-          !(drag && drag.kind === 'marquee' &&
-            Math.hypot(drag.last[0] - px, drag.last[1] - py) >= 4)) {
+          (res.ann.type === 'table' || !(drag && drag.kind === 'marquee' &&
+            Math.hypot(drag.last[0] - px, drag.last[1] - py) >= 4))) {
+        /* #475 辨認出的整張表格取代圈選候選，同一次拖曳整表移動 */
         if (!res.created) B.pushHistory();
         drag = { kind: 'move', ann: res.ann, last: [px, py], moved: false,
           ownsHistory: !res.created,
@@ -542,8 +543,31 @@ function bindScrollPageEdit(holder, idx) {
     if (tool === 'textsel' || tool === 'select') {
       // 與主頁一致：選擇工具點到註解=選註解，沒點到=拖曳選文字。
       // 舊版連續（單/雙）select 只選註解，wang 實機選不到字。
+      let recState = null;
       if (tool === 'select') {
-        const hit = B.hitTestPage(idx, px, py);
+        const hit = B.hitTestPage(idx, px, py) ||
+          (B.detectLegacyStampAt
+            ? await B.detectLegacyStampAt(idx, px, py).catch(() => null)
+            : null);
+        /* #475 連續捲動選取工具點壓平表格：平行辨認整張，
+           不擋圈選/選字啟動；辨認到且滑鼠還按著接管整表移動，
+           不選單一底色/框線矩形拆散表格。 */
+        if (!hit && B.detectFlattenedTableAt) {
+          recState = { down: true, last: [px, py],
+            additive: !!(e.shiftKey || e.ctrlKey || e.metaKey),
+            shift: !!e.shiftKey, pageIdx: idx };
+          recState.onMove = (ev) => {
+            const q = pos(ev); recState.last = [q.px, q.py];
+          };
+          recState.onUp = (ev) => {
+            recState.down = false;
+            const q = pos(ev); recState.last = [q.px, q.py];
+          };
+          document.addEventListener('pointermove', recState.onMove);
+          document.addEventListener('pointerup', recState.onUp);
+          recState.promise = B.detectFlattenedTableAt(idx, px, py)
+            .catch(() => null);
+        }
         const additive = !hit && !!(e.shiftKey || e.ctrlKey || e.metaKey);
         const keepGroup = hit && B.multiSel && B.multiSel.has(hit.id) &&
           (B.multiSel.size + (B.selectedVectors || []).length > 1);
@@ -572,6 +596,32 @@ function bindScrollPageEdit(holder, idx) {
         marquee: tool === 'select',
         additive: !!(e.shiftKey || e.ctrlKey || e.metaKey) };
       const d = drag;
+      if (recState) {
+        const rs = recState;
+        rs.promise.then(det => {
+          document.removeEventListener('pointermove', rs.onMove);
+          document.removeEventListener('pointerup', rs.onUp);
+          if (!det || !B.createRecognizedTable) return;
+          const dx = rs.last[0] - px, dy = rs.last[1] - py;
+          const dist = Math.hypot(dx, dy);
+          if (!rs.down && dist >= 4) return;
+          if (drag === d) { drag = null; stopTextSelDoc(); }
+          if (B.clearTextSelection) B.clearTextSelection();
+          const ann = B.createRecognizedTable(rs.pageIdx, det,
+            { additive: rs.additive });
+          if (rs.down && !rs.shift) {
+            B.pushHistory();
+            drag = { kind: 'move', ann, last: rs.last.slice(),
+              moved: dist > 0.5, ownsHistory: true,
+              grab: [px - B.annAnchor(ann)[0], py - B.annAnchor(ann)[1]] };
+            if (dist > 0.5 && B.moveSelectionGroup)
+              B.moveSelectionGroup(rs.pageIdx, dx, dy, ann);
+            startMoveDoc(drag);
+          }
+          refreshScrollAnns(idx);
+          B.updateProps();
+        });
+      }
       startTextSelDoc(d); // 跨頁拖曳在 document 追蹤，見上方說明
       B.status('選取文字：拖曳選取第 ' + (idx + 1) + ' 頁文字，可跨頁，放開後 Ctrl+C 複製');
       const lines = await B.getTextLines(B.pages[idx]).catch(() => []);
@@ -584,7 +634,10 @@ function bindScrollPageEdit(holder, idx) {
       return;
     }
     if (tool === 'editannot') {
-      const hit = B.hitTestPage(idx, px, py);
+      const hit = B.hitTestPage(idx, px, py) ||
+        (B.detectLegacyStampAt
+          ? await B.detectLegacyStampAt(idx, px, py).catch(() => null)
+          : null);
       B.selectedId = hit ? hit.id : null;
       if (B.multiSel) B.multiSel.clear();
       if (hit) { B.pushHistory(); drag = { kind: 'move', ann: hit, last: [px, py], moved: false, ownsHistory: true,
@@ -612,7 +665,7 @@ function bindScrollPageEdit(holder, idx) {
         'measureAngle', 'measureRadius'].includes(tool) && B.handlePolyClick) {
       /* 連續捲動（單欄/雙欄）：多點測量綁被點的這一頁，草稿畫在這一頁；
          跨頁點第二點由 handlePolyClick 取消重來並提示，不混點。 */
-      await B.handlePolyClick(idx, px, py, (d) => refreshScrollAnns(idx, d));
+      await B.handlePolyClick(idx, px, py, (d) => refreshScrollAnns(idx, d), e.shiftKey);
       return;
     }
     if (SCROLL_DRAG_TOOLS.includes(tool)) {
@@ -630,7 +683,7 @@ function bindScrollPageEdit(holder, idx) {
       if (B.polyPoints && B.polyPoints.points.length &&
           B.polyPoints.pageIdx === idx && B.polyDraftAnn) {
         const { px, py } = pos(e);
-        refreshScrollAnns(idx, B.polyDraftAnn(B.polyPoints.points.concat([[px, py]])));
+        refreshScrollAnns(idx, B.polyDraftWithPreview(px, py, e.shiftKey));
       }
       return;
     }
@@ -656,7 +709,7 @@ function bindScrollPageEdit(holder, idx) {
       /* 點一下已多選線（未拖動）放開時收合單選，微抖不算拖曳 */
       if (drag.vectorItem && !drag.moved &&
           Math.hypot(px - drag.start[0], py - drag.start[1]) < 2) return;
-      const dx = px - drag.last[0], dy = py - drag.last[1];
+      const [dx, dy] = B.dragLockDeltaFor(drag, px, py, e.shiftKey); drag.last = [px, py];
       if (dx || dy) {
         if (!drag.moved && drag.ownsHistory === false) {
           B.pushHistory(); drag.ownsHistory = true;
@@ -679,10 +732,13 @@ function bindScrollPageEdit(holder, idx) {
     const o = B.opts();
     const r = rectFrom(drag.start, [px, py]);
     let draft;
-    if (drag.tool === 'line' || drag.tool === 'arrow')
-      draft = { type: drag.tool, points: [drag.start, [px, py]], color: o.color,
+    if (drag.tool === 'line' || drag.tool === 'arrow') {
+      const sn = B.lineSnapPoint(drag.start, px, py, e.shiftKey);
+      draft = { type: drag.tool, points: [drag.start, sn.point], color: o.color,
         lineWidth: o.lineWidth, opacity: o.opacity, arrowStyle: o.arrowStyle,
-        fill: o.fill, fillOpacity: o.fillOpacity };
+        fill: o.fill, fillOpacity: o.fillOpacity,
+        snapLabel: sn.snapLabel, snapAt: sn.point };
+    }
     else if (drag.tool === 'freehand')
       draft = { type: 'freehand', points: drag.points, color: o.color,
         lineWidth: o.lineWidth, opacity: o.opacity };
@@ -753,7 +809,8 @@ function bindScrollPageEdit(holder, idx) {
       B.pages[idx].crop = { x: r.x, y: r.y, w: r.w, h: r.h };
       B.status('已設定第 ' + (idx + 1) + ' 頁裁切框，另存時生效');
     } else if (d.tool === 'line' || d.tool === 'arrow') {
-      await B.altCreateAnn(idx, d.tool, { points: [d.start, [px, py]] });
+      await B.altCreateAnn(idx, d.tool,
+        { points: [d.start, B.lineSnapPoint(d.start, px, py, e.shiftKey).point] });
     } else if (d.tool === 'freehand') {
       await B.altCreateAnn(idx, 'freehand', { points: d.points });
     } else if (d.tool === 'callout') {

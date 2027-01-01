@@ -304,9 +304,11 @@ app.whenReady().then(async () => {
     /* ===== 左窗格圖示列 ===== */
     const railCases = [['outline','side-outline'],['annots','side-annots'],['search','side-search'],
       ['form','side-form'],['ocr','side-ocr'],['compare','side-compare'],['attach','side-attach'],
+      ['order','side-order','順序'],['tags','side-tags','標籤'],
+      ['model3d','side-model3d','3D 模型樹'],['spell','side-spell','拼字檢查'],
       ['thumbs','side-thumbs']];
     let railOk = true, railDetail = '';
-    for (const [side, paneId] of railCases) {
+    for (const [side, paneId, title] of railCases) {
       const hiddenRail = await ev(`document.querySelector('#side-tabs button[data-side="${side}"]').style.display === 'none'`);
       if (hiddenRail) { /* OCR/比對預設收進「更多」，照使用者路徑點更多選單 */
         await clickSel('#rail-more');
@@ -317,8 +319,12 @@ app.whenReady().then(async () => {
       }
       const ok = await ev(`document.querySelector('#${paneId}').classList.contains('active')`);
       if (!ok) { railOk = false; railDetail += side + ' '; }
+      if (title) {
+        const actual = await ev(`document.querySelector('#pane-title').textContent`);
+        check('切換至「' + title + '」時同步窗格標題', actual === title, actual);
+      }
     }
-    check('窗格圖示列逐一切換', railOk, railDetail || '8 個窗格正確');
+    check('窗格圖示列逐一切換', railOk, railDetail || railCases.length + ' 個窗格正確');
     check('窗格標題同步', await ev(
       `document.querySelector('#pane-title').textContent === '縮圖'`));
     const w0 = await ev(`document.querySelector('#side-body').getBoundingClientRect().width`);

@@ -814,7 +814,10 @@ async function multiDocSearch() {
 async function saveOverwrite() {
   if (!B.needDoc()) return;
   const src = B.sources[0];
-  if (!src || !src.path) {
+  /* #474 空白/圖片等無來源文件另存過後路徑記在文件本身，Ctrl+S 原地存 */
+  const filePath = (src && src.path) ||
+    (B.docs[B.activeDoc] && B.docs[B.activeDoc].path);
+  if (!filePath) {
     B.status('這份文件不是從檔案開啟（無原路徑），改用另存新檔');
     return B.saveAs(null);
   }
@@ -822,7 +825,7 @@ async function saveOverwrite() {
   // #7：Ctrl+S 直接原地儲存不跳確認（主流習慣）；偏好可開啟確認
   if (p.confirmOnOverwrite) {
     const ok = await B.showModal('原地覆寫儲存',
-      '<p>將把目前編輯結果直接寫回原檔案：</p><p><code>' + esc(src.path) + '</code></p>' +
+      '<p>將把目前編輯結果直接寫回原檔案：</p><p><code>' + esc(filePath) + '</code></p>' +
       '<p class="hint">' + (p.backupOnOverwrite
         ? '覆寫前會先備份為原檔名 + ' + esc(p.backupSuffix || '.bak') + '，寫入採暫存檔原子取代。'
         : '偏好設定已關閉自動備份，覆寫後無法還原。') + '</p>', '覆寫儲存');
@@ -831,7 +834,7 @@ async function saveOverwrite() {
   try {
     B.status('產生 PDF 中…');
     const bytes = await B.buildOutput();
-    const r = await window.api.saveOverwrite(src.path, bytes, !!p.backupOnOverwrite);
+    const r = await window.api.saveOverwrite(filePath, bytes, !!p.backupOnOverwrite);
     // 不把 src.bytes 換成烘焙結果：anns/formValues 仍在，換了下次存檔會重複套用（#7）
     if (B.markClean) B.markClean();
     B.status('已儲存：' + r.path + (r.backup ? '（備份：' + r.backup + '）' : ''));

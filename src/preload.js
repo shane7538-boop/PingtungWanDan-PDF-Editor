@@ -31,6 +31,7 @@ contextBridge.exposeInMainWorld('api', {
   listPrinters: () => ipcRenderer.invoke('list-printers'),
   webSearch: (opts) => ipcRenderer.invoke('web-search', opts || {}),
   googleTranslate: (opts) => ipcRenderer.invoke('google-translate', opts || {}),
+  bingTranslate: (opts) => ipcRenderer.invoke('bing-translate', opts || {}),
   printHtml: (opts) => ipcRenderer.invoke('print-html', opts || {}),
   readFont: () => ipcRenderer.invoke('read-font'),
   openExternal: (url) => ipcRenderer.invoke('open-external', url),

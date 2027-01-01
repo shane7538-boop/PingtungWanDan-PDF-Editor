@@ -70,7 +70,7 @@
   }
   function duplicate(a, dx, dy) {
     const c = JSON.parse(JSON.stringify(a));
-    if (c.type === 'table') { delete c._restoredRect; delete c._restoredData; }
+    if (c.type === 'table' || c.type === 'stamp') { delete c._restoredRect; delete c._restoredData; }
     c.id = Date.now() + Math.random();
     translate(c, dx, dy);
     return c;
@@ -432,6 +432,8 @@
         '-',
         { label: '旋轉此頁', fn: () => B.actions.rotate && B.actions.rotate() },
         { label: '刪除頁面', fn: () => B.actions.deletePages && B.actions.deletePages(selIdx) },
+        { label: '擷取選取頁面開成新文件（' + selIdx.length + ' 頁）',
+          fn: () => B.actions.extractToNewDoc && B.actions.extractToNewDoc(selIdx) },
         { label: '擷取頁面…', fn: () => B.actions.extract && B.actions.extract() },
         { label: '取代頁面…', fn: () => B.actions.replacePage && B.actions.replacePage() },
         '-',
@@ -532,6 +534,24 @@
            選單最上方給「轉成 CAD 圖塊」，擷取該圖片像素轉換，
            不刪、不覆寫原 PDF。偵測失敗就只顯示一般選單。 */
         (async () => {
+          /* #472 舊版壓平圖章右鍵：先整顆辨認，給註解選單（含刪除），
+             不再只有一般選單、無刪除可按。 */
+          try {
+            const stamp = B.detectLegacyStampAt
+              ? await B.detectLegacyStampAt(pageIdx, p.x, p.y) : null;
+            if (seq !== ctxSeq) return;
+            if (stamp) {
+              B.selectedId = stamp.id; B.multiSel.clear();
+              B.multiSel.add(stamp.id);
+              B.drawOverlay(); B.updateProps(); drawHandles();
+              showMenu(e.clientX, e.clientY, annMenuItems(stamp,
+                { pageIdx, holder, scaleVal,
+                  clientX: e.clientX, clientY: e.clientY,
+                  onCommit: () => { B.drawOverlay();
+                    if (window.ScrollView) window.ScrollView.refreshAnns(); } }));
+              return;
+            }
+          } catch (err) { /* 辨認失敗落回一般選單 */ }
           let imgHit = null, wholePageDataUrl = null;
           try {
             if (page && page.imageDataUrl) wholePageDataUrl = page.imageDataUrl;
@@ -907,7 +927,8 @@
           const p = pdfPoint(ev);
           const r = { x: Math.min(startPdf.x, p.x), y: Math.min(startPdf.y, p.y),
             w: Math.abs(p.x - startPdf.x), h: Math.abs(p.y - startPdf.y) };
-          if (r.w >= 4 && r.h >= 4)
+          /* #475 已辨認出整張表格並拖曳移動時，不再圈選散矩形 */
+          if (!pending.recognizedAnn && r.w >= 4 && r.h >= 4)
             await B.marqueeSelectObjects(B.current, r, { additive });
           B.drawOverlay(); drawHandles(); B.updateProps();
         };
@@ -1279,6 +1300,7 @@
         clientY: e.clientY,
         pending
       });
+      if (res && res.kind === 'ann' && res.ann && pending) pending.recognizedAnn = true;
       if (res && res.kind === 'ann' && res.ann && pending && pending.down) {
         objDrag = {
           startX: pending.startX, startY: pending.startY,

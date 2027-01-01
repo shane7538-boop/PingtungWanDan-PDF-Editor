@@ -241,6 +241,7 @@ function commitEditor(save) {
     if (!text && ed.cover === false) {
       // 自己新增的文字框清空 = 刪掉它（刪除改走右側屬性面板或清空文字）
       pg.anns = pg.anns.filter(a => a.id !== ed.ann.id);
+      if (B.leaveRestoredCover) B.leaveRestoredCover(pg, ed.ann);
       if (B.selectedId === ed.ann.id) {
         B.selectedId = null;
         if (B.multiSel) B.multiSel.delete(ed.ann.id);
@@ -792,7 +793,8 @@ function deleteEditing() {
     if (ed.coverEl) ed.coverEl.remove();
     const pg = B.pages[ed.pageIdx];
     B.pushHistory();
-    if (pg) pg.anns = pg.anns.filter(a => a.id !== ed.ann.id);
+    if (pg) { pg.anns = pg.anns.filter(a => a.id !== ed.ann.id);
+      if (B.leaveRestoredCover) B.leaveRestoredCover(pg, ed.ann); }
     B.selectedId = null;
     if (B.multiSel) B.multiSel.delete(ed.ann.id);
     B.buildAnnotList(); B.drawOverlay();

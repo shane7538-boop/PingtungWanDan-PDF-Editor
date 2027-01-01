@@ -51,7 +51,10 @@ function clearCompareState() {
 function compareBoundToActive() {
   return !compareOtherSource || compareDocRef === docs[activeDoc];
 }
-let styleClipboard = null, measureScale = null; // {unitPerPt, unit}
+let styleClipboard = null;
+/* #476 校準比例不再是全域變數（舊版切換文件會串用別份文件的比例）：
+   改綁在文件物件 docs[i].measureCal = {docMmPerPt, pageMmPerPt:{頁面id:值}}，
+   本頁校準蓋過本文件校準，未校準用實際尺寸。 */
 let selectedBookmark = -1;
 let selectedBookmarks = new Set();
 let bookmarkAnchor = -1;
@@ -147,36 +150,82 @@ document.addEventListener('input', e => {
 function escapeAttr(s) { return String(s || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;'); }
 
 /* ---------- 歷史 ---------- */
-function snapshot() {
-  const ex = JSON.parse(JSON.stringify(extras, (k, v) => (v && v.type === 'Buffer') ? v : v));
-  ex.attachments = (extras.attachments || []).map(a => ({
-    name: a.name, mime: a.mime,
-    bytesB64: a.bytes ? btoa(String.fromCharCode.apply(null, Array.from(new Uint8Array(a.bytes).subarray(0, 0)))) : null
+function serializeExtras(ex0) {
+  const ex = JSON.parse(JSON.stringify(ex0 || freshExtras(),
+    (k, v) => (v && v.type === 'Buffer') ? v : v));
+  ex.attachments = ((ex0 && ex0.attachments) || []).map(a => ({
+    name: a.name, mime: a.mime, bytesB64: null
   }));
   // 大附件分段轉 base64，避免 apply 參數過多
   ex.attachments.forEach((a, i) => {
-    const src = extras.attachments[i].bytes;
+    const src = ex0.attachments[i].bytes;
     if (!src) return;
     const u8 = new Uint8Array(src); let bin = '';
     for (let j = 0; j < u8.length; j += 32768) bin += String.fromCharCode.apply(null, u8.subarray(j, j + 32768));
     a.bytesB64 = btoa(bin);
   });
-  markDirty();
-  return JSON.stringify({ pages, formValues, metadata, current, extras: ex });
+  return ex;
+}
+function snapshot() {
+  /* #474 snapshot 只序列化、不得有 markDirty 副作用：undo/redo 會先把
+     目前狀態存進另一邊的歷史，若這裡標 dirty，復原回已存狀態星號
+     永遠清不掉（貼上後 Ctrl+Z 星號還在）。標 dirty 改由 pushHistory
+     （真的要編輯）與各編輯入口負責。 */
+  return JSON.stringify({ pages, formValues, metadata, current,
+    extras: serializeExtras(extras) });
 }
 /* #413 未存狀態每份文件各自記（docs[i]._dirty），docDirty 只鏡射目前文件。
    舊版只有全域旗標且 closeDoc 無條件跳「未儲存的修改會遺失」，
-   已存檔/未編輯關閉也警示，切換頁籤狀態還會串到別份文件。 */
+   已存檔/未編輯關閉也警示，切換頁籤狀態還會串到別份文件。
+   #474 每份文件另記已存狀態簽名 docs[i]._savedKey（開啟/存檔成功時
+   的內容簽名，不含目前頁碼）：復原/重做後拿目前簽名比對，回到已存
+   狀態就清星號、離開就亮星號。新建未存文件 _savedKey 為 null，
+   任何復原都仍是未存，直到第一次存檔成功。 */
 let docDirty = false;
-function markDirty() {
-  docDirty = true;
-  if (docs[activeDoc]) docs[activeDoc]._dirty = true;
-  const el = $('#docname'); if (el && el.textContent && !el.textContent.endsWith(' *')) el.textContent += ' *';
+const sourceIds = new WeakMap();
+let sourceIdSeq = 1;
+function sourceId(src) {
+  if (!src || typeof src !== 'object') return 0;
+  if (!sourceIds.has(src)) sourceIds.set(src, sourceIdSeq++);
+  return sourceIds.get(src);
 }
+function stateKeyFor(pgs, fv, md, ex, srcs) {
+  return JSON.stringify({ pages: pgs, formValues: fv, metadata: md,
+    extras: serializeExtras(ex),
+    sources: (srcs || []).map(sourceId) });
+}
+function currentStateKey() {
+  return stateKeyFor(pages, formValues, metadata, extras, sources);
+}
+/* #474 標題列唯一同步點：目前檔名＋目前總頁數＋未存星號。
+   插頁/刪頁/拖頁/復原/另存改名/切分頁都經這裡重算，
+   不再只在切分頁時寫一次（插頁後標題頁數停在舊值）。 */
+function updateDocTitle() {
+  const el = $('#docname');
+  const d = docs[activeDoc];
+  if (!el) return;
+  if (!d) { el.textContent = ''; return; }
+  el.textContent = d.name + '（' + pages.length + ' 頁）' + (docDirty ? ' *' : '');
+  const total = $('#page-total');
+  if (total) total.textContent = pages.length;
+}
+function setDirty(v) {
+  docDirty = !!v;
+  if (docs[activeDoc]) docs[activeDoc]._dirty = docDirty;
+  updateDocTitle();
+}
+function markDirty() { setDirty(true); }
 function markClean() {
-  docDirty = false;
-  if (docs[activeDoc]) docs[activeDoc]._dirty = false;
-  const el = $('#docname'); if (el) el.textContent = el.textContent.replace(/ \*$/, '');
+  /* 存檔成功：目前內容就是已存狀態，記下簽名供復原比對 */
+  if (docs[activeDoc]) docs[activeDoc]._savedKey = currentStateKey();
+  setDirty(false);
+}
+/* 復原/重做/整批回復後依已存簽名重算未存狀態 */
+function recomputeDirty() {
+  const d = docs[activeDoc];
+  if (!d) return;
+  if (d._savedKey == null) { setDirty(true); return; }
+  setDirty(currentStateKey() !== d._savedKey);
 }
 function docIsDirty(i) { return i === activeDoc ? docDirty : !!(docs[i] && docs[i]._dirty); }
 function hasUnsavedDocs() { return docs.some((d, i) => docIsDirty(i)); }
@@ -188,6 +237,7 @@ function pushHistory() {
   undoStack.push(historyEntry());
   if (undoStack.length > 60) undoStack.shift();
   redoStack = [];
+  markDirty(); // #474 編輯前先記歷史＝即將改內容，標未存（snapshot 本身不標）
 }
 function restore(entry) {
   let json = entry;
@@ -202,6 +252,7 @@ function restore(entry) {
   });
   current = pages.length ? Math.max(0, Math.min(s.current, pages.length - 1)) : 0;
   selectedId = null; multiSel.clear();
+  recomputeDirty(); // #474 回到已存狀態清星號，離開已存狀態亮星號
   refreshAll(); buildFormPanel(); buildAnnotList(); renderOutline(); updateProps();
 }
 function undo() { if (activeDoc < 0 || !undoStack.length) return; redoStack.push(historyEntry()); restore(undoStack.pop()); status('已復原'); }
@@ -229,8 +280,9 @@ async function switchDoc(i) {
     compareOtherSource = d.compare.other; compareDocRef = d;
   } else clearCompareState();
   selectedId = null; multiSel.clear(); selection = null; selectedBookmark = -1; selectedBookmarks.clear(); bookmarkAnchor = -1;
+  setVectorSelection([]); /* #475 向量選取不跨文件殘留，避免在新文件拖到舊形狀索引拆散內容 */
   if (typeof disarmDrawingTool === 'function') disarmDrawingTool();
-  $('#docname').textContent = d.name + '（' + pages.length + ' 頁）' + (docDirty ? ' *' : '');
+  updateDocTitle();
   $('#welcome').hidden = true; $('#viewer').hidden = false;
   renderDocTabs(); buildFormPanel(); buildAnnotList(); renderOutline(); buildAttachPanel();
   refreshAll(); updateProps();
@@ -271,6 +323,7 @@ async function closeDoc(i) {
     activeDoc = -1; sources = []; pages = []; current = 0;
     undoStack = []; redoStack = []; extras = freshExtras(); formValues = {}; metadata = {};
     selectedId = null; multiSel.clear(); selection = null; selectedBookmark = -1; selectedBookmarks.clear(); bookmarkAnchor = -1;
+    setVectorSelection([]);
     docDirty = false; draftAnn = null; drag = null; clearCompareState();
     renderDocTabs(); buildThumbs(); buildFormPanel(); buildAnnotList();
     renderOutline(); updateProps();
@@ -441,7 +494,9 @@ async function loadSource(name, bytes, path) {
   try { fields = await window.ExportCore.getFormFields(PDFLib, bytes); } catch (e) { /* 無表單 */ }
   let tables = [];
   try { tables = await window.ExportCore.readTables(PDFLib, bytes); } catch (e) { /* 無表格物件 */ }
-  return { name, bytes, path: path || null, doc, pageCount: doc.numPages, fields, dims, tables, textCache: new Map(), decryptNote, wasEncrypted };
+  let stamps = [];
+  try { stamps = await window.ExportCore.readStamps(PDFLib, bytes); } catch (e) { /* 無圖章物件 */ }
+  return { name, bytes, path: path || null, doc, pageCount: doc.numPages, fields, dims, tables, stamps, textCache: new Map(), decryptNote, wasEncrypted };
 }
 
 
@@ -535,6 +590,74 @@ async function copyPagesToDoc(fromIdx, indices, toIdx, insertAt) {
   const sorted = [...new Set(indices)].sort((a, b) => a - b);
   return insertPageItems(pageItemsFromDoc(src, sorted), toIdx, insertAt);
 }
+/* #477 縮圖右鍵「擷取選取頁面開成新文件」：單選/Ctrl 多選/Shift 連選
+   依原頁序、含註解直接開成新分頁，不必先另存再開啟。
+   沿用 #353 完整頁面深複製（註解仍可編輯、表單值跟著走）；
+   來源改成無路徑副本，Ctrl+S 走另存、不會覆寫原檔。
+   書籤只帶選取頁內的並重映射頁碼；浮水印/頁首頁尾/頁碼設定跟著帶
+   （與「擷取頁面…」另存的內容一致），附件是文件層級不帶——原文件
+   有附件（原 PDF 內嵌或待嵌入）時狀態明說「附件未一併擷取」，
+   不默默遺失。檔名後綴依目前介面語言（分頁名不在 i18n 翻譯範圍，
+   英/俄介面若仍用中文後綴，分頁名與狀態訊息顯示名會不一致）。 */
+async function extractPagesToNewDoc(indices) {
+  if (!needDoc()) return 0;
+  saveDocState();
+  const src = docs[activeDoc];
+  if (!src) return 0;
+  const sorted = [...new Set(indices && indices.length ? indices : [current])]
+    .filter(i => src.pages[i]).sort((a, b) => a - b);
+  if (!sorted.length) { status('請先在縮圖選取要擷取的頁面'); return 0; }
+  const base = String(src.name || '文件').replace(/\.pdf$/i, '');
+  const locale = (window.I18n && window.I18n.get && window.I18n.get()) || 'zh-Hant';
+  const suffix = locale === 'en' ? '-Extracted pages'
+    : locale === 'ru' ? '-Извлечённые страницы' : '-擷取頁面';
+  let name = base + suffix + '.pdf';
+  for (let n = 2; docs.some(d => d.name === name); n++)
+    name = base + suffix + ' (' + n + ').pdf';
+  const ex = freshExtras();
+  const srcEx = src.extras || {};
+  /* 附件不跟著擷取：待嵌入附件看 extras，原 PDF 內嵌附件要問
+     pdf.js（buildAttachPanel 同一來源），任一有就明說。 */
+  let hasAttachments = !!((srcEx.attachments || []).length);
+  if (!hasAttachments) {
+    for (const s of (src.sources || [])) {
+      try {
+        const atts = s.doc && s.doc.getAttachments
+          ? await s.doc.getAttachments() : null;
+        if (atts && Object.keys(atts).length) { hasAttachments = true; break; }
+      } catch (e) { /* 讀不到附件清單就不誤報 */ }
+    }
+  }
+  ['watermark', 'headerFooter', 'pageNumber', 'removeHeaderFooter'].forEach(k => {
+    if (srcEx[k]) ex[k] = JSON.parse(JSON.stringify(srcEx[k]));
+  });
+  const pageMap = new Map(sorted.map((p, i) => [p, i]));
+  let prevDepth = -1;
+  ex.bookmarks = (srcEx.bookmarks || [])
+    .filter(b => b && pageMap.has(b.page))
+    .map(b => {
+      const depth = Math.max(0, Math.min(b.depth || 0, prevDepth + 1));
+      prevDepth = depth;
+      return Object.assign({}, b, { page: pageMap.get(b.page), depth });
+    });
+  const d = { name, sources: [], pages: [], current: 0, _dirty: true,
+    formValues: {},
+    metadata: Object.assign({}, src.metadata || {},
+      { title: name.replace(/\.pdf$/i, '') }),
+    extras: ex, undoStack: [], redoStack: [], scale: src.scale || 1.2 };
+  d.pages = clonePageItemsInto(pageItemsFromDoc(src, sorted), d);
+  /* 來源換無路徑副本（bytes/pdf.js 文件共用）：新文件存檔一律另存，
+     不得因 sources[0].path 指向原檔而 Ctrl+S 覆寫原文件。 */
+  d.sources = d.sources.map(s => Object.assign({}, s, { path: null }));
+  docs.push(d);
+  activeDoc = -1;
+  await switchDoc(docs.length - 1);
+  fitWidth();
+  status('已擷取 ' + sorted.length + ' 頁開成新文件「' + name +
+    '」（含註解，原文件保留；存檔時另存新檔，不會覆寫原檔' +
+    (hasAttachments ? '；附件未一併擷取' : '') + '）');
+  return sorted.length;
+}
 function copyPagesToClipboard(indices) {
   saveDocState();
   const d = docs[activeDoc];
@@ -593,11 +716,7 @@ function copyAnnSelection(cut) {
       const i = pg.anns.indexOf(ann);
       if (i >= 0) pg.anns.splice(i, 1);
       leaveImageCover(pg, ann);
-      if (ann.type === 'table' && ann._restoredRect)
-        pg.anns.push({ id: uid++, type: 'cover', text: '', size: 12,
-          color: '#000000', bg: '#ffffff',
-          x: ann._restoredRect.x - 1, y: ann._restoredRect.y - 1,
-          w: ann._restoredRect.w + 2, h: ann._restoredRect.h + 2 });
+      leaveRestoredCover(pg, ann);
     });
     selectedId = null; multiSel.clear();
     drawOverlay(); buildAnnotList(); buildFormPanel(); updateProps();
@@ -621,6 +740,7 @@ function pasteAnnSelection(pageIdx) {
     const c = JSON.parse(JSON.stringify(ann));
     c.id = uid++;
     detachImageEdit(c); // 貼上的是副本，不跟原頁底層圖片綁定
+    detachRestored(c); // #472 副本不跟原頁還原圖章/表格綁定
     if (samePage) translateAnn(c, 14, -14);
     const [ax, ay] = annAnchor(c);
     const nx = Math.max(0, Math.min(Math.max(0, dims.w - (c.w || 0)), ax));
@@ -661,6 +781,11 @@ async function openDocument(name, bytes, path, newTab) {
       if (d.pages[it.page]) d.pages[it.page].anns.push(
         Object.assign({}, it.ann, { id: uid++ }));
     });
+    /* #472 重開還原圖章物件：整顆可選取/移動/刪除（內容已在來源頁） */
+    (src.stamps || []).forEach(it => {
+      if (d.pages[it.page]) d.pages[it.page].anns.push(
+        Object.assign({}, it.ann, { id: uid++ }));
+    });
     try {
       const md = await src.doc.getMetadata();
       d.metadata.title = (md.info && md.info.Title) ||
@@ -683,6 +808,10 @@ async function openDocument(name, bytes, path, newTab) {
       annots: window.IncrementalSaveCore
         ? window.IncrementalSaveCore.annotSnapshot(d.pages) : []
     };
+    /* #474 開啟當下就是已存狀態：記簽名，編輯後復原回來星號要清 */
+    d.path = path || null;
+    d._dirty = false;
+    d._savedKey = stateKeyFor(d.pages, d.formValues, d.metadata, d.extras, d.sources);
     const genBeforeSwitch = viewModeGen;
     if (newTab || !docs.length) {
       saveDocState();
@@ -758,6 +887,10 @@ async function mergeDocuments(files, insertAt) {
     const newPages = Array.from({ length: src.pageCount }, (_, i) =>
       ({ id: uid++, src: srcIdx, srcIndex: i, blank: false, rot: 0, anns: [] }));
     (src.tables || []).forEach(it => {
+      if (newPages[it.page]) newPages[it.page].anns.push(
+        Object.assign({}, it.ann, { id: uid++ }));
+    });
+    (src.stamps || []).forEach(it => {
       if (newPages[it.page]) newPages[it.page].anns.push(
         Object.assign({}, it.ann, { id: uid++ }));
     });
@@ -1021,6 +1154,11 @@ function drawAnnsToCanvas(canvasEl, pageIdx, scaleVal, draft) {
   try {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
+    /* #473 浮水印/頁首頁尾預覽也要畫在雙頁右頁/分割區/連續捲動頁，
+       舊版只畫單頁 overlay，其他模式按確定後看不到預覽。 */
+    drawWatermarkPreview(ctx, pageIdx, scaleVal,
+      parseFloat(canvasEl.style.width) || canvasEl.width / dpr,
+      parseFloat(canvasEl.style.height) || canvasEl.height / dpr);
     (pg.anns || []).concat(draft ? [draft] : []).forEach(a => {
       /* 單一註解畫失敗不可整批中斷：快照曾因此失敗、剪貼簿留舊圖，
          看起來像翻譯後快照還是原文。跳過壞的、其餘照畫。 */
@@ -1483,14 +1621,34 @@ function editedShapeHitDistance(sh, edit, px, py) {
   return shapeHitDistance(editedVectorShape(sh, edit), px, py);
 }
 const vectorShapeCache = new Map();
+const vectorShapeBytesIds = new WeakMap();
+let vectorShapeBytesSeq = 0;
 async function loadVectorShapes(idx) {
   const pg = pages[idx];
   if (!pg || pg.blank || pg.imageDataUrl || !window.V8Layer || !window.V8Core) return [];
+  /* #475 快取先查：pageContentString 每次都用 pdf-lib 重載整份
+     文件，選取工具每次點選先辨認壓平表格時會明顯卡頓、快速
+     拖曳甚至被吃掉。以來源 bytes 物件身分＋頁序為鍵，同一份
+     來源內容不變，形狀解析結果可直接重用。 */
+  const srcObj = sources[pg.src];
+  const bytes = srcObj && srcObj.bytes;
+  let cacheKey = null;
+  if (bytes && typeof bytes === 'object') {
+    if (!vectorShapeBytesIds.has(bytes))
+      vectorShapeBytesIds.set(bytes, ++vectorShapeBytesSeq);
+    cacheKey = vectorShapeBytesIds.get(bytes) + ':' + pg.srcIndex;
+    const cached = vectorShapeCache.get(cacheKey);
+    if (cached) {
+      cached.forEach(sh => registerVectorShape(pg, sh));
+      vectorShapesLoaded.add(pg);
+      return cached;
+    }
+  }
   const content = await window.V8Layer.pageContentString(pg);
   /* CAD 大圖內容串流常超過 4MB：舊版 slice 截斷後，後半段線條
      根本不在解析結果裡，怎麼點都選不到（#378 真因之一）。
      改解析完整串流並快取，避免每次點擊重解析。 */
-  const key = pg.src + ':' + pg.srcIndex + ':' + content.length;
+  const key = cacheKey || (pg.src + ':' + pg.srcIndex + ':' + content.length);
   let shapes = vectorShapeCache.get(key);
   if (!shapes) {
     shapes = window.V8Core.buildContentTree(content).shapes || [];
@@ -1598,12 +1756,88 @@ async function marqueeSelectObjects(idx, rect, opts) {
   const annHits = (pg.anns || []).filter(a => rectsIntersect(annBBox(a), rect));
   let shapes = [];
   try { shapes = await loadVectorShapes(idx); } catch (e) { shapes = []; }
-  const vectorHits = shapes.filter(sh => {
+  let vectorHits = shapes.filter(sh => {
     if (sh.hasClip) return false;
     const edit = vectorEditOf(pg, sh.index);
     return !edit.delete && vectorShapeIntersectsRect(sh, edit, rect);
   });
+  /* #475 被後畫不透明大填色矩形遮住的形狀看不見（例如表格
+     移動後留下的白底遮蓋下的舊框線），圈選不應選進來，
+     否則整組拖曳會把不可見舊形狀一起搬、存檔改寫內容。 */
+  const covers = shapes.filter(sh => {
+    if (!sh.fill || sh.hasClip) return false;
+    const b = vectorBBox(sh, vectorEditOf(pg, sh.index));
+    return b.w >= 20 && b.h >= 20;
+  }).map(sh => ({ index: sh.index,
+    b: vectorBBox(sh, vectorEditOf(pg, sh.index)) }));
+  if (covers.length) {
+    vectorHits = vectorHits.filter(sh => {
+      const b = vectorBBox(sh, vectorEditOf(pg, sh.index));
+      const area = Math.max(b.w, 0.01) * Math.max(b.h, 0.01);
+      return !covers.some(c => {
+        if (c.index <= sh.index) return false;
+        const ix = Math.max(0, Math.min(b.x + b.w, c.b.x + c.b.w) -
+          Math.max(b.x, c.b.x));
+        const iy = Math.max(0, Math.min(b.y + b.h, c.b.y + c.b.h) -
+          Math.max(b.y, c.b.y));
+        /* 線段 bbox 一邊為 0：固定座標落在遮蓋內即算遮住 */
+        const fx = b.w < 0.01
+          ? (b.x >= c.b.x - 0.5 && b.x <= c.b.x + c.b.w + 0.5 ? 1 : 0)
+          : ix / b.w;
+        const fy = b.h < 0.01
+          ? (b.y >= c.b.y - 0.5 && b.y <= c.b.y + c.b.h + 0.5 ? 1 : 0)
+          : iy / b.h;
+        return fx * fy >= 0.85 &&
+          c.b.w * c.b.h > area * 1.2;
+      });
+    });
+    /* 白底遮蓋矩形本身（近白色大填色、其上大半被後畫內容
+       蓋住）圈選也不選，否則整組拖曳會搬走遮蓋露出舊內容。 */
+    vectorHits = vectorHits.filter(sh => {
+      const f = sh.fill;
+      if (!Array.isArray(f) || f.length < 3) return true;
+      if (Math.min(f[0], f[1], f[2]) < 0.95) return true;
+      const b = vectorBBox(sh, vectorEditOf(pg, sh.index));
+      if (b.w < 20 || b.h < 20) return true;
+      let coveredArea = 0;
+      for (const c of covers) {
+        if (c.index <= sh.index) continue;
+        const ix = Math.max(0, Math.min(b.x + b.w, c.b.x + c.b.w) -
+          Math.max(b.x, c.b.x));
+        const iy = Math.max(0, Math.min(b.y + b.h, c.b.y + c.b.h) -
+          Math.max(b.y, c.b.y));
+        coveredArea += ix * iy;
+      }
+      return coveredArea < b.w * b.h * 0.6;
+    });
+  }
   if (!annHits.length && !vectorHits.length) return 0;
+  /* #475 圈選完整包住一張壓平表格時整張辨認選取，不把底色/
+     框線矩形逐個選進來（整組拖曳會漏掉文字、拆散表格）。
+     只圈到一部分維持原有逐個向量選取。 */
+  for (let guard = 0; guard < 4 && vectorHits.length; guard++) {
+    const candidates = [[rect.x + rect.w / 2, rect.y + rect.h / 2]]
+      .concat(vectorHits.slice(0, 12).map(sh => {
+        const b = vectorBBox(sh, vectorEditOf(pg, sh.index));
+        return [b.x + b.w / 2, b.y + b.h / 2];
+      }));
+    let created = null;
+    for (const [cx, cy] of candidates) {
+      const det = await detectFlattenedTableAt(idx, cx, cy);
+      if (!det) continue;
+      const r = det.rect;
+      if (r.x < rect.x - 2 || r.y < rect.y - 2 ||
+          r.x + r.w > rect.x + rect.w + 2 ||
+          r.y + r.h > rect.y + rect.h + 2) continue;
+      created = createRecognizedTable(idx, det,
+        { additive: true, quiet: true });
+      const idxSet = new Set(det.shapeIndices);
+      vectorHits = vectorHits.filter(sh => !idxSet.has(sh.index));
+      annHits.push(created);
+      break;
+    }
+    if (!created) break;
+  }
   if (opts.additive) {
     const haveVec = new Set(selectedVectors
       .filter(x => x.pageIdx === idx).map(x => x.shape.index));
@@ -1810,6 +2044,163 @@ function drawVectorSelection(ctx, pageIdx) {
   }
   ctx.restore();
 }
+/* #472 舊版存檔的圖章已壓進內容（文字＋向量邊框、無物件資料）：
+   點到時嚴格辨認（已知圖章文字＋緊貼邊框，或雙框同色＋置中
+   短文字）並還原成 stamp 物件，之後選取/移動/刪除/右鍵都
+   走一般註解路徑。辨認不到不亂認，維持文字/向量編輯。 */
+function stampBorderShapes(shapes, rect) {
+  return (shapes || []).filter(sh => {
+    if (!sh || sh.hasClip || !sh.closed || !sh.bbox) return false;
+    if (sh.paint === 'fill') return false;
+    const [x, y, w, h] = sh.bbox;
+    return w >= 50 && w <= 340 && h >= 24 && h <= 180 &&
+      x <= rect.x + 2 && y <= rect.y + 2 &&
+      x + w >= rect.x + rect.w - 2 && y + h >= rect.y + rect.h - 2 &&
+      rect.x - x <= 48 && rect.y - y <= 40 &&
+      (x + w) - (rect.x + rect.w) <= 48 &&
+      (y + h) - (rect.y + rect.h) <= 40;
+  });
+}
+function knownStampForText(text) {
+  const norm = String(text || '').replace(/\s+/g, '');
+  if (!norm || !window.StampCore) return null;
+  return window.StampCore.STAMPS.find(st =>
+    !/\{/.test(st.text) &&
+    st.text.replace(/\s+/g, '') === norm) || null;
+}
+async function detectLegacyStampAt(idx, px, py) {
+  const pg = pages[idx];
+  if (!pg || pg.blank || pg.imageDataUrl || !window.Core3 ||
+      !window.V8Layer || !window.V8Core) return null;
+  if (hitTestPage(idx, px, py)) return null;
+  let blocks = [], shapes = [];
+  try {
+    const { items } = await pageText(pg);
+    blocks = window.Core3.groupTextBlocks(items);
+    shapes = await loadVectorShapes(idx);
+  } catch (e) { return null; }
+  const live = shapes.filter(sh =>
+    !vectorEditOf(pg, sh.index).delete);
+  for (const block of blocks) {
+    if (!block.text || Math.abs(block.angle || 0) > 3) continue;
+    const borders = stampBorderShapes(live, block)
+      .filter(sh => px >= sh.bbox[0] - 4 &&
+        px <= sh.bbox[0] + sh.bbox[2] + 4 &&
+        py >= sh.bbox[1] - 4 && py <= sh.bbox[1] + sh.bbox[3] + 4)
+      .sort((a, b) => (b.bbox[2] * b.bbox[3]) -
+        (a.bbox[2] * a.bbox[3]));
+    if (!borders.length) continue;
+    const outer = borders[0];
+    const [ox, oy, ow, oh] = outer.bbox;
+    const inner = borders.find(sh => sh !== outer &&
+      Math.abs((sh.bbox[0] + sh.bbox[2] / 2) - (ox + ow / 2)) <= 6 &&
+      Math.abs((sh.bbox[1] + sh.bbox[3] / 2) - (oy + oh / 2)) <= 6 &&
+      sh.bbox[0] - ox >= 1.5 && sh.bbox[0] - ox <= 8);
+    const known = knownStampForText(block.text);
+    const strokeHex = rgbArrHex(outer.stroke);
+    const colorClose = known && [0, 1, 2].every(i =>
+      Math.abs(parseInt(strokeHex.slice(1 + i * 2, 3 + i * 2), 16) -
+        parseInt(known.color.slice(1 + i * 2, 3 + i * 2), 16)) <= 48);
+    const centered =
+      Math.abs((block.x + block.w / 2) - (ox + ow / 2)) <= 14 &&
+      Math.abs((block.y + block.h / 2) - (oy + oh / 2)) <= 12;
+    const customLike = !!inner && centered &&
+      block.text.replace(/\s+/g, '').length <= 24 &&
+      (block.fontSize || 0) >= 13;
+    if (!((known && (colorClose || inner)) || customLike)) continue;
+    const existing = (pg.anns || []).find(a => a.type === 'stamp' &&
+      a._restoredRect &&
+      Math.abs(a._restoredRect.x - ox) <= 2 &&
+      Math.abs(a._restoredRect.y - oy) <= 2 &&
+      Math.abs(a._restoredRect.w - ow) <= 2 &&
+      Math.abs(a._restoredRect.h - oh) <= 2);
+    if (existing) return existing;
+    const ann = { id: uid++, type: 'stamp',
+      text: block.text, x: ox, y: oy, w: ow, h: oh,
+      size: block.fontSize || (known && known.size) || 18,
+      color: strokeHex, borderColor: strokeHex,
+      shape: outer.kind === 'curve'
+        ? (Math.abs(ow - oh) <= 8 ? 'circle' : 'oval')
+        : ((known && known.shape) || 'rect'),
+      borderStyle: inner ? 'double'
+        : (outer.dash && outer.dash.array && outer.dash.array.length
+          ? 'dashed' : 'single'),
+      lineWidth: outer.lineWidth || 2.5,
+      stampId: known ? known.id : '',
+      _legacyStamp: true,
+      _restoredRect: { x: ox, y: oy, w: ow, h: oh } };
+    ann._restoredData = window.ExportCore &&
+      window.ExportCore.serializeStamp
+      ? window.ExportCore.serializeStamp(ann) : null;
+    pg.anns.push(ann);
+    markDirty();
+    buildAnnotList();
+    return ann;
+  }
+  return null;
+}
+/* #475 壓平/物件遺失表格辨認：表格物件資料不在檔案裡時，頁面只剩
+   底色矩形、框線與文字，舊版選取工具點下去只選到單一矩形，
+   一拖就與文字分離遮住表頭。點選時先嚴格辨認完整格線＋格內
+   文字（TableCore.detectFlattenedTable），辨認到就重建成整張
+   表格物件（_restoredRect/_restoredData 走既有還原路徑：未改
+   不重畫、移動/改字存檔真擦舊處、再存檔嵌入物件資料）。
+   辨認本身不寫歷史不標未存（畫面與內容未變）；真的拖曳/編輯
+   時各拖曳路徑照常 pushHistory。辨認不到回傳 null，維持原有
+   單一向量/文字編輯。 */
+async function detectFlattenedTableAt(idx, px, py) {
+  const pg = pages[idx];
+  if (!pg || pg.blank || pg.imageDataUrl) return null;
+  if (!window.TableCore || !window.TableCore.detectFlattenedTable) return null;
+  if (hitTestPage(idx, px, py)) return null; // 上層註解優先
+  let shapes = [];
+  try { shapes = await loadVectorShapes(idx); } catch (e) { return null; }
+  if (!shapes.length) return null;
+  let items = [];
+  try {
+    const data = await pageText(pg);
+    items = (data.items || []).map(it => ({
+      str: it.str, x: it.transform[4], y: it.transform[5],
+      w: it.width, h: it.height,
+      size: it.height || Math.abs(it.transform[3]) || 12,
+      bold: /bold/i.test(it.fontName || '')
+    }));
+  } catch (e) { items = []; }
+  /* 已移動/刪除的向量以顯示位置為準：把 vectorEdits 套到形狀
+     bbox/segments 再辨認，已刪除形狀不參與。 */
+  const shown = shapes.filter(sh => !vectorEditOf(pg, sh.index).delete)
+    .map(sh => editedVectorShape(sh, vectorEditOf(pg, sh.index)));
+  try {
+    return window.TableCore.detectFlattenedTable(shown, items, px, py);
+  } catch (e) { return null; }
+}
+function createRecognizedTable(idx, det, opts) {
+  opts = opts || {};
+  const pg = pages[idx];
+  const ann = Object.assign({}, det.table, { id: uid++ });
+  ann._restoredRect = { x: det.rect.x, y: det.rect.y,
+    w: det.rect.w, h: det.rect.h };
+  ann._restoredData = window.TableCore.serialize(ann);
+  pg.anns.push(ann);
+  if (!opts.additive) { setVectorSelection([]); multiSel.clear(); }
+  multiSel.add(ann.id);
+  selectedId = ann.id;
+  drawOverlay();
+  if (idx !== current && typeof renderSecondPage === 'function')
+    renderSecondPage();
+  if (window.ScrollView && window.ScrollView.refreshAnns)
+    window.ScrollView.refreshAnns();
+  buildAnnotList();
+  updateProps();
+  if (!opts.quiet)
+    status('已辨認壓平表格並整張選取：拖曳移動整張表格，雙擊改儲存格');
+  return ann;
+}
+async function recognizeFlattenedTableAt(idx, px, py, opts) {
+  const det = await detectFlattenedTableAt(idx, px, py);
+  if (!det) return null;
+  return createRecognizedTable(idx, det, opts);
+}
 async function smartEditObjectAt(idx, px, py, ctx) {
   ctx = ctx || {};
   const pg = pages[idx];
@@ -1828,6 +2219,31 @@ async function smartEditObjectAt(idx, px, py, ctx) {
     status('已選取既有物件（' + (ANN_LABEL[annHit.type] || annHit.type) + '），可按住拖曳移動');
     return { kind: 'ann', ann: annHit, created: false };
   }
+  // 1b. #472 舊版壓平圖章整顆辨認，優先於文字區塊/邊框向量，
+  // 否則只選到文字或單條邊框，刪除刪不掉整顆圖章。
+  const legacyStamp = await detectLegacyStampAt(idx, px, py)
+    .catch(() => null);
+  if (legacyStamp) {
+    if (ctx.additive) {
+      if (multiSel.has(legacyStamp.id)) multiSel.delete(legacyStamp.id);
+      else multiSel.add(legacyStamp.id);
+      selectedId = legacyStamp.id;
+      status('已多選 ' + (selectedVectors.length + multiSel.size) + ' 個物件，拖曳任一個一起移動');
+      return { kind: 'ann', ann: legacyStamp, created: true, additive: true };
+    }
+    setVectorSelection([]);
+    selectedId = legacyStamp.id; multiSel.clear();
+    multiSel.add(legacyStamp.id);
+    status('已選取圖章，可拖曳移動、Delete 或右側屬性刪除，存檔時整顆移除');
+    drawOverlay(); updateProps();
+    return { kind: 'ann', ann: legacyStamp, created: true };
+  }
+  // 1b. #475 壓平表格先整張辨認，避免只選到單一底色/框線矩形
+  // 一拖就拆散遮字；辨認不到才走下面的向量/文字辨識。
+  const recTable = await recognizeFlattenedTableAt(idx, px, py,
+    { additive: !!ctx.additive });
+  if (recTable) return { kind: 'ann', ann: recTable, created: true,
+    additive: !!ctx.additive };
   // 2a. 線條正中點擊優先於文字區塊：CAD 線常穿過文字框，
   // 舊版文字先搶命中，線永遠選不到（#378）。
   let nearVector = null;
@@ -1913,7 +2329,7 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
     const move = (ev) => {
       if (drag !== d) return;
       const [px, py] = posFor(ev);
-      const dx = px - d.last[0], dy = py - d.last[1];
+      const [dx, dy] = dragLockDeltaFor(d, px, py, ev.shiftKey); d.last = [px, py];
       if (dx || dy) {
         if (!d.moved && d.ownsHistory === false) {
           pushHistory(); d.ownsHistory = true;
@@ -1994,8 +2410,9 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
             : null);
       redrawFn(); updateProps();
       if (res && res.ann && !res.additive && wasTool === 'editobjects' && down &&
-          !(drag && drag.kind === 'marquee' &&
-            Math.hypot(drag.last[0] - px, drag.last[1] - py) >= 4)) {
+          (res.ann.type === 'table' || !(drag && drag.kind === 'marquee' &&
+            Math.hypot(drag.last[0] - px, drag.last[1] - py) >= 4))) {
+        /* #475 辨認出的整張表格取代圈選候選，同一次拖曳整表移動 */
         if (!res.created) pushHistory();
         drag = { kind: 'move', ann: res.ann, last: [px, py], moved: false, idx,
           ownsHistory: !res.created,
@@ -2013,8 +2430,28 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
     if (tool === 'textsel' || tool === 'select') {
       // 與主頁一致：選擇工具點到註解=選註解，沒點到=拖曳選文字。
       // 舊版右頁/分割區 select 只選註解，wang 實機選不到字（連續同病見 app3）。
+      let recState = null;
       if (tool === 'select') {
-        const hit = hitTestPage(idx, px, py);
+        const hit = hitTestPage(idx, px, py) ||
+          await detectLegacyStampAt(idx, px, py).catch(() => null);
+        /* #475 右頁/分割選取工具點壓平表格：平行辨認整張，
+           不擋圈選/選字啟動；辨認到且滑鼠還按著接管整表移動。 */
+        if (!hit) {
+          recState = { down: true, last: [px, py],
+            additive: !!(e.shiftKey || e.ctrlKey || e.metaKey),
+            shift: !!e.shiftKey, pageIdx: idx };
+          recState.onMove = (ev) => {
+            const q = pos(ev); recState.last = [q.px, q.py];
+          };
+          recState.onUp = (ev) => {
+            recState.down = false;
+            const q = pos(ev); recState.last = [q.px, q.py];
+          };
+          document.addEventListener('pointermove', recState.onMove);
+          document.addEventListener('pointerup', recState.onUp);
+          recState.promise = detectFlattenedTableAt(idx, px, py)
+            .catch(() => null);
+        }
         const additive = !hit && !!(e.shiftKey || e.ctrlKey || e.metaKey);
         const keepGroup = hit && multiSel.has(hit.id) &&
           (multiSel.size + selectedVectors.length > 1);
@@ -2040,6 +2477,30 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
         marquee: tool === 'select',
         additive: !!(e.shiftKey || e.ctrlKey || e.metaKey) };
       const d = drag;
+      if (recState) {
+        const rs = recState;
+        rs.promise.then(det => {
+          document.removeEventListener('pointermove', rs.onMove);
+          document.removeEventListener('pointerup', rs.onUp);
+          if (!det) return;
+          const dx = rs.last[0] - px, dy = rs.last[1] - py;
+          const dist = Math.hypot(dx, dy);
+          if (!rs.down && dist >= 4) return;
+          if (drag === d) drag = null;
+          altDraft = null; clearTextSelection();
+          const ann = createRecognizedTable(rs.pageIdx, det,
+            { additive: rs.additive });
+          if (rs.down && !rs.shift) {
+            pushHistory();
+            drag = { kind: 'move', ann, last: rs.last.slice(),
+              moved: dist > 0.5, idx: rs.pageIdx, ownsHistory: true,
+              grab: [px - annAnchor(ann)[0], py - annAnchor(ann)[1]] };
+            if (dist > 0.5) moveSelectionGroup(rs.pageIdx, dx, dy, ann);
+            startAltMoveDoc(drag);
+          }
+          redrawFn(); updateProps();
+        });
+      }
       status('選取文字：拖曳選取第 ' + (idx + 1) + ' 頁文字，放開後右鍵可加入書籤');
       const lines = await getTextLines(pages[idx]).catch(() => []);
       d.lines = lines;
@@ -2052,7 +2513,8 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
       return;
     }
     if (tool === 'editannot') {
-      const hit = hitTestPage(idx, px, py);
+      const hit = hitTestPage(idx, px, py) ||
+        await detectLegacyStampAt(idx, px, py).catch(() => null);
       selectedId = hit ? hit.id : null;
       multiSel.clear();
       if (hit) { pushHistory(); drag = { kind: 'move', ann: hit, last: [px, py], moved: false, idx, ownsHistory: true,
@@ -2074,7 +2536,7 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
     if (POLY_TOOLS.includes(tool)) {
       /* 雙頁右頁/分割/分割連續：多點測量綁被點的這一頁，不落左頁；
          跨頁點第二點由 handlePolyClick 取消重來並提示。 */
-      await handlePolyClick(idx, px, py, (d) => { altDraft = d; redrawFn(); });
+      await handlePolyClick(idx, px, py, (d) => { altDraft = d; redrawFn(); }, e.shiftKey);
       return;
     }
     if (ALT_DRAG_TOOLS.includes(tool)) {
@@ -2092,7 +2554,7 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
       /* 多點測量在這一頁進行中：游標預覽線段畫在這一頁的 overlay */
       if (polyPoints && polyPoints.points.length && polyPoints.pageIdx === getIdx()) {
         const { px, py } = pos(e);
-        altDraft = polyDraftAnn(polyPoints.points.concat([[px, py]]));
+        altDraft = polyDraftWithPreview(px, py, e.shiftKey);
         redrawFn();
       }
       return;
@@ -2133,7 +2595,7 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
          微小抖動不算拖曳移動。 */
       if (drag.vectorItem && !drag.moved &&
           Math.hypot(px - drag.start[0], py - drag.start[1]) < 2) return;
-      const dx = px - drag.last[0], dy = py - drag.last[1];
+      const [dx, dy] = dragLockDeltaFor(drag, px, py, e.shiftKey); drag.last = [px, py];
       if (dx || dy) {
         /* #415 選取新建的未編輯圖片沒寫歷史，真的拖動才寫 */
         if (!drag.moved && drag.ownsHistory === false) {
@@ -2148,10 +2610,13 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
     if (drag.kind === 'draw') {
       drag.points.push([px, py]);
       const r = rectFromDrag(drag.start, [px, py]);
-      if (drag.tool === 'line' || drag.tool === 'arrow')
-        altDraft = { type: drag.tool, points: [drag.start, [px, py]], color: o.color,
+      if (drag.tool === 'line' || drag.tool === 'arrow') {
+        const sn = lineSnapPoint(drag.start, px, py, e.shiftKey);
+        altDraft = { type: drag.tool, points: [drag.start, sn.point], color: o.color,
           lineWidth: o.lineWidth, opacity: o.opacity, arrowStyle: o.arrowStyle,
-          fill: o.fill, fillOpacity: o.fillOpacity };
+          fill: o.fill, fillOpacity: o.fillOpacity,
+          snapLabel: sn.snapLabel, snapAt: sn.point };
+      }
       else if (drag.tool === 'freehand')
         altDraft = { type: 'freehand', points: drag.points, color: o.color,
           lineWidth: o.lineWidth, opacity: o.opacity };
@@ -2244,7 +2709,8 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
     }
     if (d.tool === 'snapshot') { status('快照請在主區頁面框選'); redrawFn(); return; }
     if ((d.tool === 'line' || d.tool === 'arrow'))
-      await altCreateAnn(d.idx, d.tool, { points: [d.start, [px, py]] });
+      await altCreateAnn(d.idx, d.tool,
+        { points: [d.start, lineSnapPoint(d.start, px, py, e.shiftKey).point] });
     else if (d.tool === 'freehand')
       await altCreateAnn(d.idx, 'freehand', { points: d.points });
     else if (d.tool === 'callout') {
@@ -2467,6 +2933,36 @@ function detachImageEdit(a) {
   delete a.orig; delete a.bgPatch; delete a.bgPatchRect;
   delete a.origDataHash; delete a.origHasAlpha;
 }
+/* #435 表格/#472 圖章重開還原物件：來源頁內容已有向量/文字，
+   刪除或移走時原處留擦除 cover（存檔真刪舊文字與邊框，
+   真刪不到才白底遮）；複製/貼上/跨頁的副本解除還原綁定，
+   否則副本會被當未修改不畫、或擦到原頁位置。 */
+function isRestoredAnn(a) {
+  return !!(a && (a.type === 'table' || a.type === 'stamp') &&
+    a._restoredRect);
+}
+function restoredCoverAnn(a) {
+  if (!isRestoredAnn(a)) return null;
+  const r = a._restoredRect;
+  return { id: uid++, type: 'cover', text: '', size: 12,
+    color: '#000000', bg: '#ffffff', _eraseRestored: true,
+    x: r.x - 1, y: r.y - 1, w: r.w + 2, h: r.h + 2 };
+}
+function leaveRestoredCover(page, a) {
+  const cover = restoredCoverAnn(a);
+  if (page && cover) page.anns.push(cover);
+  return !!cover;
+}
+function detachRestored(a) {
+  if (a && (a.type === 'table' || a.type === 'stamp')) {
+    delete a._restoredRect; delete a._restoredData;
+  }
+}
+function stampUnchanged(a) {
+  return !!(a && a.type === 'stamp' && a._restoredData &&
+    window.ExportCore && window.ExportCore.stampDataEquals &&
+    window.ExportCore.stampDataEquals(a, a._restoredData));
+}
 /* 把一組註解移到另一頁：primary 落在 (targetPx-grabDX, targetPy-grabDY)，
    其餘保持相對位置。回傳是否真的換頁。 */
 function moveAnnsToPage(list, fromIdx, toIdx, targetPx, targetPy, grabDX, grabDY) {
@@ -2485,7 +2981,9 @@ function moveAnnsToPage(list, fromIdx, toIdx, targetPx, targetPy, grabDX, grabDY
   present.forEach(a => {
     from.anns.splice(from.anns.indexOf(a), 1);
     leaveImageCover(from, a);
+    leaveRestoredCover(from, a);
     detachImageEdit(a);
+    detachRestored(a);
     translateAnn(a, dx, dy);
     pages[toIdx].anns.push(a);
   });
@@ -2594,27 +3092,48 @@ function drawRulers(ctx) {
   for (let y = 0, i = 0; y < h; y += step, i++) ctx.fillText(String(i * 50), 2, y + 11);
   ctx.restore();
 }
-function drawWatermarkPreview(ctx) {
-  const wm = extras.watermark;
-  if (!wm || !wm.text) return;
-  const w = $('#overlay').clientWidth, h = $('#overlay').clientHeight;
-  ctx.save();
-  ctx.globalAlpha = wm.opacity == null ? 0.18 : wm.opacity;
-  ctx.fillStyle = wm.color || '#888';
-  ctx.font = 'bold ' + (wm.size || 48) * scale + 'px "Microsoft JhengHei",sans-serif';
-  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  const draw = (cx, cy) => {
-    ctx.save(); ctx.translate(cx, cy); ctx.rotate(-(wm.rotation == null ? 45 : wm.rotation) * Math.PI / 180);
-    ctx.fillText(wm.text, 0, 0); ctx.restore();
-  };
-  if (wm.tile) { for (let y = 100; y < h; y += 220 * scale) for (let x = 140; x < w; x += 320 * scale) draw(x, y); }
-  else draw(w / 2, h / 2);
-  ctx.restore();
-  /* 頁首頁尾/頁碼即時預覽（存檔才寫入 PDF）：邊距、字型、頁清單與
-     代碼展開都與匯出一致，只畫套用範圍內的頁。 */
+/* #473 對話框調整中的浮水印即時預覽覆寫：只影響畫面，不寫入 extras、
+   不 pushHistory、不 markDirty；取消即清除還原，確定才正式寫入
+   （確定走 pushHistory 標未存，因為存檔內容真的會變）。 */
+let wmPreviewOverride = null;
+function refreshWatermarkPreview() {
+  drawOverlay();
+  if (viewMode !== 'single' && typeof drawAltOverlay === 'function') drawAltOverlay();
+  if (window.ScrollView && window.ScrollView.refreshAnns) window.ScrollView.refreshAnns();
+}
+/* 浮水印＋頁首頁尾即時預覽（存檔才寫入 PDF）：單頁/雙頁/分割/連續
+   捲動共用。只畫套用範圍內的頁，中心點/平鋪格點與匯出共用
+   ExportCore.watermarkCenters，變數展開與匯出一致。 */
+function drawWatermarkPreview(ctx, pageIdx, scaleVal, w, h) {
+  pageIdx = pageIdx == null ? current : pageIdx;
+  scaleVal = scaleVal || scale;
+  if (w == null) { w = $('#overlay').clientWidth; h = $('#overlay').clientHeight; }
+  const wm = wmPreviewOverride || extras.watermark;
+  const EC = window.ExportCore;
+  if (wm && wm.text && (!EC || EC.watermarkApplies(wm, pageIdx + 1))) {
+    const text = EC ? EC.formatPageText(wm.text, pageIdx + 1, pages.length) : wm.text;
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, Math.max(0, wm.opacity == null ? 0.18 : wm.opacity));
+    ctx.fillStyle = wm.color || '#888';
+    ctx.font = 'bold ' + Math.min(500, Math.max(1, wm.size || 48)) * scaleVal +
+      'px "Microsoft JhengHei",sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const centers = EC ? EC.watermarkCenters(wm, w / scaleVal, h / scaleVal)
+      : [[w / scaleVal / 2, h / scaleVal / 2]];
+    centers.forEach(c => {
+      ctx.save();
+      ctx.translate(c[0] * scaleVal, h - c[1] * scaleVal);
+      ctx.rotate(-(wm.rotation == null ? 45 : wm.rotation) * Math.PI / 180);
+      ctx.fillText(text, 0, 0);
+      ctx.restore();
+    });
+    ctx.restore();
+  }
+  /* 頁首頁尾/頁碼即時預覽：邊距、字型、頁清單與代碼展開都與匯出
+     一致，只畫套用範圍內的頁（#473 一併補上雙頁/連續模式）。 */
   [extras.headerFooter, extras.pageNumber].forEach(hf => {
     if (!hf) return;
-    if (Array.isArray(hf.pages) && !hf.pages.includes(current + 1)) return;
+    if (Array.isArray(hf.pages) && !hf.pages.includes(pageIdx + 1)) return;
     const HF = window.HeaderFooterCore;
     const mg = hf.marginsMm && HF ? {
       left: HF.mmToPt(hf.marginsMm.left), right: HF.mmToPt(hf.marginsMm.right),
@@ -2623,20 +3142,20 @@ function drawWatermarkPreview(ctx) {
     ctx.save();
     ctx.fillStyle = hf.color || '#555';
     ctx.font = (hf.italic ? 'italic ' : '') + (hf.bold ? 'bold ' : '') +
-      (hf.size || 11) * scale + 'px ' + annFontCss(hf.fontFamily);
+      (hf.size || 11) * scaleVal + 'px ' + annFontCss(hf.fontFamily);
     const put = (tpl, y, align) => {
-      if (!tpl) return;
-      const text = window.ExportCore.formatPageText(tpl, current + 1, pages.length, hf);
+      if (!tpl || !EC) return;
+      const text = EC.formatPageText(tpl, pageIdx + 1, pages.length, hf);
       if (!text) return;
       ctx.textAlign = align;
-      ctx.fillText(text, align === 'left' ? mg.left * scale
-        : align === 'right' ? w - mg.right * scale : w / 2, y);
+      ctx.fillText(text, align === 'left' ? mg.left * scaleVal
+        : align === 'right' ? w - mg.right * scaleVal : w / 2, y);
     };
-    const hy = (mg.top + (hf.size || 11)) * scale;
+    const hy = (mg.top + (hf.size || 11)) * scaleVal;
     put(hf.headerLeft, hy, 'left'); put(hf.headerCenter, hy, 'center'); put(hf.headerRight, hy, 'right');
-    put(hf.footerLeft, h - mg.bottom * scale, 'left');
-    put(hf.footerCenter, h - mg.bottom * scale, 'center');
-    put(hf.footerRight, h - mg.bottom * scale, 'right');
+    put(hf.footerLeft, h - mg.bottom * scaleVal, 'left');
+    put(hf.footerCenter, h - mg.bottom * scaleVal, 'center');
+    put(hf.footerRight, h - mg.bottom * scaleVal, 'right');
     ctx.restore();
   });
 }
@@ -2904,6 +3423,10 @@ function drawAnn(ctx, a) {
           if (style === 'double') arrowHead(v0, ang + Math.PI, 'solid');
         }
       }
+      /* #476 Shift 吸附小標籤（僅草稿，存檔標記不帶） */
+      if (a.snapLabel && a.snapAt)
+        textAt(a.snapLabel, a.snapAt[0] + 8, a.snapAt[1] + 18, 11,
+          a.color || '#c62828', 0, { bg: '#ffffff' });
       break;
     }
     case 'freehand':
@@ -3003,6 +3526,16 @@ function drawAnn(ctx, a) {
       break;
     }
     case 'stamp': {
+      /* #472 重開還原未修改：來源頁已有圖章，不重畫避免疊字；
+         已修改/移動先白底遮舊處再畫新圖章（存檔真刪舊處）。 */
+      if (stampUnchanged(a)) break;
+      if (a._restoredRect) {
+        const rr = a._restoredRect;
+        ctx.fillStyle = '#ffffff';
+        poly([[rr.x - 1, rr.y - 1], [rr.x + rr.w + 1, rr.y - 1],
+          [rr.x + rr.w + 1, rr.y + rr.h + 1], [rr.x - 1, rr.y + rr.h + 1]],
+          true, 1);
+      }
       if (a.dataUrl) { drawImageAnn(ctx, a, rotRad); break; }
       const stampShape = (inset) => {
         const pts = [];
@@ -3088,6 +3621,10 @@ function drawAnn(ctx, a) {
           ? a.points[1][1] : a.points.reduce((s, q) => s + q[1], 0) / a.points.length;
         textAt(a.text, lx, ly + 14, 11, a.color || '#c62828', 0, { bg: '#ffffff' });
       }
+      /* #476 Shift 吸附小標籤（僅草稿，存檔標記不帶） */
+      if (a.snapLabel && a.snapAt)
+        textAt(a.snapLabel, a.snapAt[0] + 8, a.snapAt[1] + 18, 11,
+          a.color || '#c62828', 0, { bg: '#ffffff' });
       break;
     }
     case 'redact':
@@ -3348,6 +3885,7 @@ function setThumbSize(px) {
   status('縮圖大小：' + thumbSize + 'px');
 }
 function buildThumbs() {
+  updateDocTitle(); // #474 頁數變了（插/刪/拖/復原）標題跟著變
   const box = $('#side-thumbs');
   if (store.prefs && store.prefs.thumbSize) thumbSize = store.prefs.thumbSize;
   /* #462 縮圖依大小並列：欄寬跟著縮圖大小，窗格寬決定欄數 */
@@ -4216,11 +4754,7 @@ function buildAnnotList() {
       del.addEventListener('click', e => {
         e.stopPropagation(); pushHistory();
         pg.anns = pg.anns.filter(x => x.id !== a.id);
-        if (a.type === 'table' && a._restoredRect)
-          pg.anns.push({ id: uid++, type: 'cover', text: '', size: 12,
-            color: '#000000', bg: '#ffffff',
-            x: a._restoredRect.x - 1, y: a._restoredRect.y - 1,
-            w: a._restoredRect.w + 2, h: a._restoredRect.h + 2 });
+        leaveRestoredCover(pg, a);
         buildAnnotList(); drawOverlay();
       });
       div.appendChild(del);
@@ -4744,18 +5278,9 @@ function updateProps() {
     drawOverlay(); if (viewMode !== 'single') renderSecondPage();
     status('已水平翻轉');
   });
-  $('#prop-delete').addEventListener('click', async () => {
-    const teEd4 = window.TextEdit && window.TextEdit.editor;
-    if (teEd4 && teEd4.draftAnn && teEd4.draftAnn.id === a.id) {
-      if (store.prefs && store.prefs.confirmDelete) {
-        const okDel = await showModal('刪除註解', '<p>確定刪除選取的註解？</p>');
-        if (!okDel) return;
-      }
-      window.TextEdit.deleteEditing();
-      return;
-    }
-    deleteSelected();
-  });
+  /* #472 統一走 deleteSelected：編輯中草稿/還原圖章/舊圖章
+     邊框/向量多選同一套刪除語意，不再各走各的。 */
+  $('#prop-delete').addEventListener('click', () => deleteSelected());
 }
 function calcToJs(expr) {
   if (!expr) return '';
@@ -5475,33 +6000,253 @@ async function editTextAt(px, py, pageIdx, ctx) {
   return inlineEditAt(idx, px, py, ctx);
 }
 
-function measureLabel(kind, points) {
-  const dec = store.prefs && store.prefs.measureDecimals != null ? store.prefs.measureDecimals : 1;
-  if (kind === 'measureAngle') {
-    if (points.length < 3) return '角度 0°';
-    return '角度 ' + Core2.measureAngle(points[0], points[1], points[2]).toFixed(dec) + '°';
+/* ---------- #476 測量單位/校準/Shift 吸附與鎖方向 ---------- */
+const MC = () => window.MeasureCore;
+let lastMeasure = null; // {kind, points, pageIdx} 校準視窗自動帶入圖上 pt 數
+function measureDecimals() {
+  return store.prefs && store.prefs.measureDecimals != null
+    ? store.prefs.measureDecimals : 1;
+}
+function measureUnitPref() {
+  return MC().normalizeUnit(
+    store.prefs && (store.prefs.measureUnit || store.prefs.units), 'mm');
+}
+function setMeasureUnitPref(u) {
+  store.prefs = store.prefs || {};
+  store.prefs.measureUnit = u;
+  store.prefs.units = u; // #64 units 與 measureUnit 同步
+  if (window.api && window.api.storeSet)
+    window.api.storeSet({ prefs: store.prefs }).catch(() => {});
+}
+function docMeasureCal(create) {
+  const d = docs[activeDoc];
+  if (!d) return null;
+  if (!d.measureCal && create)
+    d.measureCal = { docMmPerPt: null, pageMmPerPt: {} };
+  return d.measureCal || null;
+}
+/* 本頁校準以頁面 id 為鍵：插頁/刪頁/移頁後仍跟著原頁，不串到別頁 */
+function pageCalKey(pageIdx) {
+  const pg = pageIdx != null ? pages[pageIdx] : null;
+  return pg && pg.id != null ? pg.id : null;
+}
+/* 目前頁面生效的比例：只限本頁 > 本文件 > 實際尺寸（未校準） */
+function effectiveMmPerPt(pageIdx) {
+  const cal = docMeasureCal(false);
+  if (cal) {
+    const key = pageCalKey(pageIdx);
+    if (key != null && cal.pageMmPerPt && cal.pageMmPerPt[key] > 0)
+      return { mmPerPt: cal.pageMmPerPt[key], scope: 'page' };
+    if (cal.docMmPerPt > 0) return { mmPerPt: cal.docMmPerPt, scope: 'doc' };
   }
-  if (measureScale) { // 已校正比例尺：以校正單位為準
-    const unit = measureScale.unit;
-    if (kind === 'measureRadius') {
-      const m = Core2.measureRadius(points[0], points[1], measureScale.unitPerPt);
-      return '半徑 ' + m.radius.toFixed(dec) + ' / 直徑 ' + m.diameter.toFixed(dec) + ' ' + unit;
+  return { mmPerPt: MC().ACTUAL_MM_PER_PT, scope: 'actual' };
+}
+function measureLabel(kind, points, pageIdx, unit) {
+  const eff = effectiveMmPerPt(pageIdx == null ? current : pageIdx);
+  return MC().label(kind, points, eff.mmPerPt, unit || measureUnitPref(),
+    measureDecimals());
+}
+function measureUnitOptions(selected) {
+  return MC().UNITS.map(u => '<option value="' + u + '"' +
+    (u === selected ? ' selected' : '') + '>' + MC().unitLabel(u) +
+    '</option>').join('');
+}
+/* 目前比例說明：1 pt = X 單位（本文件校準/只限本頁校準/實際尺寸，未校準） */
+function measureScaleText(pageIdx, unit) {
+  const eff = effectiveMmPerPt(pageIdx);
+  const perPt = MC().mmPerPtToUnit(eff.mmPerPt, unit);
+  const scopeText = eff.scope === 'page' ? '只限本頁校準'
+    : eff.scope === 'doc' ? '本文件校準' : '實際尺寸，未校準';
+  return '1 pt = ' + trimNum(perPt) + ' ' + MC().unitLabel(unit) +
+    '（' + scopeText + '）';
+}
+function trimNum(v) {
+  if (!isFinite(v)) return '0';
+  return String(Math.round(v * 10000) / 10000);
+}
+/* Shift 拉線吸附小標籤文字 */
+function snapLabelText(angle) {
+  return angle === 0 ? '水平 0°' : angle === 90 ? '垂直 90°'
+    : '吸附：' + angle + '°';
+}
+/* 多點測量游標預覽點：按 Shift 時吸附上一點→游標的線段（落點同路徑） */
+function polyPreviewPoint(px, py, shift) {
+  if (shift && polyPoints && polyPoints.kind.startsWith('measure') &&
+      polyPoints.points.length) {
+    const s = MC().snapPoint(
+      polyPoints.points[polyPoints.points.length - 1], [px, py]);
+    return { point: s.point, snapLabel: snapLabelText(s.angle) };
+  }
+  return { point: [px, py], snapLabel: null };
+}
+let polyPreviewState = null; // {px, py} 最近游標位置，Shift 按下/放開即時重畫預覽
+function polyDraftWithPreview(px, py, shift) {
+  polyPreviewState = { px, py };
+  const pv = polyPreviewPoint(px, py, shift);
+  const d = polyDraftAnn(polyPoints.points.concat([pv.point]));
+  if (pv.snapLabel) { d.snapLabel = pv.snapLabel; d.snapAt = pv.point; }
+  return d;
+}
+/* Shift 按下/放開（游標不動）也要即時吸附/回自由 */
+['keydown', 'keyup'].forEach(evName =>
+  document.addEventListener(evName, e => {
+    if (e.key !== 'Shift' || !polyPoints || !polyPreviewState) return;
+    const d = polyDraftWithPreview(polyPreviewState.px, polyPreviewState.py,
+      evName === 'keydown');
+    if (polyPoints.setDraft) polyPoints.setDraft(d);
+    else { draftAnn = d; drawOverlay(); }
+  }));
+/* 線條/箭頭拉線吸附（起點→游標） */
+function lineSnapPoint(start, px, py, shift) {
+  if (!shift) return { point: [px, py], snapLabel: null };
+  const s = MC().snapPoint(start, [px, py]);
+  return { point: s.point, snapLabel: snapLabelText(s.angle) };
+}
+/* Shift 拖移物件鎖方向：回傳本次應移動增量（多選整組同量） */
+function dragLockDeltaFor(d, px, py, shift) {
+  if (!d._lock) d._lock = MC().createDragLock(d.last);
+  return MC().dragLockDelta(d._lock, [px, py], !!shift);
+}
+/* 校準比例小視窗（#476 設計 B）：已知長度填法為主、保留舊填法切換、
+   套用範圍本文件（預設）/只限本頁、回復實際尺寸一鍵還原。
+   回傳 true=已套用。ptLen 為自動帶入的圖上 pt 數（可改，null=自己填）。 */
+async function openCalibrateModal(pageIdx, ptLen) {
+  if (!needDoc()) return false;
+  const idx = pageIdx == null ? current : pageIdx;
+  const unit0 = measureUnitPref() === 'pt' ? 'mm' : measureUnitPref();
+  const eff = effectiveMmPerPt(idx);
+  const state = {
+    mode: 'known', scope: 'doc', unit: unit0,
+    pt: ptLen != null ? trimNum(ptLen) : '',
+    known: '', direct: trimNum(MC().mmPerPtToUnit(eff.mmPerPt, unit0)),
+    restore: false
+  };
+  if (state.pt)
+    state.known = trimNum(parseFloat(state.pt) *
+      MC().mmPerPtToUnit(eff.mmPerPt, unit0));
+  for (;;) {
+    const body =
+      '<p class="hint">量一段已知長度（例如圖面標註的尺寸），填實際長度即可，不用自己換算比例。</p>' +
+      '<div class="row"><label><input type="radio" name="cal-mode" value="known"' +
+        (state.mode === 'known' ? ' checked' : '') + '> 已知長度</label>' +
+        '<label><input type="radio" name="cal-mode" value="direct"' +
+        (state.mode === 'direct' ? ' checked' : '') + '> 直接填比例（舊填法）</label></div>' +
+      '<div id="cal-known-box"' + (state.mode === 'known' ? '' : ' hidden') + '>' +
+        '<div class="row"><label>圖上量得</label>' +
+        '<input id="cal-pt" type="number" step="0.1" min="0" value="' + esc(state.pt) + '"> pt' +
+        '<label>= 實際長度</label>' +
+        '<input id="cal-known" type="number" step="0.1" min="0" value="' + esc(state.known) + '">' +
+        '<select id="cal-unit">' + measureUnitOptions(state.unit) + '</select></div></div>' +
+      '<div id="cal-direct-box"' + (state.mode === 'direct' ? '' : ' hidden') + '>' +
+        '<div class="row"><label>1 pt =</label>' +
+        '<input id="cal-direct" type="number" step="0.001" min="0" value="' + esc(state.direct) + '">' +
+        '<select id="cal-unit2">' + measureUnitOptions(state.unit) + '</select></div></div>' +
+      '<div class="row"><label>換算比例</label><span id="cal-readout"></span></div>' +
+      '<div class="row"><label>套用範圍</label>' +
+        '<label><input type="radio" name="cal-scope" value="doc"' +
+        (state.scope === 'doc' ? ' checked' : '') + '> 本文件（建議）</label>' +
+        '<label><input type="radio" name="cal-scope" value="page"' +
+        (state.scope === 'page' ? ' checked' : '') + '> 只限本頁（第 ' + (idx + 1) + ' 頁）</label></div>' +
+      '<div class="row"><button type="button" id="cal-restore">回復實際尺寸</button>' +
+        '<span class="hint">1 pt ≈ 0.353 mm</span></div>' +
+      '<p class="hint">只限本頁的校準會蓋過本文件校準；切換到別份文件不會串用這份文件的校準。</p>';
+    const ok = await showModal('校準測量比例', body, '套用', () => {
+      const readState = () => {
+        state.mode = (document.querySelector('input[name="cal-mode"]:checked') || {}).value || 'known';
+        state.scope = (document.querySelector('input[name="cal-scope"]:checked') || {}).value || 'doc';
+        state.pt = $('#cal-pt').value;
+        state.known = $('#cal-known').value;
+        state.direct = $('#cal-direct').value;
+        state.unit = state.mode === 'known' ? $('#cal-unit').value : $('#cal-unit2').value;
+      };
+      const currentMmPerPt = () => state.restore ? MC().ACTUAL_MM_PER_PT
+        : state.mode === 'known'
+          ? MC().knownToMmPerPt(state.pt, state.known, state.unit)
+          : MC().directToMmPerPt(state.direct, state.unit);
+      const refresh = () => {
+        readState();
+        $('#cal-known-box').hidden = state.mode !== 'known';
+        $('#cal-direct-box').hidden = state.mode !== 'direct';
+        const m = currentMmPerPt();
+        $('#cal-readout').textContent = m == null ? '請填正數'
+          : '1 pt = ' + trimNum(MC().mmPerPtToUnit(m, state.unit)) + ' ' +
+            MC().unitLabel(state.unit);
+      };
+      $$('#modal-body input, #modal-body select').forEach(el =>
+        el.addEventListener('input', () => { state.restore = false; refresh(); }));
+      $('#cal-restore').addEventListener('click', () => {
+        state.restore = true;
+        $('#cal-direct').value = trimNum(
+          MC().mmPerPtToUnit(MC().ACTUAL_MM_PER_PT, $('#cal-unit2').value));
+        refresh();
+      });
+      refresh();
+      openCalibrateModal._read = () => { readState(); return currentMmPerPt(); };
+    });
+    if (!ok) return false;
+    const mmPerPt = openCalibrateModal._read ? openCalibrateModal._read() : null;
+    if (mmPerPt == null) { status('校準數值不正確：請填正數'); continue; }
+    const cal = docMeasureCal(true);
+    if (state.restore && state.scope === 'doc') {
+      cal.docMmPerPt = null; cal.pageMmPerPt = {};
+      status('已回復實際尺寸（1 pt ≈ 0.353 mm）');
+    } else if (state.scope === 'page') {
+      cal.pageMmPerPt[pageCalKey(idx)] = mmPerPt;
+      status('測量比例已校準（只限第 ' + (idx + 1) + ' 頁）：1 pt = ' +
+        trimNum(MC().mmPerPtToUnit(mmPerPt, state.unit)) + ' ' +
+        MC().unitLabel(state.unit));
+    } else {
+      cal.docMmPerPt = mmPerPt;
+      status('測量比例已校準（本文件）：1 pt = ' +
+        trimNum(MC().mmPerPtToUnit(mmPerPt, state.unit)) + ' ' +
+        MC().unitLabel(state.unit));
     }
-    if (kind === 'measureArea')
-      return '面積 ' + Core2.measureArea(points, measureScale.unitPerPt).toFixed(dec) + ' ' + unit + '²';
-    return (kind === 'measurePerim' ? '周長 ' : '距離 ') +
-      Core2.measureDistance(points, measureScale.unitPerPt).toFixed(dec) + ' ' + unit;
+    return true;
   }
-  const unit = (store.prefs && (store.prefs.measureUnit || store.prefs.units)) || 'pt'; // #64 units 與 measureUnit 同步
-  const conv = window.V8Core.measureConvert;
-  if (kind === 'measureRadius') {
-    const m = Core2.measureRadius(points[0], points[1], 1);
-    return '半徑 ' + conv(m.radius, unit, dec, false) + ' / 直徑 ' + conv(m.diameter, unit, dec, false) + ' ' + unit;
+}
+/* 測量結果視窗（#476 設計 A）：結果大字＋圖面 pt 數＋目前比例，
+   顯示單位下拉選了立刻重算並記住，校準比例按鈕在旁邊。
+   回傳 {label, unit} 或 null（取消）。 */
+async function showMeasureResult(kind, points, pageIdx) {
+  let unit = measureUnitPref();
+  const raw = MC().rawValue(kind, points);
+  for (;;) {
+    let calibrateRequested = false;
+    const isAngle = kind === 'measureAngle';
+    const detail = () => isAngle ? ''
+      : '圖面：' + trimNum(raw.pt) + (raw.area ? ' pt²' : ' pt') +
+        (kind === 'measureRadius' ? '（半徑）' : '') +
+        '｜目前比例：' + measureScaleText(pageIdx, unit);
+    const body =
+      '<p id="mr-result" style="font-size:22px;font-weight:700;margin:4px 0">' +
+        esc(measureLabel(kind, points, pageIdx, unit)) + '</p>' +
+      (isAngle ? '' :
+        '<p class="hint" id="mr-detail">' + esc(detail()) + '</p>' +
+        '<div class="row"><label>顯示單位</label>' +
+        '<select id="mr-unit">' + measureUnitOptions(unit) + '</select>' +
+        '<button type="button" id="mr-calibrate">校準比例…</button></div>') +
+      '<p class="hint">按確定把測量標記留在第 ' + (pageIdx + 1) +
+      ' 頁上（另存時一併寫入），取消則不留。</p>';
+    const ok = await showModal('測量結果', body, null, () => {
+      if (isAngle) return;
+      $('#mr-unit').addEventListener('change', e => {
+        unit = MC().normalizeUnit(e.target.value, 'mm');
+        setMeasureUnitPref(unit);
+        $('#mr-result').textContent = measureLabel(kind, points, pageIdx, unit);
+        $('#mr-detail').textContent = detail();
+      });
+      $('#mr-calibrate').addEventListener('click', () => {
+        calibrateRequested = true;
+        $('#modal-cancel').click();
+      });
+    });
+    if (calibrateRequested) {
+      await openCalibrateModal(pageIdx, MC().calibrationPt(kind, points));
+      continue; // 校準後回結果視窗，比例與結果即時重算
+    }
+    if (!ok) return null;
+    return { label: measureLabel(kind, points, pageIdx, unit), unit };
   }
-  if (kind === 'measureArea')
-    return '面積 ' + conv(Core2.measureArea(points, 1), unit, dec, true) + ' ' + unit + '²';
-  return (kind === 'measurePerim' ? '周長 ' : '距離 ') +
-    conv(Core2.measureDistance(points, 1), unit, dec, false) + ' ' + unit;
 }
 /* 多點工具（多邊形/折線/距離/周長/面積/角度/半徑）共用點擊路徑：
    主頁 overlay、雙頁右頁/分割 alt overlay、連續捲動各頁 overlay 都走
@@ -5522,7 +6267,7 @@ function cancelPoly() {
   }
   polyPoints = null; draftAnn = null; altDraft = null;
 }
-async function handlePolyClick(pageIdx, px, py, setDraft) {
+async function handlePolyClick(pageIdx, px, py, setDraft, shift) {
   let restartNote = '';
   if (polyPoints && (polyPoints.pageIdx !== pageIdx || polyPoints.kind !== tool)) {
     const oldPage = polyPoints.pageIdx;
@@ -5534,7 +6279,8 @@ async function handlePolyClick(pageIdx, px, py, setDraft) {
   if (!polyPoints)
     polyPoints = { kind: tool, points: [], pageIdx, setDraft: setDraft || null };
   else if (setDraft) polyPoints.setDraft = setDraft;
-  polyPoints.points.push([px, py]);
+  /* #476 Shift 落點吸附：與游標預覽同一路徑，點下去的點就是吸附後的點 */
+  polyPoints.points.push(polyPreviewPoint(px, py, shift).point);
   const draft = polyDraftAnn(polyPoints.points);
   if (polyPoints.setDraft) polyPoints.setDraft(draft);
   else { draftAnn = draft; drawOverlay(); }
@@ -5570,12 +6316,10 @@ async function finishPoly() {
     }
     clearDraft();
   } else if (kind.startsWith('measure')) {
-    const label = measureLabel(kind, points);
-    const ok = await showModal('測量結果', '<p style="font-size:16px">' + esc(label) + '</p>' +
-      '<p class="hint">按確定把測量標記留在第 ' + (pageIdx + 1) +
-      ' 頁上（另存時一併寫入），取消則不留。</p>');
-    if (ok) addAnn({ type: 'measure', measureKind: kind, points,
-      closed: kind === 'measureArea' || kind === 'measurePerim', text: label, color: o.color, lineWidth: o.lineWidth }, pageIdx);
+    lastMeasure = { kind, points, pageIdx, doc: docs[activeDoc] };
+    const res = await showMeasureResult(kind, points, pageIdx);
+    if (res) addAnn({ type: 'measure', measureKind: kind, points,
+      closed: kind === 'measureArea' || kind === 'measurePerim', text: res.label, color: o.color, lineWidth: o.lineWidth }, pageIdx);
     clearDraft();
   }
 }
@@ -5591,7 +6335,7 @@ function bindOverlay() {
     const move = (ev) => {
       if (drag !== d) return;
       const [px, py] = viewToPdf(...overlayPos(ev));
-      const dx = px - d.last[0], dy = py - d.last[1];
+      const [dx, dy] = dragLockDeltaFor(d, px, py, ev.shiftKey); d.last = [px, py];
       if (dx || dy) {
         if (!d.moved && d.ownsHistory === false) {
           pushHistory(); d.ownsHistory = true;
@@ -5672,7 +6416,7 @@ function bindOverlay() {
       return;
     }
     if (POLY_TOOLS.includes(tool)) {
-      await handlePolyClick(current, px, py, null);
+      await handlePolyClick(current, px, py, null, e.shiftKey);
       return;
     }
     /* #406 選取/形狀工具拖已選向量線條：交給 ux 向量拖曳，
@@ -5683,7 +6427,31 @@ function bindOverlay() {
         'polygon', 'polyline'].includes(tool) && !hitTest(px, py) && vectorDragHit(px, py)) return;
     switch (tool) {
       case 'select': case 'editannot': {
-        const hit = hitTest(px, py);
+        const hit = hitTest(px, py) ||
+          await detectLegacyStampAt(current, px, py).catch(() => null);
+        /* #475 選取工具點壓平表格：平行辨認整張表格，不讓單一
+           底色/框線矩形被選走拆散。辨認是非同步載入形狀/文字，
+           不能擋住圈選/選字啟動（快速拖曳會被吃掉）；先照常
+           啟動圈選/選字，辨認到表格且滑鼠還按著就接管成整表
+           移動，點一下放開就整張選取，大範圍圈選放開則交給
+           圈選邏輯（完整包住時同樣整張辨認）。 */
+        let recState = null;
+        if (!hit && tool === 'select') {
+          recState = { down: true, last: [px, py],
+            additive: !!(e.shiftKey || e.ctrlKey || e.metaKey),
+            shift: !!e.shiftKey, pageIdx: current };
+          recState.onMove = (ev) => {
+            recState.last = viewToPdf(...overlayPos(ev));
+          };
+          recState.onUp = (ev) => {
+            recState.down = false;
+            recState.last = viewToPdf(...overlayPos(ev));
+          };
+          document.addEventListener('pointermove', recState.onMove);
+          document.addEventListener('pointerup', recState.onUp);
+          recState.promise = detectFlattenedTableAt(current, px, py)
+            .catch(() => null);
+        }
         /* #465 拖已多選註解保留整組（線條+註解一起移動）；
            點未多選物件/空白才清舊多選。 */
         const keepGroup = tool === 'select' && hit && multiSel.has(hit.id) &&
@@ -5723,6 +6491,30 @@ function bindOverlay() {
           marqueeDrag = { start: [px, py], last: [px, py],
             additive: !!(e.shiftKey || e.ctrlKey || e.metaKey) };
           startTextDrag(px, py, 'select', clickCount);
+          if (recState) {
+            const rs = recState;
+            rs.promise.then(det => {
+              document.removeEventListener('pointermove', rs.onMove);
+              document.removeEventListener('pointerup', rs.onUp);
+              if (!det || rs.pageIdx !== current) return;
+              const dx = rs.last[0] - px, dy = rs.last[1] - py;
+              const dist = Math.hypot(dx, dy);
+              if (!rs.down && dist >= 4) return; // 大圈選交給圈選邏輯
+              marqueeDrag = null; textDrag = null; draftAnn = null;
+              clearTextSelection();
+              const ann = createRecognizedTable(rs.pageIdx, det,
+                { additive: rs.additive });
+              if (rs.down && !rs.shift) {
+                pushHistory();
+                drag = { kind: 'move', ann, last: rs.last.slice(),
+                  moved: dist > 0.5, ownsHistory: true,
+                  grab: [px - annAnchor(ann)[0], py - annAnchor(ann)[1]] };
+                if (dist > 0.5) moveSelectionGroup(rs.pageIdx, dx, dy, ann);
+                startMainMoveDoc(drag);
+              }
+              drawOverlay(); updateProps();
+            });
+          }
         }
         drawOverlay(); updateProps();
         break;
@@ -5821,7 +6613,7 @@ function bindOverlay() {
     }
     $('#tool-label').textContent = '工具：' + (TOOL_LABEL[tool] || tool) + '｜座標 ' + Math.round(px) + ', ' + Math.round(py) + ' pt';
     if (polyPoints && polyPoints.points.length && polyPoints.pageIdx === current) {
-      draftAnn = polyDraftAnn(polyPoints.points.concat([[px, py]]));
+      draftAnn = polyDraftWithPreview(px, py, e.shiftKey);
       drawOverlay();
       return;
     }
@@ -5840,7 +6632,7 @@ function bindOverlay() {
       drag.ann.points[0] = [px, py]; drag.moved = true; drawOverlay();
     } else if (drag.kind === 'move') {
       if (drag.docBound) return; // document 追蹤處理，避免重複移動
-      const dx = px - drag.last[0], dy = py - drag.last[1];
+      const [dx, dy] = dragLockDeltaFor(drag, px, py, e.shiftKey); drag.last = [px, py];
       if (dx || dy) {
         if (!drag.moved && drag.ownsHistory === false) {
           pushHistory(); drag.ownsHistory = true;
@@ -5878,7 +6670,8 @@ function bindOverlay() {
         leaderStyle: calloutLeaderStyle, leaderShape: calloutLeaderShape };
       drawOverlay();
     } else if (drag.kind === 'line') {
-      draftAnn = { type: tool, points: [drag.start, [px, py]], color: o.color, lineWidth: o.lineWidth, opacity: o.opacity, arrowStyle: o.arrowStyle, fill: o.fill, fillOpacity: o.fillOpacity };
+      const sn = lineSnapPoint(drag.start, px, py, e.shiftKey);
+      draftAnn = { type: tool, points: [drag.start, sn.point], color: o.color, lineWidth: o.lineWidth, opacity: o.opacity, arrowStyle: o.arrowStyle, fill: o.fill, fillOpacity: o.fillOpacity, snapLabel: sn.snapLabel, snapAt: sn.point };
       drawOverlay();
     } else if (drag.kind === 'free') {
       drag.points.push([px, py]);
@@ -5947,6 +6740,12 @@ function bindOverlay() {
     }
     const ann = draftAnn; draftAnn = null;
     if (!ann) { drawOverlay(); return; }
+    if (d.kind === 'line') {
+      /* #476 放開當下 Shift 狀態決定落點；吸附標籤只是草稿，不存進標記 */
+      const [upx, upy] = viewToPdf(...overlayPos(e));
+      ann.points = [d.start, lineSnapPoint(d.start, upx, upy, e.shiftKey).point];
+    }
+    delete ann.snapLabel; delete ann.snapAt;
     if (d.kind === 'callout-target') {
       if (ann.w < 30 || ann.h < 20) { drawOverlay(); status('註解框太小，請拖大一點'); return; }
       ann.size = 12;
@@ -6877,6 +7676,7 @@ function setViewMode(mode) {
 }
 
 function refreshAll() {
+  updateDocTitle(); // #474 標題檔名/頁數/星號與目前狀態同步
   buildThumbs(); renderPage();
   /* #459 連續捲動版面不會自己重算：新增/刪除/插入/移動頁面後，
      新頁不在版面內就不會顯示（雙頁連續右邊空白）。頁面清單有變
@@ -6978,6 +7778,28 @@ function disarmDrawingTool(next) {
   if (!SAFE_TOOLS.includes(tool)) setTool(next || 'select');
   else if (next && tool !== next) setTool(next);
 }
+/* #472 刪除文字區塊時，若該文字是舊版壓平圖章（已知圖章文字
+   或雙框），邊框向量一併刪除，整顆圖章才真的消失；一般
+   段落文字不碰周邊框線。回傳刪掉的邊框數。 */
+async function deleteLegacyStampBorders(pageIdx, rect, text) {
+  const pg = pages[pageIdx];
+  if (!pg || !rect || pg.blank || pg.imageDataUrl) return 0;
+  let shapes = [];
+  try { shapes = await loadVectorShapes(pageIdx); } catch (e) { return 0; }
+  const live = shapes.filter(sh => !vectorEditOf(pg, sh.index).delete);
+  const borders = stampBorderShapes(live, rect)
+    .sort((a, b) => (b.bbox[2] * b.bbox[3]) - (a.bbox[2] * a.bbox[3]));
+  if (!borders.length) return 0;
+  const outer = borders[0];
+  const group = borders.filter(sh =>
+    Math.abs((sh.bbox[0] + sh.bbox[2] / 2) -
+      (outer.bbox[0] + outer.bbox[2] / 2)) <= 6 &&
+    Math.abs((sh.bbox[1] + sh.bbox[3] / 2) -
+      (outer.bbox[1] + outer.bbox[3] / 2)) <= 6);
+  if (!knownStampForText(text) && group.length < 2) return 0;
+  group.forEach(sh => applyVectorEdit(pageIdx, sh, { delete: true }));
+  return group.length;
+}
 async function deleteSelected() {
   const teEd5 = window.TextEdit && window.TextEdit.editor;
   if (teEd5 && teEd5.draftAnn && teEd5.draftAnn.id === selectedId) {
@@ -6985,45 +7807,73 @@ async function deleteSelected() {
       const okDel = await showModal('刪除註解', '<p>確定刪除選取的註解？</p>');
       if (!okDel) return;
     }
+    const draftRect = { x: teEd5.draftAnn.x, y: teEd5.draftAnn.y,
+      w: teEd5.draftAnn.w, h: teEd5.draftAnn.h };
+    const draftText = teEd5.origText || teEd5.draftAnn.text || '';
+    const draftPage = teEd5.pageIdx;
+    const wasAnn = !!teEd5.ann;
     window.TextEdit.deleteEditing();
+    /* 編輯原文的草稿刪除＝擦原文；若是舊圖章文字，邊框一起刪 */
+    if (!wasAnn) {
+      const nBorder = await deleteLegacyStampBorders(
+        draftPage, draftRect, draftText);
+      if (nBorder) {
+        drawOverlay();
+        status('圖章已刪除（文字與邊框整顆移除），存檔時真移除；Ctrl+Z 可復原');
+      }
+    }
     return;
   }
-  if (selectedVectors.length || multiSel.size) {
-    pushHistory();
-    const nVec = selectedVectors.length;
-    selectedVectors.forEach(x => {
-      if (pages[x.pageIdx]) applyVectorEdit(x.pageIdx, x.shape, { delete: true });
-    });
-    if (multiSel.size) {
-      const ids = new Set(multiSel);
-      pages.forEach(pg => { pg.anns = pg.anns.filter(a => !ids.has(a.id)); });
-      selectedId = null; multiSel.clear(); buildAnnotList(); buildFormPanel();
-    }
-    setVectorSelection([]);
-    status('已刪除 ' + nVec + ' 個向量線條／箭頭' + (multiSel.size ? '' : '') +
-      '（原處無殘留預覽），存檔時真移除；Ctrl+Z 可復原');
-    drawOverlay(); updateProps(); return;
+  const ids = new Set(multiSel);
+  if (selectedId != null) ids.add(selectedId);
+  const targets = [];
+  pages.forEach((pg, pi) => (pg.anns || []).forEach(a => {
+    if (ids.has(a.id)) targets.push({ ann: a, pageIdx: pi });
+  }));
+  if (!targets.length && !selectedVectors.length) {
+    status('請先用「選取」點選一個註解'); return;
   }
-  if (!pages.length || (selectedId == null && !multiSel.size)) { status('請先用「選取」點選一個註解'); return; }
   if (store.prefs && store.prefs.confirmDelete) {
     const okDel = await showModal('刪除註解', '<p>確定刪除選取的註解？</p>');
     if (!okDel) return;
   }
   pushHistory();
-  const ids = multiSel.size ? multiSel : new Set([selectedId]);
-  pages.forEach(pg => {
-    /* #435 刪除重開還原的表格：來源向量還在，留白底遮蓋才真的消失 */
-    const covers = (pg.anns || [])
-      .filter(a => ids.has(a.id) && a.type === 'table' && a._restoredRect)
-      .map(a => ({ id: uid++, type: 'cover', text: '', size: 12,
-        color: '#000000', bg: '#ffffff',
-        x: a._restoredRect.x - 1, y: a._restoredRect.y - 1,
-        w: a._restoredRect.w + 2, h: a._restoredRect.h + 2 }));
-    pg.anns = pg.anns.filter(a => !ids.has(a.id)).concat(covers);
+  const nVec = selectedVectors.length;
+  selectedVectors.forEach(x => {
+    if (pages[x.pageIdx]) applyVectorEdit(x.pageIdx, x.shape, { delete: true });
   });
+  let nAnn = 0, nBorder = 0;
+  for (const { ann, pageIdx } of targets) {
+    const pg = pages[pageIdx];
+    if (!pg || !(pg.anns || []).includes(ann)) continue;
+    if ((ann.type === 'textblock' && ann.cover !== false) ||
+        ann.type === 'cover') {
+      /* #472 原文編輯區塊刪除＝擦掉原文，不是移除編輯區塊
+         （移除只會讓原文/圖章文字復活，舊版即此病：屬性顯示
+         文字區塊、按刪除卻回報刪 0 個向量、圖章仍在）。
+         轉成空的擦除區塊，舊圖章邊框一併刪。 */
+      const rect = ann.eraseRect ||
+        { x: ann.x, y: ann.y, w: ann.w, h: ann.h };
+      const origText = ann.text || '';
+      ann.text = '';
+      nAnn++;
+      nBorder += await deleteLegacyStampBorders(pageIdx, rect, origText);
+      continue;
+    }
+    pg.anns = pg.anns.filter(a => a.id !== ann.id);
+    leaveImageCover(pg, ann);
+    leaveRestoredCover(pg, ann);
+    nAnn++;
+  }
   selectedId = null; multiSel.clear();
+  setVectorSelection([]);
   drawOverlay(); buildAnnotList(); buildFormPanel(); updateProps();
-  status('已刪除');
+  if (viewMode !== 'single') renderSecondPage();
+  status(nBorder
+    ? '圖章已刪除（文字與邊框整顆移除），存檔時真移除；Ctrl+Z 可復原'
+    : '已刪除 ' + (nAnn + nVec) + ' 個物件' +
+      (nVec ? '（向量線條／箭頭 ' + nVec + '）' : '') +
+      '，存檔時真移除；Ctrl+Z 可復原');
 }
 
 /* ---------- 匯出 / 儲存 ---------- */
@@ -7047,9 +7897,41 @@ async function buildOutput(onlyIndices, extraOpts) {
     onlyIndices: onlyIndices || null
   }, extraOpts || {}));
 }
+/* #474 預設檔名以「目前文件檔名」為準，不用 PDF 內嵌標題：
+   空白文件另存成 PWD-test-save.pdf 後內嵌標題仍是「空白文件」，
+   舊版轉 Word 預設名就變回「空白文件-編輯後.docx」。
+   suffix 省略＝另存加「-編輯後」；suffix=''＝轉檔同名不加後綴
+   （舊版 '' 是 falsy 被當省略，轉 Word/Excel/txt…全多加「-編輯後」）。 */
+function currentDocBaseName() {
+  const d = docs[activeDoc];
+  const raw = (d && d.name) || (sources[0] && sources[0].name) ||
+    metadata.title || '文件';
+  const base = String(raw).split(/[\\/]/).pop()
+    .replace(/\.pdf$/i, '').replace(/[\\/:*?"<>|]/g, '_').trim();
+  return base || '文件';
+}
 function defaultSaveName(suffix) {
-  const base = metadata.title || (sources[0] ? sources[0].name.replace(/\.pdf$/i, '') : '文件');
-  return base + (suffix || '-編輯後') + '.pdf';
+  return currentDocBaseName() + (suffix == null ? '-編輯後' : suffix) + '.pdf';
+}
+/* #474 存檔成功後目前文件改名同步：頁籤、標題、預設檔名、Ctrl+S 路徑
+   一起換到新檔。舊版只改 sources[0]，空白/圖片等無來源文件另存後
+   名稱永遠停在「空白文件.pdf」，有來源文件頁籤也不更新。 */
+function adoptSavedFile(saved) {
+  if (!saved || !/[\\/]/.test(String(saved))) return false;
+  const filePath = String(saved);
+  const name = filePath.split(/[\\/]/).pop();
+  const d = docs[activeDoc];
+  const renamed = !d || d.name !== name;
+  if (d) { d.name = name; d.path = filePath; }
+  if (sources[0]) { sources[0].path = filePath; sources[0].name = name; }
+  renderDocTabs();
+  updateDocTitle();
+  if (d && renamed) {
+    if (!d._docId) d._docId = 'doc-' + (uid++);
+    window.dispatchEvent(new CustomEvent('pdf-doc-changed',
+      { detail: { docId: d._docId, name: d.name, index: activeDoc } }));
+  }
+  return true;
 }
 let coverWarned = false;
 let fontSubstWarnedKey = '';
@@ -7093,11 +7975,8 @@ async function saveAs(onlyIndices, defaultName, extraOpts, transform) {
     if (transform) bytes = await transform(bytes);
     const saved = await window.api.savePdf(bytes, defaultName || defaultSaveName());
     const keepWorking = !!(extraOpts && extraOpts.keepWorkingFile);
-    if (saved && !onlyIndices && !keepWorking && sources[0] && /[\\/]/.test(String(saved))) {
-      // 另存後更新原路徑，後續 Ctrl+S 存到新位置（#7）
-      sources[0].path = String(saved);
-      sources[0].name = String(saved).split(/[\\/]/).pop();
-    }
+    // 另存後目前文件改名/改路徑，後續 Ctrl+S 存到新位置（#7/#474）
+    if (saved && !onlyIndices && !keepWorking) adoptSavedFile(saved);
     if (saved && !onlyIndices && !keepWorking) markClean();
     status(saved ? '已儲存：' + saved : '已取消儲存');
     return saved;
@@ -7816,6 +8695,7 @@ async function buildAttachPanel() {
             const newBytes = await d2.save();
             const src = await loadSource(sources[0].name, newBytes, sources[0].path);
             src.textCache = sources[0].textCache;
+            pushHistory(); // #474 圖層切換是編輯：標未存且可復原（歷史記舊來源）
             sources[0] = src;
             renderPage(); buildThumbs();
             status('圖層「' + name + '」已' + (cb.checked ? '顯示' : '隱藏') + '，另存時生效');
@@ -8689,7 +9569,10 @@ const actions = {
   openTab: () => openFlow(true),
   // #7：Ctrl+S 原地儲存（無原路徑時另存），Ctrl+Shift+S 另存新檔
   save: () => {
-    if (sources[0] && sources[0].path && actions.v8SaveOverwrite) return actions.v8SaveOverwrite();
+    /* #474 無來源文件（空白/圖片）另存過也有路徑，Ctrl+S 原地存 */
+    const savedPath = (sources[0] && sources[0].path) ||
+      (docs[activeDoc] && docs[activeDoc].path);
+    if (savedPath && actions.v8SaveOverwrite) return actions.v8SaveOverwrite();
     return saveAs(null);
   },
   saveAs: () => saveAs(null),
@@ -8814,11 +9697,8 @@ const actions = {
       if (!ok) { status('最佳化另存已取消'); return; }
       const saved = await window.api.savePdf(optRes.bytes, defaultSaveName('-最佳化'));
       if (saved) {
-        /* #413 最佳化另存也是存檔成功：清未存旗標，後續 Ctrl+S 存到新位置 */
-        if (sources[0] && /[\\/]/.test(String(saved))) {
-          sources[0].path = String(saved);
-          sources[0].name = String(saved).split(/[\\/]/).pop();
-        }
+        /* #413/#474 最佳化另存也是存檔成功：改名同步、清未存旗標 */
+        adoptSavedFile(saved);
         markClean();
       }
       status(saved ? '已儲存：' + saved : '已取消');
@@ -8867,10 +9747,7 @@ const actions = {
       if (!ok) { status('增量儲存已取消'); return; }
       const saved = await window.api.savePdf(res.bytes, defaultSaveName('-增量'));
       if (saved) {
-        if (sources[0] && /[\\/]/.test(String(saved))) {
-          sources[0].path = String(saved);
-          sources[0].name = String(saved).split(/[\\/]/).pop();
-        }
+        adoptSavedFile(saved);
         markClean();
       }
       status(saved ? '已增量儲存：' + saved : '已取消');
@@ -9874,14 +10751,11 @@ const actions = {
     status('自訂圖章已加入圖章庫，點頁面蓋章');
   },
   calibrate: async () => {
-    const ok = await showModal('校準測量比例',
-      '<p class="hint">先用「距離」工具量一段已知長度，或直接輸入：圖面上 1 pt 等於實際多少單位。</p>' +
-      '<div class="row"><label>1 pt =</label><input id="cal-value" type="number" step="0.001" value="0.353"></div>' +
-      '<div class="row"><label>單位</label><input id="cal-unit" type="text" value="mm"></div>' +
-      '<p class="hint">預設 1 pt ≈ 0.353 mm（實際尺寸）。工程圖請依比例尺換算，例如 1:50 圖面填 17.65 mm。</p>');
-    if (!ok) return;
-    measureScale = { unitPerPt: parseFloat($('#cal-value').value) || 0.353, unit: $('#cal-unit').value || 'mm' };
-    status('測量比例已校準：1 pt = ' + measureScale.unitPerPt + ' ' + measureScale.unit);
+    /* #476 新校準視窗；最近一次測量在目前頁時自動帶入圖上 pt 數 */
+    const ptLen = lastMeasure && lastMeasure.doc === docs[activeDoc] &&
+        lastMeasure.pageIdx === current
+      ? MC().calibrationPt(lastMeasure.kind, lastMeasure.points) : null;
+    await openCalibrateModal(current, ptLen);
   },
   annotExport: async () => {
     if (!needDoc()) return;
@@ -10219,6 +11093,8 @@ Object.assign(actions, {
     if (!idx) return;
     saveAs(idx, '擷取頁面.pdf');
   },
+  /* #477 縮圖選取頁直接開成新文件分頁（保留上方手打範圍另存） */
+  extractToNewDoc: (indices) => extractPagesToNewDoc(indices),
   splitRange: async () => {
     if (!needDoc()) return;
     const ok = await showModal('依範圍分割',
@@ -10311,27 +11187,107 @@ Object.assign(actions, {
   watermark: async () => {
     if (!needDoc()) return;
     const wm = extras.watermark || {};
+    /* 已設定範圍重開對話框要帶回來（舊版一律重置 1-全部頁） */
+    const rangeText = Array.isArray(wm.pages)
+      ? wm.pages.join(',')
+      : (Array.isArray(wm.range) ? wm.range[0] + '-' + wm.range[1] : '1-' + pages.length);
+    const readForm = () => {
+      const text = $('#wm-text').value.trim();
+      const rangeIdx = Core2.parsePageRange($('#wm-range').value, pages.length);
+      if (!text) return null;
+      const size = parseInt($('#wm-size').value, 10);
+      const op = parseInt($('#wm-op').value, 10);
+      const rot = parseInt($('#wm-rot').value, 10);
+      return {
+        text,
+        size: Number.isFinite(size) ? Math.min(500, Math.max(1, size)) : 54,
+        color: $('#wm-color').value,
+        opacity: (Number.isFinite(op) ? Math.min(100, Math.max(0, op)) : 18) / 100,
+        rotation: Number.isFinite(rot) ? rot : 0,
+        tile: $('#wm-tile').checked,
+        /* 明確頁清單（如 1,3,5 不再被壓成連續 1-5）；range 保留給舊版相容 */
+        pages: rangeIdx.map(i => i + 1),
+        range: rangeIdx.length ? [rangeIdx[0] + 1, rangeIdx[rangeIdx.length - 1] + 1] : null
+      };
+    };
+    /* #473 對話框內即時預覽：頁面比例小圖，調整文字/字級/顏色/
+       不透明度/角度/平鋪/範圍立刻重畫；同時主畫面以覆寫預覽同步
+       （不寫入文件、不標未存，取消還原）。 */
+    const drawDialogPreview = () => {
+      const cv = $('#wm-preview');
+      if (!cv) return;
+      const spec = readForm();
+      wmPreviewOverride = spec || { text: '' };
+      refreshWatermarkPreview();
+      const dims = curDims || { w: 595, h: 842 };
+      const pw = 300, ph = Math.round(pw * dims.h / Math.max(1, dims.w));
+      if (cv.width !== pw || cv.height !== ph) { cv.width = pw; cv.height = ph; }
+      const ctx = cv.getContext('2d');
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, pw, ph);
+      ctx.strokeStyle = '#bbb'; ctx.strokeRect(0.5, 0.5, pw - 1, ph - 1);
+      const note = $('#wm-preview-note');
+      if (!spec) {
+        if (note) note.textContent = '文字清空：按確定將移除浮水印';
+        return;
+      }
+      if (!spec.pages.length) {
+        /* 範圍清空/無效：明說沒有任何頁會套用，小圖與主畫面都不畫，
+           不可靜默變成全部頁（Egg W 複驗阻擋項） */
+        if (note) note.textContent = '套用範圍無效：沒有任何頁面會套用浮水印';
+        return;
+      }
+      const EC = window.ExportCore;
+      const appliesHere = !EC || EC.watermarkApplies(spec, current + 1);
+      const text = EC ? EC.formatPageText(spec.text, current + 1, pages.length) : spec.text;
+      const k = pw / Math.max(1, dims.w);
+      ctx.save();
+      ctx.globalAlpha = spec.opacity;
+      ctx.fillStyle = spec.color;
+      ctx.font = 'bold ' + spec.size * k + 'px "Microsoft JhengHei",sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      const centers = EC ? EC.watermarkCenters(spec, dims.w, dims.h)
+        : [[dims.w / 2, dims.h / 2]];
+      centers.forEach(c => {
+        ctx.save();
+        ctx.translate(c[0] * k, ph - c[1] * k);
+        ctx.rotate(-spec.rotation * Math.PI / 180);
+        ctx.fillText(text, 0, 0);
+        ctx.restore();
+      });
+      ctx.restore();
+      if (note) note.textContent = appliesHere
+        ? '即時預覽（目前頁在套用範圍內）'
+        : '目前頁不在套用範圍，預覽以套用頁效果顯示';
+    };
     const ok = await showModal('浮水印',
       '<div class="row"><label>文字</label><input id="wm-text" type="text" value="' + escapeAttr(wm.text || '機密文件') + '"></div>' +
-      '<div class="row"><label>字級</label><input id="wm-size" type="number" value="' + (wm.size || 54) + '"></div>' +
+      '<div class="row"><label>字級</label><input id="wm-size" type="number" min="1" max="500" value="' + (wm.size || 54) + '"></div>' +
       '<div class="row"><label>顏色</label><input id="wm-color" type="color" value="' + (wm.color || '#888888') + '"></div>' +
-      '<div class="row"><label>不透明度 %</label><input id="wm-op" type="number" value="' + Math.round((wm.opacity == null ? 0.18 : wm.opacity) * 100) + '"></div>' +
+      '<div class="row"><label>不透明度 %</label><input id="wm-op" type="number" min="0" max="100" value="' + Math.round((wm.opacity == null ? 0.18 : wm.opacity) * 100) + '"></div>' +
       '<div class="row"><label>旋轉角度</label><input id="wm-rot" type="number" value="' + (wm.rotation == null ? 45 : wm.rotation) + '"></div>' +
       '<div class="row"><label>平鋪重複</label><input id="wm-tile" type="checkbox" ' + (wm.tile ? 'checked' : '') + '></div>' +
-      '<div class="row"><label>套用範圍</label><input id="wm-range" type="text" value="1-' + pages.length + '"></div>' +
-      '<p class="hint">清空文字按確定可移除浮水印。</p>');
-    if (!ok) return;
+      '<div class="row"><label>套用範圍</label><input id="wm-range" type="text" value="' + escapeAttr(rangeText) + '"></div>' +
+      '<div class="row"><label>預覽</label><canvas id="wm-preview" style="max-width:100%;border:1px solid #ccc;background:#fff"></canvas></div>' +
+      '<p class="hint" id="wm-preview-note"></p>' +
+      '<p class="hint">清空文字按確定可移除浮水印。</p>',
+      null, { onShow: () => {
+        ['wm-text', 'wm-size', 'wm-color', 'wm-op', 'wm-rot', 'wm-tile', 'wm-range']
+          .forEach(id => {
+            const el = document.getElementById(id);
+            if (el) { el.addEventListener('input', drawDialogPreview);
+              el.addEventListener('change', drawDialogPreview); }
+          });
+        drawDialogPreview();
+      } });
+    const spec = ok ? readForm() : undefined;
+    wmPreviewOverride = null;
+    if (!ok) { refreshWatermarkPreview(); return; }
     pushHistory();
-    const text = $('#wm-text').value.trim();
-    const rangeIdx = Core2.parsePageRange($('#wm-range').value, pages.length);
-    extras.watermark = text ? {
-      text, size: parseInt($('#wm-size').value, 10) || 54, color: $('#wm-color').value,
-      opacity: (parseInt($('#wm-op').value, 10) || 18) / 100,
-      rotation: parseInt($('#wm-rot').value, 10) || 0, tile: $('#wm-tile').checked,
-      range: rangeIdx.length ? [rangeIdx[0] + 1, rangeIdx[rangeIdx.length - 1] + 1] : null
-    } : null;
-    drawOverlay();
-    status(text ? '浮水印已設定，另存時寫入' : '浮水印已移除');
+    extras.watermark = spec;
+    refreshWatermarkPreview();
+    status(!spec ? '浮水印已移除'
+      : spec.pages.length ? '浮水印已設定，畫面即時預覽，另存時寫入'
+      : '套用範圍無效：沒有任何頁面會套用浮水印');
   },
   /* 頁首頁尾/頁碼：由 header-footer.js 註冊覆寫（加入/全部移除/管理） */
   headerFooter: async () => { status('頁首頁尾模組未載入'); },
@@ -11772,7 +12728,7 @@ Object.assign(actions, {
     /* wang 2026-12-28：關於框加上 GitHub repo 網址（#335）。
        點選走既有 openExternal 用系統瀏覽器開啟，不在 WebView 內導航。 */
     const repoUrl = 'https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor';
-    await showModal('關於 PWD-Editor v12.10.47',
+    await showModal('關於 PWD-Editor v12.10.48',
       '<p>PWD-Editor（PingtungWanDan PDF Editor），原創開發的離線 PDF 編輯器，繁體中文介面。</p>' +
       (window.__APP_RUNTIME__ === 'electron'
         ? '<p class="hint">目前執行的是 Electron 開發/測試備援版（未對外發版）；正式版為 Tauri 版，請從 GitHub Releases 下載。</p>' : '') +
@@ -12060,7 +13016,8 @@ window.AppBridge = {
   get activeDocName() { return docs[activeDoc] ? docs[activeDoc].name : ''; },
   status, showModal, needDoc, goPage, setScale, buildOutput, saveAs, fitWidth, fitPage,
   openDocument, pushHistory, buildAnnotList, buildFormPanel, renderPage,
-  drawOverlay, esc, escapeAttr, defaultSaveName, renderFormLayer,
+  drawOverlay, esc, escapeAttr, defaultSaveName, currentDocBaseName,
+  adoptSavedFile, updateDocTitle, renderFormLayer,
   getFontBytes: async () => { if (!fontBytes) fontBytes = await window.api.readFont(); return fontBytes; },
   addAnn, setTool, disarmDrawingTool, syncThemeButtons, syncStampLabel, refreshAll, buildThumbs, refreshThumb, renderOutline, closeDoc, showWelcome,
   setCurrent: (i) => { current = i; },
@@ -12071,6 +13028,7 @@ window.AppBridge = {
   get selectedVectors() { return vectorSelectionList(); },
   vectorEditOf, vectorBBox, applyVectorEdit, pickVectorAt, pickVectorNear, selectVector, vectorDragHit, vectorHandles, vectorDisplayPoint, translateAnn, editedVectorShape, editedShapeHitDistance,
   marqueeSelectObjects, marqueeDraftAnn, loadVectorShapes, hitTestPage, annBBox,
+  recognizeFlattenedTableAt, detectFlattenedTableAt, createRecognizedTable,
   moveSelectionGroup, vectorDragHitItem,
   setMarqueeDraft: (rect) => { draftAnn = rect ? marqueeDraftAnn(rect) : null; drawOverlay(); },
   set selectedId(v) { selectedId = v; },
@@ -12115,8 +13073,9 @@ window.AppBridge = {
   opts, addAnnToPage: (ann, i) => addAnn(ann, i),
   addAnnNoHistory: (ann, i) => addAnn(ann, i, { noHistory: true }),
   snapshotState: () => snapshot(), restoreState: (j) => restore(j),
-  altCreateAnn, altClickAnn, drawAnnsToCanvas, drawAltOverlay, viewToPdfAlt, hitTestPage, hitCalloutBox, smartEditObjectAt,
-  handlePolyClick, polyDraftAnn, finishPoly,
+  altCreateAnn, altClickAnn, drawAnnsToCanvas, drawAltOverlay, viewToPdfAlt, hitTestPage, hitCalloutBox, smartEditObjectAt, detectLegacyStampAt, leaveRestoredCover,
+  handlePolyClick, polyDraftAnn, polyDraftWithPreview, lineSnapPoint,
+  dragLockDeltaFor, finishPoly,
   get polyPoints() { return polyPoints; },
   get calloutStyleName() { return calloutStyleName; },
   editTextAt, inlineEditAt, inlineNewText, inlineCoverAt, inlineEditAnn, pdfToViewAlt, createFieldFlow, textModal, stampText, annBBox, translateAnn,
@@ -12126,3 +13085,4 @@ window.AppBridge = {
   get coverAlone() { return coverAlone; }
 };
 init();
+

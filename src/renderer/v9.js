@@ -77,7 +77,7 @@ PANES.forEach(([name, label, icon, title]) => {
   btn.title = title;
   btn.innerHTML = '<svg class="ic ic-rail" aria-hidden="true"><use href="#' + icon +
     '"/></svg><span>' + label + '</span>';
-  btn.addEventListener('click', () => { B.showSide(name); refreshPane(name); });
+  btn.addEventListener('click', () => openPane(name));
   rail.appendChild(btn);
   const pane = document.createElement('div');
   pane.id = 'side-' + name;

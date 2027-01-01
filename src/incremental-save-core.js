@@ -311,6 +311,15 @@
       for (var j = 0; j < anns.length; j++) {
         var a = anns[j];
         if (!a) continue;
+        /* #435/#472 重開還原且未修改的表格/圖章：內容已在原檔、
+           PieceInfo 也在原檔，增量儲存不需重寫，不擋；已修改/
+           刪除由上方既有註解快照比對擋下改一般另存。 */
+        if ((a.type === 'table' || a.type === 'stamp') &&
+            a._restoredRect && a._restoredData &&
+            Object.keys(a._restoredData).every(function (k) {
+              return stableStringify(a[k]) ===
+                stableStringify(a._restoredData[k]);
+            })) continue;
         if (a._existing || a._fromFile) {
           return { ok: false, reason: '頁面包含檔案原有的註解，增量儲存無法改寫或刪除既有註解，請改用一般另存新檔' };
         }

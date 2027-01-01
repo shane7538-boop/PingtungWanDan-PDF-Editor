@@ -149,7 +149,7 @@
       S('showRulers', '顯示尺規', 'checkbox', false),
       S('showGrid', '顯示格線', 'checkbox', false),
       S('snapGuides', '物件吸附參考線', 'checkbox', true),
-      S('units', '量測單位', 'select', 'pt', [['pt', 'pt'], ['mm', 'mm'], ['cm', 'cm'], ['in', '英吋']])
+      S('units', '量測單位', 'select', 'mm', [['mm', 'mm'], ['cm', 'cm'], ['m', 'm'], ['in', 'inch'], ['ft', 'ft'], ['yd', 'yd'], ['pt', 'pt']])
     ] },
     { id: 'editing', name: '編輯', settings: [
       S('defaultFontSize', '新增文字預設字級', 'number', 14),
@@ -248,7 +248,7 @@
       S('embedFonts', '另存時嵌入字型子集（關閉=完整嵌入，檔案較大）', 'checkbox', true)
     ], note: '文字標註、編輯文字、圖片編輯的字型選單支援 Windows 內建字型，畫面即時套用；圖片編輯的文字會畫進圖片像素。存檔/匯出 PDF 時，標註文字以程式內建繁中字型嵌入（不嵌入 Windows 字型檔），選了非預設字型時存檔前會提醒替代，開啟端看到的會是替代字型。' },
     { id: 'measurement', name: '測量', settings: [
-      S('measureUnit', '測量顯示單位', 'select', 'pt', [['pt', 'pt'], ['mm', 'mm'], ['cm', 'cm'], ['in', '英吋']]),
+      S('measureUnit', '測量顯示單位', 'select', 'mm', [['mm', 'mm'], ['cm', 'cm'], ['m', 'm'], ['in', 'inch'], ['ft', 'ft'], ['yd', 'yd'], ['pt', 'pt']]),
       S('measureDecimals', '測量小數位數', 'number', 1)
     ] },
     { id: 'stamps', name: '圖章', settings: [
@@ -923,7 +923,8 @@
       .replace(/DD/g, p(d.getDate())).replace(/HH/g, p(d.getHours()))
       .replace(/mm/g, p(d.getMinutes())).replace(/ss/g, p(d.getSeconds()));
   }
-  var MEASURE_PER_PT = { pt: 1, mm: 25.4 / 72, cm: 2.54 / 72, in: 1 / 72 };
+  var MEASURE_PER_PT = { pt: 1, mm: 25.4 / 72, cm: 2.54 / 72, m: 0.0254 / 72,
+    in: 1 / 72, ft: 1 / 864, yd: 1 / 2592 };
   function measureConvert(ptValue, unit, decimals, area) {
     var f = MEASURE_PER_PT[unit] != null ? MEASURE_PER_PT[unit] : 1;
     var v = ptValue * (area ? f * f : f);
