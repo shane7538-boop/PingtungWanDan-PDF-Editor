@@ -504,6 +504,10 @@ function renderTrPreview() {
 }
 async function makeTranslatePreview() {
   if (busy || !B.needDoc()) return false;
+  /* #488 busy 先佔住再做前置檢查：檢查要等後端狀態查詢，
+     期間連點不可重入送出多次翻譯請求（複驗實測連點三次
+     送三次）；被擋下時釋放，舊預覽保留。 */
+  busy = true;
   /* #488 與文字翻譯同一前置檢查：在收集段落/OCR 之前先查
      llama.cpp 是否已啟動；未啟動就停止這次翻譯（保留舊預覽、
      不送請求），提示並跳「我的模型」選/啟動，啟動後重新按
@@ -513,12 +517,14 @@ async function makeTranslatePreview() {
     ? window.V10UI.translateEngine() : 'ai';
   if (eng0 === 'ai' && window.V10UI &&
       window.V10UI.ensureAiTranslateModelReady) {
-    const ready = await window.V10UI
-      .ensureAiTranslateModelReady((m) => trStatus(m));
-    if (!ready) return false;
-    if (busy) return false; /* 檢查期間已被其他路徑啟動 */
+    let ready = false;
+    try {
+      ready = await window.V10UI
+        .ensureAiTranslateModelReady((m) => trStatus(m));
+    } catch (e) { ready = false; }
+    if (!ready) { busy = false; return false; }
   }
-  busy = true; trCancel = false; trItems = null; renderTrPreview();
+  trCancel = false; trItems = null; renderTrPreview();
   trAbort = new AbortController();
   const docKey0 = trDocKey;
   const cancelBtn = $('#ai-tr-cancel');

@@ -25,7 +25,7 @@ let prefs = { uiLanguage: 'zh-Hant', llmEngine: 'llama',
   llmTargetLang: 'zh-TW', llmSourceLang: 'auto', llmStream: false,
   translateEngine: 'ai' };
 let inference = { running: false };
-let llmCalls = 0, googleCalls = 0, bingCalls = 0;
+let llmCalls = 0, googleCalls = 0, bingCalls = 0, statusDelay = 0;
 ipcMain.handle('store-get', async () => ({ prefs }));
 ipcMain.handle('store-set', async (_e, d) => {
   if (d && d.prefs) prefs = d.prefs; return d;
@@ -38,12 +38,14 @@ ipcMain.handle('read-font', async () =>
     path.join(ROOT, 'assets/NotoSansTC-Regular.otf'))));
 ipcMain.handle('read-icc', async () =>
   new Uint8Array(fs.readFileSync(path.join(ROOT, 'assets/sRGB.icc'))));
-ipcMain.handle('model-status', async () => ({ dir: '/tmp/models',
+ipcMain.handle('model-status', async () => {
+  if (statusDelay) await new Promise(r => setTimeout(r, statusDelay));
+  return { dir: '/tmp/models',
   inference,
   llamaServer: { found: true, path: '/tmp/llama-server',
     source: '本程式內建', filesOk: true, missingFiles: [] },
   ollama: { running: false, url: 'http://localhost:11434', models: [] },
-  llamaRuntime: {}, gpus: [] }));
+  llamaRuntime: {}, gpus: [] }; });
 ipcMain.handle('model-list', async () => ({ dir: '/tmp/models',
   recommended: [],
   models: [{ name: 'model-a.gguf', repoId: 'org/a',
@@ -176,6 +178,15 @@ app.whenReady().then(async () => {
     llmCalls === 0 && m.paste.includes('Warning'),
     'llmCalls=' + llmCalls + ' paste=' + m.paste);
   check('「我的模型」頁籤為選取狀態', m.mineSelected);
+  /* 複驗小修：AI 面板放大時模型管理須在最上層，關閉鈕點得到 */
+  const atClose = await ev(`(() => {
+    const c = document.querySelector('#mm-close');
+    const r = c.getBoundingClientRect();
+    const el = document.elementFromPoint(
+      r.left + r.width / 2, r.top + r.height / 2);
+    return el ? (el.id || el.tagName) : 'none'; })()`);
+  check('「我的模型」在 AI 放大面板之上、關閉鈕可點',
+    atClose === 'mm-close', 'atPoint=' + atClose);
 
 
   /* 2) Google 不被擋（模型仍未啟動） */
@@ -271,6 +282,31 @@ JSON.stringify(m));
     await ev(`document.querySelector('#ai-tr-status').textContent`));
   m = await mmState();
   check('翻譯取代使用中沒有跳模型管理', !m.open);
+
+  /* 9) 複驗小修：狀態查詢慢時連點翻譯取代只送一次請求 */
+  statusDelay = 900;
+  const llmBeforeRace = llmCalls;
+  for (let i = 0; i < 3; i++) {
+    const pt = await ev(`(() => {
+      const e = document.querySelector('#ai-tr-plan');
+      const r = e.getBoundingClientRect();
+      return { x: Math.round(r.left + r.width / 2),
+        y: Math.round(r.top + r.height / 2) }; })()`);
+    wc.sendInputEvent({ type: 'mouseMove', x: pt.x, y: pt.y });
+    wc.sendInputEvent({ type: 'mouseDown', x: pt.x, y: pt.y,
+      button: 'left', clickCount: 1 });
+    wc.sendInputEvent({ type: 'mouseUp', x: pt.x, y: pt.y,
+      button: 'left', clickCount: 1 });
+    await sleep(120);
+  }
+  await waitFor(
+    `document.querySelector('#ai-tr-status').textContent.includes('翻譯完成')`,
+    40000);
+  await sleep(2500);
+  statusDelay = 0;
+  check('連點翻譯取代只送一次請求（檢查期間不上鎖會送三次）',
+    llmCalls - llmBeforeRace === 1,
+    'delta=' + (llmCalls - llmBeforeRace));
 
   check('無主控台錯誤', errs.length === 0, errs.slice(0, 3).join(' | '));
   console.log(`\nui-translate-model-preflight-488-test: ${pass} passed, ${fail} failed`);
