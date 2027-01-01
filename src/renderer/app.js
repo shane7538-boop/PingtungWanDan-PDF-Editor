@@ -229,6 +229,7 @@ async function switchDoc(i) {
     compareOtherSource = d.compare.other; compareDocRef = d;
   } else clearCompareState();
   selectedId = null; multiSel.clear(); selection = null; selectedBookmark = -1; selectedBookmarks.clear(); bookmarkAnchor = -1;
+  setVectorSelection([]); /* #475 向量選取不跨文件殘留，避免在新文件拖到舊形狀索引拆散內容 */
   if (typeof disarmDrawingTool === 'function') disarmDrawingTool();
   $('#docname').textContent = d.name + '（' + pages.length + ' 頁）' + (docDirty ? ' *' : '');
   $('#welcome').hidden = true; $('#viewer').hidden = false;
@@ -271,6 +272,7 @@ async function closeDoc(i) {
     activeDoc = -1; sources = []; pages = []; current = 0;
     undoStack = []; redoStack = []; extras = freshExtras(); formValues = {}; metadata = {};
     selectedId = null; multiSel.clear(); selection = null; selectedBookmark = -1; selectedBookmarks.clear(); bookmarkAnchor = -1;
+    setVectorSelection([]);
     docDirty = false; draftAnn = null; drag = null; clearCompareState();
     renderDocTabs(); buildThumbs(); buildFormPanel(); buildAnnotList();
     renderOutline(); updateProps();
@@ -1483,14 +1485,34 @@ function editedShapeHitDistance(sh, edit, px, py) {
   return shapeHitDistance(editedVectorShape(sh, edit), px, py);
 }
 const vectorShapeCache = new Map();
+const vectorShapeBytesIds = new WeakMap();
+let vectorShapeBytesSeq = 0;
 async function loadVectorShapes(idx) {
   const pg = pages[idx];
   if (!pg || pg.blank || pg.imageDataUrl || !window.V8Layer || !window.V8Core) return [];
+  /* #475 快取先查：pageContentString 每次都用 pdf-lib 重載整份
+     文件，選取工具每次點選先辨認壓平表格時會明顯卡頓、快速
+     拖曳甚至被吃掉。以來源 bytes 物件身分＋頁序為鍵，同一份
+     來源內容不變，形狀解析結果可直接重用。 */
+  const srcObj = sources[pg.src];
+  const bytes = srcObj && srcObj.bytes;
+  let cacheKey = null;
+  if (bytes && typeof bytes === 'object') {
+    if (!vectorShapeBytesIds.has(bytes))
+      vectorShapeBytesIds.set(bytes, ++vectorShapeBytesSeq);
+    cacheKey = vectorShapeBytesIds.get(bytes) + ':' + pg.srcIndex;
+    const cached = vectorShapeCache.get(cacheKey);
+    if (cached) {
+      cached.forEach(sh => registerVectorShape(pg, sh));
+      vectorShapesLoaded.add(pg);
+      return cached;
+    }
+  }
   const content = await window.V8Layer.pageContentString(pg);
   /* CAD 大圖內容串流常超過 4MB：舊版 slice 截斷後，後半段線條
      根本不在解析結果裡，怎麼點都選不到（#378 真因之一）。
      改解析完整串流並快取，避免每次點擊重解析。 */
-  const key = pg.src + ':' + pg.srcIndex + ':' + content.length;
+  const key = cacheKey || (pg.src + ':' + pg.srcIndex + ':' + content.length);
   let shapes = vectorShapeCache.get(key);
   if (!shapes) {
     shapes = window.V8Core.buildContentTree(content).shapes || [];
@@ -1598,12 +1620,88 @@ async function marqueeSelectObjects(idx, rect, opts) {
   const annHits = (pg.anns || []).filter(a => rectsIntersect(annBBox(a), rect));
   let shapes = [];
   try { shapes = await loadVectorShapes(idx); } catch (e) { shapes = []; }
-  const vectorHits = shapes.filter(sh => {
+  let vectorHits = shapes.filter(sh => {
     if (sh.hasClip) return false;
     const edit = vectorEditOf(pg, sh.index);
     return !edit.delete && vectorShapeIntersectsRect(sh, edit, rect);
   });
+  /* #475 被後畫不透明大填色矩形遮住的形狀看不見（例如表格
+     移動後留下的白底遮蓋下的舊框線），圈選不應選進來，
+     否則整組拖曳會把不可見舊形狀一起搬、存檔改寫內容。 */
+  const covers = shapes.filter(sh => {
+    if (!sh.fill || sh.hasClip) return false;
+    const b = vectorBBox(sh, vectorEditOf(pg, sh.index));
+    return b.w >= 20 && b.h >= 20;
+  }).map(sh => ({ index: sh.index,
+    b: vectorBBox(sh, vectorEditOf(pg, sh.index)) }));
+  if (covers.length) {
+    vectorHits = vectorHits.filter(sh => {
+      const b = vectorBBox(sh, vectorEditOf(pg, sh.index));
+      const area = Math.max(b.w, 0.01) * Math.max(b.h, 0.01);
+      return !covers.some(c => {
+        if (c.index <= sh.index) return false;
+        const ix = Math.max(0, Math.min(b.x + b.w, c.b.x + c.b.w) -
+          Math.max(b.x, c.b.x));
+        const iy = Math.max(0, Math.min(b.y + b.h, c.b.y + c.b.h) -
+          Math.max(b.y, c.b.y));
+        /* 線段 bbox 一邊為 0：固定座標落在遮蓋內即算遮住 */
+        const fx = b.w < 0.01
+          ? (b.x >= c.b.x - 0.5 && b.x <= c.b.x + c.b.w + 0.5 ? 1 : 0)
+          : ix / b.w;
+        const fy = b.h < 0.01
+          ? (b.y >= c.b.y - 0.5 && b.y <= c.b.y + c.b.h + 0.5 ? 1 : 0)
+          : iy / b.h;
+        return fx * fy >= 0.85 &&
+          c.b.w * c.b.h > area * 1.2;
+      });
+    });
+    /* 白底遮蓋矩形本身（近白色大填色、其上大半被後畫內容
+       蓋住）圈選也不選，否則整組拖曳會搬走遮蓋露出舊內容。 */
+    vectorHits = vectorHits.filter(sh => {
+      const f = sh.fill;
+      if (!Array.isArray(f) || f.length < 3) return true;
+      if (Math.min(f[0], f[1], f[2]) < 0.95) return true;
+      const b = vectorBBox(sh, vectorEditOf(pg, sh.index));
+      if (b.w < 20 || b.h < 20) return true;
+      let coveredArea = 0;
+      for (const c of covers) {
+        if (c.index <= sh.index) continue;
+        const ix = Math.max(0, Math.min(b.x + b.w, c.b.x + c.b.w) -
+          Math.max(b.x, c.b.x));
+        const iy = Math.max(0, Math.min(b.y + b.h, c.b.y + c.b.h) -
+          Math.max(b.y, c.b.y));
+        coveredArea += ix * iy;
+      }
+      return coveredArea < b.w * b.h * 0.6;
+    });
+  }
   if (!annHits.length && !vectorHits.length) return 0;
+  /* #475 圈選完整包住一張壓平表格時整張辨認選取，不把底色/
+     框線矩形逐個選進來（整組拖曳會漏掉文字、拆散表格）。
+     只圈到一部分維持原有逐個向量選取。 */
+  for (let guard = 0; guard < 4 && vectorHits.length; guard++) {
+    const candidates = [[rect.x + rect.w / 2, rect.y + rect.h / 2]]
+      .concat(vectorHits.slice(0, 12).map(sh => {
+        const b = vectorBBox(sh, vectorEditOf(pg, sh.index));
+        return [b.x + b.w / 2, b.y + b.h / 2];
+      }));
+    let created = null;
+    for (const [cx, cy] of candidates) {
+      const det = await detectFlattenedTableAt(idx, cx, cy);
+      if (!det) continue;
+      const r = det.rect;
+      if (r.x < rect.x - 2 || r.y < rect.y - 2 ||
+          r.x + r.w > rect.x + rect.w + 2 ||
+          r.y + r.h > rect.y + rect.h + 2) continue;
+      created = createRecognizedTable(idx, det,
+        { additive: true, quiet: true });
+      const idxSet = new Set(det.shapeIndices);
+      vectorHits = vectorHits.filter(sh => !idxSet.has(sh.index));
+      annHits.push(created);
+      break;
+    }
+    if (!created) break;
+  }
   if (opts.additive) {
     const haveVec = new Set(selectedVectors
       .filter(x => x.pageIdx === idx).map(x => x.shape.index));
@@ -1810,6 +1908,68 @@ function drawVectorSelection(ctx, pageIdx) {
   }
   ctx.restore();
 }
+/* #475 壓平/物件遺失表格辨認：表格物件資料不在檔案裡時，頁面只剩
+   底色矩形、框線與文字，舊版選取工具點下去只選到單一矩形，
+   一拖就與文字分離遮住表頭。點選時先嚴格辨認完整格線＋格內
+   文字（TableCore.detectFlattenedTable），辨認到就重建成整張
+   表格物件（_restoredRect/_restoredData 走既有還原路徑：未改
+   不重畫、移動/改字存檔真擦舊處、再存檔嵌入物件資料）。
+   辨認本身不寫歷史不標未存（畫面與內容未變）；真的拖曳/編輯
+   時各拖曳路徑照常 pushHistory。辨認不到回傳 null，維持原有
+   單一向量/文字編輯。 */
+async function detectFlattenedTableAt(idx, px, py) {
+  const pg = pages[idx];
+  if (!pg || pg.blank || pg.imageDataUrl) return null;
+  if (!window.TableCore || !window.TableCore.detectFlattenedTable) return null;
+  if (hitTestPage(idx, px, py)) return null; // 上層註解優先
+  let shapes = [];
+  try { shapes = await loadVectorShapes(idx); } catch (e) { return null; }
+  if (!shapes.length) return null;
+  let items = [];
+  try {
+    const data = await pageText(pg);
+    items = (data.items || []).map(it => ({
+      str: it.str, x: it.transform[4], y: it.transform[5],
+      w: it.width, h: it.height,
+      size: it.height || Math.abs(it.transform[3]) || 12,
+      bold: /bold/i.test(it.fontName || '')
+    }));
+  } catch (e) { items = []; }
+  /* 已移動/刪除的向量以顯示位置為準：把 vectorEdits 套到形狀
+     bbox/segments 再辨認，已刪除形狀不參與。 */
+  const shown = shapes.filter(sh => !vectorEditOf(pg, sh.index).delete)
+    .map(sh => editedVectorShape(sh, vectorEditOf(pg, sh.index)));
+  try {
+    return window.TableCore.detectFlattenedTable(shown, items, px, py);
+  } catch (e) { return null; }
+}
+function createRecognizedTable(idx, det, opts) {
+  opts = opts || {};
+  const pg = pages[idx];
+  const ann = Object.assign({}, det.table, { id: uid++ });
+  ann._restoredRect = { x: det.rect.x, y: det.rect.y,
+    w: det.rect.w, h: det.rect.h };
+  ann._restoredData = window.TableCore.serialize(ann);
+  pg.anns.push(ann);
+  if (!opts.additive) { setVectorSelection([]); multiSel.clear(); }
+  multiSel.add(ann.id);
+  selectedId = ann.id;
+  drawOverlay();
+  if (idx !== current && typeof renderSecondPage === 'function')
+    renderSecondPage();
+  if (window.ScrollView && window.ScrollView.refreshAnns)
+    window.ScrollView.refreshAnns();
+  buildAnnotList();
+  updateProps();
+  if (!opts.quiet)
+    status('已辨認壓平表格並整張選取：拖曳移動整張表格，雙擊改儲存格');
+  return ann;
+}
+async function recognizeFlattenedTableAt(idx, px, py, opts) {
+  const det = await detectFlattenedTableAt(idx, px, py);
+  if (!det) return null;
+  return createRecognizedTable(idx, det, opts);
+}
 async function smartEditObjectAt(idx, px, py, ctx) {
   ctx = ctx || {};
   const pg = pages[idx];
@@ -1828,6 +1988,12 @@ async function smartEditObjectAt(idx, px, py, ctx) {
     status('已選取既有物件（' + (ANN_LABEL[annHit.type] || annHit.type) + '），可按住拖曳移動');
     return { kind: 'ann', ann: annHit, created: false };
   }
+  // 1b. #475 壓平表格先整張辨認，避免只選到單一底色/框線矩形
+  // 一拖就拆散遮字；辨認不到才走下面的向量/文字辨識。
+  const recTable = await recognizeFlattenedTableAt(idx, px, py,
+    { additive: !!ctx.additive });
+  if (recTable) return { kind: 'ann', ann: recTable, created: true,
+    additive: !!ctx.additive };
   // 2a. 線條正中點擊優先於文字區塊：CAD 線常穿過文字框，
   // 舊版文字先搶命中，線永遠選不到（#378）。
   let nearVector = null;
@@ -1994,8 +2160,9 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
             : null);
       redrawFn(); updateProps();
       if (res && res.ann && !res.additive && wasTool === 'editobjects' && down &&
-          !(drag && drag.kind === 'marquee' &&
-            Math.hypot(drag.last[0] - px, drag.last[1] - py) >= 4)) {
+          (res.ann.type === 'table' || !(drag && drag.kind === 'marquee' &&
+            Math.hypot(drag.last[0] - px, drag.last[1] - py) >= 4))) {
+        /* #475 辨認出的整張表格取代圈選候選，同一次拖曳整表移動 */
         if (!res.created) pushHistory();
         drag = { kind: 'move', ann: res.ann, last: [px, py], moved: false, idx,
           ownsHistory: !res.created,
@@ -2013,8 +2180,27 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
     if (tool === 'textsel' || tool === 'select') {
       // 與主頁一致：選擇工具點到註解=選註解，沒點到=拖曳選文字。
       // 舊版右頁/分割區 select 只選註解，wang 實機選不到字（連續同病見 app3）。
+      let recState = null;
       if (tool === 'select') {
         const hit = hitTestPage(idx, px, py);
+        /* #475 右頁/分割選取工具點壓平表格：平行辨認整張，
+           不擋圈選/選字啟動；辨認到且滑鼠還按著接管整表移動。 */
+        if (!hit) {
+          recState = { down: true, last: [px, py],
+            additive: !!(e.shiftKey || e.ctrlKey || e.metaKey),
+            shift: !!e.shiftKey, pageIdx: idx };
+          recState.onMove = (ev) => {
+            const q = pos(ev); recState.last = [q.px, q.py];
+          };
+          recState.onUp = (ev) => {
+            recState.down = false;
+            const q = pos(ev); recState.last = [q.px, q.py];
+          };
+          document.addEventListener('pointermove', recState.onMove);
+          document.addEventListener('pointerup', recState.onUp);
+          recState.promise = detectFlattenedTableAt(idx, px, py)
+            .catch(() => null);
+        }
         const additive = !hit && !!(e.shiftKey || e.ctrlKey || e.metaKey);
         const keepGroup = hit && multiSel.has(hit.id) &&
           (multiSel.size + selectedVectors.length > 1);
@@ -2040,6 +2226,30 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
         marquee: tool === 'select',
         additive: !!(e.shiftKey || e.ctrlKey || e.metaKey) };
       const d = drag;
+      if (recState) {
+        const rs = recState;
+        rs.promise.then(det => {
+          document.removeEventListener('pointermove', rs.onMove);
+          document.removeEventListener('pointerup', rs.onUp);
+          if (!det) return;
+          const dx = rs.last[0] - px, dy = rs.last[1] - py;
+          const dist = Math.hypot(dx, dy);
+          if (!rs.down && dist >= 4) return;
+          if (drag === d) drag = null;
+          altDraft = null; clearTextSelection();
+          const ann = createRecognizedTable(rs.pageIdx, det,
+            { additive: rs.additive });
+          if (rs.down && !rs.shift) {
+            pushHistory();
+            drag = { kind: 'move', ann, last: rs.last.slice(),
+              moved: dist > 0.5, idx: rs.pageIdx, ownsHistory: true,
+              grab: [px - annAnchor(ann)[0], py - annAnchor(ann)[1]] };
+            if (dist > 0.5) moveSelectionGroup(rs.pageIdx, dx, dy, ann);
+            startAltMoveDoc(drag);
+          }
+          redrawFn(); updateProps();
+        });
+      }
       status('選取文字：拖曳選取第 ' + (idx + 1) + ' 頁文字，放開後右鍵可加入書籤');
       const lines = await getTextLines(pages[idx]).catch(() => []);
       d.lines = lines;
@@ -5684,6 +5894,29 @@ function bindOverlay() {
     switch (tool) {
       case 'select': case 'editannot': {
         const hit = hitTest(px, py);
+        /* #475 選取工具點壓平表格：平行辨認整張表格，不讓單一
+           底色/框線矩形被選走拆散。辨認是非同步載入形狀/文字，
+           不能擋住圈選/選字啟動（快速拖曳會被吃掉）；先照常
+           啟動圈選/選字，辨認到表格且滑鼠還按著就接管成整表
+           移動，點一下放開就整張選取，大範圍圈選放開則交給
+           圈選邏輯（完整包住時同樣整張辨認）。 */
+        let recState = null;
+        if (!hit && tool === 'select') {
+          recState = { down: true, last: [px, py],
+            additive: !!(e.shiftKey || e.ctrlKey || e.metaKey),
+            shift: !!e.shiftKey, pageIdx: current };
+          recState.onMove = (ev) => {
+            recState.last = viewToPdf(...overlayPos(ev));
+          };
+          recState.onUp = (ev) => {
+            recState.down = false;
+            recState.last = viewToPdf(...overlayPos(ev));
+          };
+          document.addEventListener('pointermove', recState.onMove);
+          document.addEventListener('pointerup', recState.onUp);
+          recState.promise = detectFlattenedTableAt(current, px, py)
+            .catch(() => null);
+        }
         /* #465 拖已多選註解保留整組（線條+註解一起移動）；
            點未多選物件/空白才清舊多選。 */
         const keepGroup = tool === 'select' && hit && multiSel.has(hit.id) &&
@@ -5723,6 +5956,30 @@ function bindOverlay() {
           marqueeDrag = { start: [px, py], last: [px, py],
             additive: !!(e.shiftKey || e.ctrlKey || e.metaKey) };
           startTextDrag(px, py, 'select', clickCount);
+          if (recState) {
+            const rs = recState;
+            rs.promise.then(det => {
+              document.removeEventListener('pointermove', rs.onMove);
+              document.removeEventListener('pointerup', rs.onUp);
+              if (!det || rs.pageIdx !== current) return;
+              const dx = rs.last[0] - px, dy = rs.last[1] - py;
+              const dist = Math.hypot(dx, dy);
+              if (!rs.down && dist >= 4) return; // 大圈選交給圈選邏輯
+              marqueeDrag = null; textDrag = null; draftAnn = null;
+              clearTextSelection();
+              const ann = createRecognizedTable(rs.pageIdx, det,
+                { additive: rs.additive });
+              if (rs.down && !rs.shift) {
+                pushHistory();
+                drag = { kind: 'move', ann, last: rs.last.slice(),
+                  moved: dist > 0.5, ownsHistory: true,
+                  grab: [px - annAnchor(ann)[0], py - annAnchor(ann)[1]] };
+                if (dist > 0.5) moveSelectionGroup(rs.pageIdx, dx, dy, ann);
+                startMainMoveDoc(drag);
+              }
+              drawOverlay(); updateProps();
+            });
+          }
         }
         drawOverlay(); updateProps();
         break;
@@ -12071,6 +12328,7 @@ window.AppBridge = {
   get selectedVectors() { return vectorSelectionList(); },
   vectorEditOf, vectorBBox, applyVectorEdit, pickVectorAt, pickVectorNear, selectVector, vectorDragHit, vectorHandles, vectorDisplayPoint, translateAnn, editedVectorShape, editedShapeHitDistance,
   marqueeSelectObjects, marqueeDraftAnn, loadVectorShapes, hitTestPage, annBBox,
+  recognizeFlattenedTableAt, detectFlattenedTableAt, createRecognizedTable,
   moveSelectionGroup, vectorDragHitItem,
   setMarqueeDraft: (rect) => { draftAnn = rect ? marqueeDraftAnn(rect) : null; drawOverlay(); },
   set selectedId(v) { selectedId = v; },
@@ -12126,3 +12384,4 @@ window.AppBridge = {
   get coverAlone() { return coverAlone; }
 };
 init();
+

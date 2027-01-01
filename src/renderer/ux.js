@@ -907,7 +907,8 @@
           const p = pdfPoint(ev);
           const r = { x: Math.min(startPdf.x, p.x), y: Math.min(startPdf.y, p.y),
             w: Math.abs(p.x - startPdf.x), h: Math.abs(p.y - startPdf.y) };
-          if (r.w >= 4 && r.h >= 4)
+          /* #475 已辨認出整張表格並拖曳移動時，不再圈選散矩形 */
+          if (!pending.recognizedAnn && r.w >= 4 && r.h >= 4)
             await B.marqueeSelectObjects(B.current, r, { additive });
           B.drawOverlay(); drawHandles(); B.updateProps();
         };
@@ -1279,6 +1280,7 @@
         clientY: e.clientY,
         pending
       });
+      if (res && res.kind === 'ann' && res.ann && pending) pending.recognizedAnn = true;
       if (res && res.kind === 'ann' && res.ann && pending && pending.down) {
         objDrag = {
           startX: pending.startX, startY: pending.startY,

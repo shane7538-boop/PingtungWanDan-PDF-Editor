@@ -119,7 +119,8 @@ app.whenReady().then(async () => {
       return {x:ov.left+v[0],y:ov.top+v[1]};};
     return {a:pt(1,0),b:pt(1,1),lineX:ov.left+B.pdfToView(a.x+a.cols[0],a.y)[0],
       midY:pt(1,0).y,cols0:a.cols[0]};})()`);
-  await js(`window.AppBridge.setTool('select')`);
+  /* #475 選取工具拖格內改為整表移動；儲存格框選改用編輯註解工具 */
+  await js(`window.AppBridge.setTool('editannot')`);
   await dragAt(cellPts.a.x, cellPts.a.y, cellPts.b.x, cellPts.b.y);
   check('拖曳框選 2 格', await js(
     `window.TableUI._state().sel.keys.length===2 &&

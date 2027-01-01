@@ -675,7 +675,17 @@
 
     var kind = corner ? 'resize' : colLine > 0 ? 'colline'
       : rowLine > 0 ? 'rowline' : onOuter ? 'move' : 'cells';
-    if (kind === 'cells')
+    /* #475 選取工具（選擇物件）把表格當一個物件：點任何一格
+       整表選取、拖曳整表移動，不進儲存格框選/編輯（那是表格/
+       編輯註解/編輯文字工具與雙擊的工作）。舊版選取工具拖格內
+       只框選儲存格，使用者以為整表可拖，壓平表格更只選到單一
+       底色矩形一拖拆散。邊角仍整表縮放。 */
+    if (B.tool === 'select' && kind !== 'resize') kind = 'move';
+    if (B.tool === 'select')
+      selectTable(ann, ctx.pageIdx,
+        TC.rangeSelection(ann, { r: 0, c: 0 },
+          { r: ann.rows.length - 1, c: ann.cols.length - 1 }), cellPos);
+    else if (kind === 'cells')
       selectTable(ann, ctx.pageIdx, [TC.key(cellPos.r, cellPos.c)], cellPos);
     else if (sel.annId !== ann.id)
       selectTable(ann, ctx.pageIdx, [TC.key(cellPos.r, cellPos.c)], cellPos);
@@ -735,6 +745,10 @@
       document.removeEventListener('pointerup', up);
       if (kind === 'cells' && !drag.moved) {
         openEditor(ann, ctx.pageIdx, cellPos.r, cellPos.c, ctx);
+      } else if (B.tool === 'select' && kind === 'move' && !drag.moved) {
+        redrawAll();
+        if (B.updateProps) B.updateProps();
+        B.status('已選取整張表格：拖曳移動，雙擊改儲存格');
       } else {
         redrawAll();
         if (B.updateProps) B.updateProps();
@@ -744,6 +758,23 @@
     };
     document.addEventListener('pointermove', move);
     document.addEventListener('pointerup', up);
+  }, true);
+
+  /* #475 雙擊表格進儲存格編輯（選取工具單擊是整表選取/移動） */
+  document.addEventListener('dblclick', function (e) {
+    if (!isPageCanvas(e.target)) return;
+    if (!['select', 'editannot', 'edittext', 'table', 'editobjects']
+        .includes(B.tool)) return;
+    var ctx = contextOf(e.target);
+    if (!ctx) return;
+    var p = ctx.toPdf(e.clientX, e.clientY);
+    var ann = tableAt(ctx.pageIdx, p[0], p[1]);
+    if (!ann) return;
+    e.preventDefault();
+    e.stopPropagation();
+    TC.normalize(ann);
+    var cellPos = TC.hitCell(ann, p[0], p[1]) || { r: 0, c: 0 };
+    openEditor(ann, ctx.pageIdx, cellPos.r, cellPos.c, ctx);
   }, true);
 
   /* ---------- 右鍵選單 ---------- */
