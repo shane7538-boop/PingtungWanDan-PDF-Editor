@@ -644,16 +644,7 @@ function buildPanel() {
 
   $('#mm-close', back).addEventListener('click', () => { back.hidden = true; });
   back.querySelectorAll('[data-mm-tab]').forEach(btn =>
-    btn.addEventListener('click', () => {
-      back.querySelectorAll('[data-mm-tab]').forEach(b => {
-        const on = b === btn;
-        b.classList.toggle('mm-tab-on', on);
-        b.setAttribute('aria-selected', on ? 'true' : 'false');
-      });
-      back.querySelectorAll('[data-mm-pane]').forEach(pane => {
-        pane.hidden = pane.dataset.mmPane !== btn.dataset.mmTab;
-      });
-    }));
+    btn.addEventListener('click', () => showTab(btn.dataset.mmTab)));
   back.addEventListener('click', (e) => { if (e.target === back) back.hidden = true; });
   $('#mm-vc-link', back).addEventListener('click', openVcDownload);
   $('#mm-copy-error', back).addEventListener('click', copyErrorDetail);
@@ -763,13 +754,33 @@ function msg(text) {
   if (text) B.status(text);
 }
 
-async function openPanel() {
+/* #488 切換模型管理分頁（頁籤點擊與程式跳轉共用同一路徑） */
+function showTab(name) {
+  if (!panel) buildPanel();
+  const tabs = [...panel.querySelectorAll('[data-mm-tab]')];
+  if (!tabs.some(b => b.dataset.mmTab === name)) name = 'status';
+  tabs.forEach(b => {
+    const on = b.dataset.mmTab === name;
+    b.classList.toggle('mm-tab-on', on);
+    b.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+  panel.querySelectorAll('[data-mm-pane]').forEach(pane => {
+    pane.hidden = pane.dataset.mmPane !== name;
+  });
+  return name;
+}
+
+/* tab 可選：'mine' 直接開在「我的模型」（#488 翻譯未啟動模型時跳轉）；
+   不帶參數維持原本行為（停在上次分頁）。分頁切換在 refreshAll
+   之前同步完成，狀態查詢再慢也先看得到「我的模型」。 */
+async function openPanel(tab) {
   if (!apiReady()) {
     B.status('此版本後端不支援模型管理（window.api 缺 hfSearch/modelDownload），請更新程式。');
-    return;
+    return false;
   }
   buildPanel();
   panel.hidden = false;
+  if (tab) showTab(tab);
   const p = prefs();
   $('#mm-token', panel).value = p.hfToken || '';
   $('#mm-server-path', panel).value = p.llamaServerPath || '';
@@ -780,6 +791,7 @@ async function openPanel() {
     (p.aiGpuLayers === undefined ? 999 : p.aiGpuLayers);
   syncDeviceUi(); /* 重開面板立即還原上次選擇，不等偵測完成 */
   await refreshAll();
+  return true;
 }
 
 async function refreshAll() {
@@ -2286,6 +2298,6 @@ if (typeof requestIdleCallback === 'function')
   requestIdleCallback(() => detectAiEnvironmentAtStartup(), { timeout: 3000 });
 else setTimeout(() => detectAiEnvironmentAtStartup(), 800);
 
-window.ModelManagerUI = { openPanel, refreshAll, detectAiEnvironmentAtStartup,
+window.ModelManagerUI = { openPanel, showTab, refreshAll, detectAiEnvironmentAtStartup,
   _test: { isVisionModel, pairedMmproj, pairedDflash, pairedMtp, pairedLora, hasBuiltinMtp, mmprojState, classifyModelFile, isAuxModelFile, quantInfo, modelFileNote, pickAuxPair, recommendedAux, recommendedAccel, auxPriorityNote, auxRecommendReason, isTinyAux, auxSelectHtml, auxDownloadHtml, downloadConfirmHtml, compatLabel, compatText, compatBadgeHtml, runningAuxStatusText, errText, needsVcHelp, modelVerdict, parseParamsB, quantQualityFactor, fileVerdict, verdictChipsHtml, verdictLineText, quantShortNote, auxShortNote, specsSummary, deviceLabel,
     VC_REDIST_URL, showVcHelp, showErrorDetail, showModelLoadedToast } };

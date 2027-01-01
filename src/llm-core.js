@@ -153,6 +153,26 @@
     return null;
   }
 
+  /* #488 AI 模型翻譯前置檢查：validateConfig 只看偏好裡有沒有
+     模型名（上次啟動留下的也算），llama.cpp 現在沒在跑也會通過，
+     之後才連不上/久等。翻譯前先用後端 inference 真相檢查：
+     選 Google/Bing、雲端 API、Ollama 都不擋（不需本機 llama.cpp）；
+     只有引擎是內建 llama.cpp 且沒有使用中的 llama 模型才擋下，
+     呼叫端停止這次翻譯並跳「我的模型」讓使用者選/啟動。
+     inference 查不到（null）也視為未啟動，不假裝能翻。 */
+  var LLAMA_NOT_RUNNING_MESSAGE =
+    'AI 模型翻譯已停止：本機 llama.cpp 尚未啟動（沒有使用中的模型）。' +
+    '已開啟「我的模型」，請選一個已下載模型按「啟動」，' +
+    '等狀態顯示使用中後，關閉模型管理再重新按翻譯。';
+  function translateModelPreflight(cfg, translateEngine, inference) {
+    if (translateEngine === 'google' || translateEngine === 'bing')
+      return null;
+    if (!cfg || cfg.engine !== 'llama') return null;
+    if (inference && inference.running && inference.kind === 'llama')
+      return null;
+    return { code: 'llama-not-running', message: LLAMA_NOT_RUNNING_MESSAGE };
+  }
+
   function chatEndpoint(cfg) {
     if (cfg.engine === 'api') return cfg.apiBaseUrl + '/chat/completions';
     if (cfg.engine === 'llama') return cfg.llamaUrl + '/chat/completions';
@@ -814,6 +834,8 @@
   var api = {
     LANGUAGES: LANGUAGES, languageLabel: languageLabel, DEFAULTS: DEFAULTS,
     normalizeConfig: normalizeConfig, validateConfig: validateConfig,
+    translateModelPreflight: translateModelPreflight,
+    LLAMA_NOT_RUNNING_MESSAGE: LLAMA_NOT_RUNNING_MESSAGE,
     chatEndpoint: chatEndpoint, modelName: modelName, buildChatBody: buildChatBody,
     parseChatResponse: parseChatResponse, createStreamParser: createStreamParser,
     chunkText: chunkText, summarizeMessages: summarizeMessages,

@@ -7,6 +7,7 @@
   var LOCALES = ['zh-Hant', 'en', 'ru'];
   var DICT = {
     "en": {
+      "AI 模型翻譯已停止：本機 llama.cpp 尚未啟動（沒有使用中的模型）。已開啟「我的模型」，請選一個已下載模型按「啟動」，等狀態顯示使用中後，關閉模型管理再重新按翻譯。": "AI model translation stopped: local llama.cpp is not running (no model in use). My Models is now open — pick a downloaded model and press Start, wait until it shows In use, then close Model Manager and press Translate again.",
       "擷取選取頁面開成新文件": "Extract selected pages into a new document",
       "-擷取頁面 (": "-Extracted pages (",
       "-擷取頁面": "-Extracted pages",
@@ -6323,6 +6324,7 @@
       "目前比例": "Current scale",
     },
     "ru": {
+      "AI 模型翻譯已停止：本機 llama.cpp 尚未啟動（沒有使用中的模型）。已開啟「我的模型」，請選一個已下載模型按「啟動」，等狀態顯示使用中後，關閉模型管理再重新按翻譯。": "Перевод ИИ-моделью остановлен: локальный llama.cpp не запущен (нет используемой модели). Открыт раздел «Мои модели» — выберите загруженную модель и нажмите «Запустить», дождитесь статуса «используется», затем закройте управление моделями и снова нажмите перевод.",
       "擷取選取頁面開成新文件": "Извлечь выбранные страницы в новый документ",
       "-擷取頁面 (": "-Извлечённые страницы (",
       "-擷取頁面": "-Извлечённые страницы",

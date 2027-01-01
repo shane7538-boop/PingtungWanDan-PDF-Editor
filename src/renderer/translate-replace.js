@@ -503,7 +503,21 @@ function renderTrPreview() {
   if (run) run.disabled = false;
 }
 async function makeTranslatePreview() {
-  if (busy || !B.needDoc()) return;
+  if (busy || !B.needDoc()) return false;
+  /* #488 與文字翻譯同一前置檢查：在收集段落/OCR 之前先查
+     llama.cpp 是否已啟動；未啟動就停止這次翻譯（保留舊預覽、
+     不送請求），提示並跳「我的模型」選/啟動，啟動後重新按
+     「產生翻譯預覽」。Google/Bing 與已設定雲端 API 不擋。
+     回傳 false 讓整份文件翻譯知道不可拿舊預覽去取代。 */
+  const eng0 = window.V10UI && window.V10UI.translateEngine
+    ? window.V10UI.translateEngine() : 'ai';
+  if (eng0 === 'ai' && window.V10UI &&
+      window.V10UI.ensureAiTranslateModelReady) {
+    const ready = await window.V10UI
+      .ensureAiTranslateModelReady((m) => trStatus(m));
+    if (!ready) return false;
+    if (busy) return false; /* 檢查期間已被其他路徑啟動 */
+  }
   busy = true; trCancel = false; trItems = null; renderTrPreview();
   trAbort = new AbortController();
   const docKey0 = trDocKey;
@@ -688,7 +702,7 @@ async function makeTranslatePreview() {
       trDocStates.set(docKey0, st);
       trItems = (trDocStates.get(trDocKey) || blankTrState()).trItems;
       renderTrPreview();
-      return;
+      return false; /* 換了文件：整份翻譯不可套用到新文件 */
     }
     trItems = done;
     renderTrPreview();
@@ -703,6 +717,7 @@ async function makeTranslatePreview() {
         (imagePages ? '（圖片頁自動 OCR／視覺辨識：' + imagePages + ' 頁）' : '') +
         (noTextPages ? '（仍未辨識出文字略過：' + noTextPages + ' 頁）' : '') +
         '。逐段勾選、需要可改譯文，再按「執行勾選取代」。');
+    return true;
   } catch (e) {
     /* #138 取消/逾時/傳輸錯誤：已完成的段落保留預覽，錯誤明說，
        不再整批消失或無聲重送。 */
@@ -726,6 +741,7 @@ async function makeTranslatePreview() {
       ? '已取消翻譯；已完成 ' + done.length + ' 段可預覽套用，其餘未處理。'
       : '翻譯停下了：' + errText(e) +
         (done.length ? '已完成 ' + done.length + ' 段保留在預覽，可先套用。' : ''));
+    return false;
   } finally {
     if (hb.timer) clearInterval(hb.timer);
     busy = false; trProgress(0, 0); trAbort = null;
@@ -1120,7 +1136,10 @@ async function translateWholeDocReplace() {
   const scopeEl = $('#ai-tr-scope'); if (scopeEl) scopeEl.value = 'doc';
   const rangeEl = $('#ai-tr-range-field'); if (rangeEl) rangeEl.hidden = true;
   trStatus('翻譯整份文件並取代原文中…');
-  await makeTranslatePreview();
+  /* #488 被前置檢查擋下（llama.cpp 未啟動）或失敗時回傳 false：
+     不可拿舊預覽直接取代，等使用者啟動模型後重新按。 */
+  const previewOk = await makeTranslatePreview();
+  if (!previewOk) return;
   if (!trItems || !trItems.some(d => !d.failed)) return;
   document.querySelectorAll('.ai-tr-pick').forEach((c,i)=>{ c.checked = !trItems[i].failed; });
   await runTranslateReplace();
