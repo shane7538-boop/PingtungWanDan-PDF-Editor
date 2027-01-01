@@ -56,6 +56,9 @@ const count = (t, sub) => t.split(sub).length - 1;
     ExportCore.watermarkApplies({ text: 'x' }, 9) &&
     !ExportCore.watermarkApplies({ text: '' }, 1) &&
     !ExportCore.watermarkApplies(null, 1));
+  check('pages 空清單（範圍清空/無效）＝沒有任何頁適用，不落回全部頁',
+    [1, 2, 3, 4, 5].every(p => !ExportCore.watermarkApplies(
+      { text: 'x', pages: [], range: null }, p)));
 
   console.log('== 中心點（預覽與寫入共用） ==');
   check('非平鋪＝頁面中心',
@@ -91,10 +94,17 @@ const count = (t, sub) => t.split(sub).length - 1;
   check('平鋪頁多份、範圍外頁無',
     count(t4[1], '機密') > 1 && !t4[0].includes('機密') && !t4[2].includes('機密'));
 
+  const outBad = await build(src, { text: '機密文件', size: 54, opacity: 0.18,
+    rotation: 45, pages: [], range: null });
+  const tBad = await extract(outBad);
+  check('範圍無效存檔：全部頁都沒有浮水印（不靜默套用全部頁）',
+    tBad.every(t => !t.includes('機密文件')));
+
   console.log('== i18n ==');
   for (const z of ['浮水印已設定，畫面即時預覽，另存時寫入',
     '文字清空：按確定將移除浮水印', '即時預覽（目前頁在套用範圍內）',
-    '目前頁不在套用範圍，預覽以套用頁效果顯示', '預覽', '不透明度 %']) {
+    '目前頁不在套用範圍，預覽以套用頁效果顯示', '預覽', '不透明度 %',
+    '套用範圍無效：沒有任何頁面會套用浮水印']) {
     check('en/ru 有譯：' + z, z in I18n.DICT.en && z in I18n.DICT.ru);
   }
 

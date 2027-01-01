@@ -10338,7 +10338,7 @@ Object.assign(actions, {
     if (!needDoc()) return;
     const wm = extras.watermark || {};
     /* 已設定範圍重開對話框要帶回來（舊版一律重置 1-全部頁） */
-    const rangeText = Array.isArray(wm.pages) && wm.pages.length
+    const rangeText = Array.isArray(wm.pages)
       ? wm.pages.join(',')
       : (Array.isArray(wm.range) ? wm.range[0] + '-' + wm.range[1] : '1-' + pages.length);
     const readForm = () => {
@@ -10378,6 +10378,12 @@ Object.assign(actions, {
       const note = $('#wm-preview-note');
       if (!spec) {
         if (note) note.textContent = '文字清空：按確定將移除浮水印';
+        return;
+      }
+      if (!spec.pages.length) {
+        /* 範圍清空/無效：明說沒有任何頁會套用，小圖與主畫面都不畫，
+           不可靜默變成全部頁（Egg W 複驗阻擋項） */
+        if (note) note.textContent = '套用範圍無效：沒有任何頁面會套用浮水印';
         return;
       }
       const EC = window.ExportCore;
@@ -10429,7 +10435,9 @@ Object.assign(actions, {
     pushHistory();
     extras.watermark = spec;
     refreshWatermarkPreview();
-    status(spec ? '浮水印已設定，畫面即時預覽，另存時寫入' : '浮水印已移除');
+    status(!spec ? '浮水印已移除'
+      : spec.pages.length ? '浮水印已設定，畫面即時預覽，另存時寫入'
+      : '套用範圍無效：沒有任何頁面會套用浮水印');
   },
   /* 頁首頁尾/頁碼：由 header-footer.js 註冊覆寫（加入/全部移除/管理） */
   headerFooter: async () => { status('頁首頁尾模組未載入'); },

@@ -1412,10 +1412,12 @@
   }
   /* #473 浮水印適用頁：pages（明確頁清單，如 [1,3,5]）優先，
      舊資料只有 range [起,訖] 時沿用連續範圍；都沒有＝全部頁。
+     pages 為空清單＝範圍清空/無效，沒有任何頁適用，不可落回全部頁
+     （Egg W 複驗：範圍打錯字曾靜默套用到全部頁）。
      畫面預覽與存檔寫入共用同一判斷，預覽才不會騙人。 */
   function watermarkApplies(wm, pageNo) {
     if (!wm || !wm.text) return false;
-    if (Array.isArray(wm.pages) && wm.pages.length) return wm.pages.indexOf(pageNo) >= 0;
+    if (Array.isArray(wm.pages)) return wm.pages.indexOf(pageNo) >= 0;
     return inRange(wm.range, pageNo);
   }
   /* #473 浮水印中心點（PDF pt，左下原點）：預覽與寫入共用同一組座標。

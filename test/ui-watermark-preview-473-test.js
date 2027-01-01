@@ -174,6 +174,12 @@ app.whenReady().then(async () => {
   await sleep(400);
   check('重開對話框帶回範圍 1,3,5', await js(
     `document.querySelector('#wm-range').value==='1,3,5'`));
+  /* 範圍無效不可靜默套用全部頁（Egg W 複驗阻擋項） */
+  await setField('#wm-range', 'abc');
+  check('範圍無效時明說沒有任何頁會套用', await js(
+    `document.querySelector('#wm-preview-note').textContent.includes('套用範圍無效')`));
+  check('範圍無效時主畫面不畫預覽', (await inkOf('#overlay')) === 0);
+  await setField('#wm-range', '1,3,5');
   await clickSel('#wm-text');
   await key('a', ['control']);
   await key('Backspace');
