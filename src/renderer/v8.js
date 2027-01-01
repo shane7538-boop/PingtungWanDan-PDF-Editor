@@ -29,6 +29,9 @@ function applyPrefs(startup) {
   setVal('#opt-color', p.defaultColor);
   setVal('#opt-size', p.defaultFontSize);
   setVal('#opt-linewidth', p.defaultLineWidth);
+  setVal('#opt-linewidth-range', p.defaultLineWidth);
+  setVal('#fmt-linewidth', p.defaultLineWidth);
+  setVal('#fmt-linewidth-range', p.defaultLineWidth);
   setVal('#opt-opacity', p.defaultOpacity);
   setChk('#search-case', p.searchCase);
   setChk('#search-word', p.searchWord);
@@ -153,8 +156,13 @@ function prefInputHtml(s, val) {
         (String(val) === String(o[0]) ? ' selected' : '') + '>' + esc(o[1]) + '</option>').join('') +
       '</select></div>';
   const type = s.type === 'color' ? 'color' : s.type === 'number' ? 'number' : s.type === 'password' ? 'password' : 'text';
+  const numAttrs = type === 'number'
+    ? (s.min != null ? ' min="' + s.min + '"' : '') +
+      (s.max != null ? ' max="' + s.max + '"' : '') +
+      (s.step != null ? ' step="' + s.step + '"' : '') : '';
   return '<div class="row"' + eng + '><label>' + esc(s.label) + '</label>' +
-    '<input id="' + id + '" type="' + type + '" value="' + B.escapeAttr(val == null ? '' : val) + '"></div>';
+    '<input id="' + id + '" type="' + type + '"' + numAttrs +
+    ' value="' + B.escapeAttr(val == null ? '' : val) + '"></div>';
 }
 function prefSettingsHtml(c, p) {
   if (!c.settings.length) return '<p class="hint">此類別目前沒有可調整的設定。</p>';
@@ -689,7 +697,7 @@ function renderShapeEditor(pg, sh) {
       esc(existing.stroke || V8.rgbArrToHex(sh.stroke)) + '">' +
     '<label>填色</label><input id="v8-sh-fill" type="color" value="' +
       esc(existing.fill || V8.rgbArrToHex(sh.fill)) + '"></div>' +
-    '<div class="row"><label>粗細 pt</label><input id="v8-sh-lw" type="number" step="0.25" min="0.1" value="' +
+    '<div class="row"><label>粗細 pt</label><input id="v8-sh-lw" type="number" step="0.1" min="0.1" max="60" value="' +
       Math.round((existing.lineWidth != null ? existing.lineWidth : sh.lineWidth) * 100) / 100 + '"></div>' +
     '<div class="row"><label>移動 dx</label><input id="v8-sh-dx" type="number" value="' +
       (existing.dx || 0) + '"><label>dy</label><input id="v8-sh-dy" type="number" value="' +
@@ -728,7 +736,9 @@ function renderShapeEditor(pg, sh) {
     const edit = {
       stroke: $('#v8-sh-stroke').value,
       fill: $('#v8-sh-fill').value,
-      lineWidth: parseFloat($('#v8-sh-lw').value) || sh.lineWidth,
+      lineWidth: window.CalloutCore
+        ? window.CalloutCore.clampLineWidth($('#v8-sh-lw').value, 60, sh.lineWidth)
+        : (parseFloat($('#v8-sh-lw').value) || sh.lineWidth),
       dx: parseFloat($('#v8-sh-dx').value) || 0,
       dy: parseFloat($('#v8-sh-dy').value) || 0
     };

@@ -110,7 +110,8 @@ function toolOpts() {
   return {
     color: $('#opt-color').value,
     size: parseInt($('#opt-size').value, 10) || 14,
-    lineWidth: parseInt($('#opt-linewidth').value, 10) || 2,
+    lineWidth: window.CalloutCore ? window.CalloutCore.clampLineWidth($('#opt-linewidth').value)
+      : (parseFloat($('#opt-linewidth').value) || 2),
     opacity: (parseInt($('#opt-opacity').value, 10) || 100) / 100
   };
 }

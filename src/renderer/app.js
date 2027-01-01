@@ -78,7 +78,8 @@ function opts() {
   return {
     color: $('#opt-color').value,
     size: parseInt($('#opt-size').value, 10) || 16,
-    lineWidth: Math.max(0.5, Math.min(60, parseFloat($('#opt-linewidth').value) || 2)),
+    lineWidth: window.CalloutCore ? window.CalloutCore.clampLineWidth($('#opt-linewidth').value)
+      : Math.max(0.1, Math.min(60, parseFloat($('#opt-linewidth').value) || 2)),
     opacity: Math.max(0, Math.min(100, parseInt($('#opt-opacity').value, 10) || 0)) / 100,
     fill: fillOn ? ($('#opt-fill-color') ? $('#opt-fill-color').value : '#ffee58') : null,
     fillOpacity: Math.max(0, Math.min(100,
@@ -1932,8 +1933,7 @@ function drawVectorShapeAppearance(ctx, sh, edit) {
     : (sh.opacity != null ? sh.opacity : 1);
   ctx.fillStyle = e.fill || rgbArrHex(sh.fill);
   ctx.strokeStyle = e.stroke || rgbArrHex(sh.stroke);
-  ctx.lineWidth = Math.max(0.5,
-    (e.lineWidth != null ? e.lineWidth : (sh.lineWidth || 1)) * scale);
+  ctx.lineWidth = (e.lineWidth != null ? e.lineWidth : (sh.lineWidth || 1)) * scale; /* #489 細線照真實粗細，不墊 0.5px */
   if (sh.dash && sh.dash.array && sh.dash.array.length)
     ctx.setLineDash(sh.dash.array.map(v => v * scale));
   else ctx.setLineDash([]);
@@ -2745,7 +2745,7 @@ function drawSecondPageAnns(pg, vs, cssW, cssH, dpr) {
     ctx.globalAlpha = a.opacity == null ? 0.9 : a.opacity;
     ctx.strokeStyle = a.color || '#d32f2f';
     ctx.fillStyle = a.color || '#ffeb3b';
-    ctx.lineWidth = Math.max(1, (a.lineWidth || 2) * k);
+    ctx.lineWidth = (a.lineWidth || 2) * k; /* #489 細線照真實粗細 */
     if (a.type === 'highlight' && a.rects) {
       a.rects.forEach(r => ctx.fillRect(X(r.x), Y(r.y + r.h), r.w * k, r.h * k));
     } else if (['rect', 'ellipse', 'cloud'].includes(a.type) && a.w) {
@@ -2824,7 +2824,7 @@ function drawSecondPageAnns(pg, vs, cssW, cssH, dpr) {
       } /* #408 無底色不白底整塊遮（舊版白塊來源） */
       if (/^#[0-9a-f]{6}$/i.test(a.borderColor || '')) {
         ctx.strokeStyle = a.borderColor;
-        ctx.lineWidth = Math.max(0.5, (a.lineWidth || 1) * k);
+        ctx.lineWidth = (a.lineWidth || 1) * k;
         ctx.strokeRect(X(a.x - 2), Y((a.yTop != null ? a.yTop : a.y + (a.h || 0)) + 3),
           ((a.w || 300) + 4) * k, ((a.h || (a.size || 14) * 1.4) + 6) * k);
       }
@@ -3208,7 +3208,7 @@ function drawAnn(ctx, a) {
     }
     if (rich.bg && rich.bg !== 'transparent' && bgW) { ctx.fillStyle = rich.bg; ctx.fillRect(ox0 - 3, oy0 - 3, bgW + 6, totalH + 6); ctx.fillStyle = color; }
     if (rich.borderColor && bgW) { ctx.strokeStyle = rich.borderColor;
-      ctx.lineWidth = Math.max(0.5, (rich.borderWidth || 1) * scale);
+      ctx.lineWidth = (rich.borderWidth || 1) * scale;
       ctx.strokeRect(ox0 - 3, oy0 - 3, bgW + 6, totalH + 6); }
     lines.forEach((ln, i) => {
       let lx = ox0;
@@ -3229,14 +3229,27 @@ function drawAnn(ctx, a) {
     ctx.beginPath(); ctx.moveTo(v0[0], v0[1]); ctx.lineTo(v1[0], v1[1]); ctx.stroke();
   };
   const fillAlpha = a.fillOpacity == null ? 0.5 : a.fillOpacity;
+  const arrowSizeMul = window.CalloutCore && window.CalloutCore.clampArrowSize
+    ? window.CalloutCore.clampArrowSize(a.arrowSize) : 1;
+  const arrowHeadLen = (style) => (12 + (a.lineWidth || 2) * 3) * scale *
+    arrowSizeMul * (style === 'thick' ? 1.45 : 1);
+  /* #489 線身回縮量（view px）：線身不畫到尖端，端角藏進箭頭頭內 */
+  const shaftTrim = (style, headStyle) => window.CalloutCore && window.CalloutCore.arrowShaftTrim
+    ? window.CalloutCore.arrowShaftTrim(style, ctx.lineWidth,
+        arrowHeadLen(headStyle || style)) : 0;
+  const lineSegView = (p, q) => {
+    ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(q[0], q[1]); ctx.stroke();
+  };
   const arrowHead = (tip, ang, style) => {
     if (style === 'none') return;
-    const sizeMul = window.CalloutCore && window.CalloutCore.clampArrowSize
-      ? window.CalloutCore.clampArrowSize(a.arrowSize) : 1;
-    const head = (12 + (a.lineWidth || 2) * 3) * scale * sizeMul *
-      (style === 'thick' ? 1.45 : 1);
+    const head = arrowHeadLen(style);
+    /* #489 描邊尖角用圓角接合，miter 尖角會往尖端外伸出 */
+    ctx.lineJoin = 'round';
     if (style === 'dot' || style === 'diamond') {
-      const r = Math.max(3 * scale, head * 0.42);
+      /* #489 菱形半寬只有 0.75r，粗線+小箭頭時比線身窄、端角藏不住：
+         r 至少 0.8 倍線寬，讓菱形包得住線身 */
+      const r = Math.max(3 * scale, head * 0.42,
+        style === 'diamond' ? ctx.lineWidth * 0.8 : 0);
       const cx = tip[0] - Math.cos(ang) * r, cy = tip[1] - Math.sin(ang) * r;
       ctx.beginPath();
       if (style === 'dot') {
@@ -3313,7 +3326,7 @@ function drawAnn(ctx, a) {
         }
       }
       if (/^#[0-9a-f]{6}$/i.test(a.borderColor || '')) { ctx.strokeStyle = a.borderColor;
-        ctx.lineWidth = Math.max(0.5, (a.lineWidth || 1) * scale);
+        ctx.lineWidth = (a.lineWidth || 1) * scale;
         const [bx, by] = pdfToView(a.x - 2, a.y + a.h + 3);
         ctx.strokeRect(bx, by, (a.w + 4) * scale, (a.h + 6) * scale); }
       textAt(a.text, a.x, a.y + a.h - (a.size || 14) * 0.25, a.size || 14, a.color || '#000', a.w,
@@ -3332,7 +3345,7 @@ function drawAnn(ctx, a) {
           ctx.fillRect(cx, cy, r.w * scale, r.h * scale); });
       } else if (a.bg !== 'transparent') { ctx.fillStyle = a.bg || '#fff'; poly(rectPts(), true, 1); }
       if (/^#[0-9a-f]{6}$/i.test(a.borderColor || '')) { ctx.strokeStyle = a.borderColor;
-        ctx.lineWidth = Math.max(0.5, (a.lineWidth || 1) * scale); poly(rectPts(), false); }
+        ctx.lineWidth = (a.lineWidth || 1) * scale; poly(rectPts(), false); }
       textAt(a.text, a.x + 2, a.y + a.h - 2, a.size || 14, a.color || '#000', a.w - 4,
         { bold: a.bold, italic: a.italic, underline: a.underline, align: a.align,
           fontFamily: a.fontFamily,
@@ -3408,16 +3421,32 @@ function drawAnn(ctx, a) {
           ctx.fillStyle = a.fill; ctx.globalAlpha = old * Math.max(fillAlpha, 0.85);
           ctx.fill(); ctx.globalAlpha = old; ctx.fillStyle = a.color || '#d32f2f';
         } else ctx.fill();
+        ctx.lineJoin = 'round'; /* #489 描邊尖角不往尖端外伸 */
         ctx.stroke();
       } else if (style === 'curved') {
         const mx = (v0[0] + v1[0]) / 2, my = (v0[1] + v1[1]) / 2;
         const bend = len * 0.28;
         const cxp = mx - Math.sin(ang) * bend, cyp = my + Math.cos(ang) * bend;
+        /* #489 曲線線身停在箭頭頭內（子曲線：控制點同步內縮） */
+        const CC = window.CalloutCore;
+        const tEnd = CC && CC.curvedShaftT
+          ? CC.curvedShaftT(v0, [cxp, cyp], v1, shaftTrim('solid')) : 1;
+        const endPt = CC && CC.quadPoint ? CC.quadPoint(v0, [cxp, cyp], v1, tEnd) : v1;
+        const ctrlPt = [v0[0] + (cxp - v0[0]) * tEnd, v0[1] + (cyp - v0[1]) * tEnd];
         ctx.beginPath(); ctx.moveTo(v0[0], v0[1]);
-        ctx.quadraticCurveTo(cxp, cyp, v1[0], v1[1]); ctx.stroke();
+        ctx.quadraticCurveTo(ctrlPt[0], ctrlPt[1], endPt[0], endPt[1]); ctx.stroke();
         arrowHead(v1, Math.atan2(v1[1] - cyp, v1[0] - cxp), 'solid');
       } else {
-        lineSeg(a.points[0], a.points[1]);
+        /* #489 線身兩端依箭頭樣式回縮（雙向兩端都回縮），
+           端角藏進箭頭頭內、不凸出尖端；一般直線不回縮 */
+        let trimEnd = a.type === 'arrow' ? shaftTrim(style) : 0;
+        let trimStart = style === 'double' ? shaftTrim('solid') : 0;
+        const maxTrim = len * 0.45;
+        trimEnd = Math.min(trimEnd, maxTrim);
+        trimStart = Math.min(trimStart, maxTrim);
+        const ux = Math.cos(ang), uy = Math.sin(ang);
+        lineSegView([v0[0] + ux * trimStart, v0[1] + uy * trimStart],
+          [v1[0] - ux * trimEnd, v1[1] - uy * trimEnd]);
         if (a.type === 'arrow') {
           arrowHead(v1, ang, style);
           if (style === 'double') arrowHead(v0, ang + Math.PI, 'solid');
@@ -3461,7 +3490,7 @@ function drawAnn(ctx, a) {
       if (a.bg !== 'transparent') { ctx.fillStyle = a.bg || '#fff59d'; poly(rectPts(), true, 1); }
       if (a.borderColor !== 'none') {
         ctx.strokeStyle = /^#[0-9a-f]{6}$/i.test(a.borderColor || '') ? a.borderColor : '#d9b310';
-        ctx.lineWidth = Math.max(0.5, (a.lineWidth || 1) * scale); poly(rectPts(), false);
+        ctx.lineWidth = (a.lineWidth || 1) * scale; poly(rectPts(), false);
       }
       textAt(a.text, a.x + 6, a.y + a.h - 4, a.size || 12, a.textColor || (a.richText && a.richText.color) || '#333', a.w - 12,
         { bold: a.bold, italic: a.italic, underline: a.underline, align: a.align, fontFamily: a.fontFamily, lineSpacing: a.lineSpacing || a.lineHeight });
@@ -3474,19 +3503,46 @@ function drawAnn(ctx, a) {
         const lp = window.CalloutCore.leaderPoints(a.points[0], a, a.leaderShape);
         const leaderStyle = window.CalloutCore.normalizeLeaderStyle(a.leaderStyle);
         ctx.save();
-        ctx.lineWidth = Math.max(0.5, (a.lineWidth || 2) * scale);
+        ctx.lineWidth = (a.lineWidth || 2) * scale;
         if (leaderStyle === 'dashed') ctx.setLineDash([7 * scale, 5 * scale]);
         else if (leaderStyle === 'dotted') ctx.setLineDash([1.5 * scale, 4 * scale]);
-        if (window.CalloutCore.normalizeArrowStyle(a.arrowStyle, 'solid') === 'curved') {
-          const vt = pdfToView(lp[0][0], lp[0][1]);
-          const vb = pdfToView(lp[lp.length-1][0], lp[lp.length-1][1]);
-          const vc = pdfToView(lp[1][0], lp[lp.length-1][1]);
-          ctx.beginPath(); ctx.moveTo(vt[0], vt[1]);
-          ctx.quadraticCurveTo(vc[0], vc[1], vb[0], vb[1]); ctx.stroke();
-        } else for (let i = 1; i < lp.length; i++) lineSeg(lp[i - 1], lp[i]);
+        /* #489 引線線身回縮：目標端（雙向時框端也）停在箭頭頭內。
+           標註的粗箭頭是放大三角頭（非一體多邊形），回縮照實心三角算 */
+        const astyle0 = window.CalloutCore.normalizeArrowStyle(a.arrowStyle, 'solid');
+        const headStyle0 = ['curved', 'double', 'thick'].includes(astyle0)
+          ? 'solid' : astyle0;
+        const trimTip = shaftTrim(headStyle0, astyle0 === 'thick' ? 'thick' : headStyle0);
+        const trimBox = astyle0 === 'double' ? shaftTrim('solid') : 0;
+        const lv = lp.map(p => pdfToView(p[0], p[1]));
+        if (astyle0 === 'curved') {
+          const vt = lv[0], vb = lv[lv.length - 1];
+          const vc = pdfToView(lp[1][0], lp[lp.length - 1][1]);
+          const CC = window.CalloutCore;
+          const tRev = CC.curvedShaftT ? CC.curvedShaftT(vb, vc, vt, trimTip) : 1;
+          const t0 = 1 - tRev;
+          const startPt = CC.quadPoint ? CC.quadPoint(vt, vc, vb, t0) : vt;
+          const ctrlPt = [vc[0] + (vb[0] - vc[0]) * t0, vc[1] + (vb[1] - vc[1]) * t0];
+          ctx.beginPath(); ctx.moveTo(startPt[0], startPt[1]);
+          ctx.quadraticCurveTo(ctrlPt[0], ctrlPt[1], vb[0], vb[1]); ctx.stroke();
+        } else {
+          for (let i = 1; i < lv.length; i++) {
+            let p = lv[i - 1], q = lv[i];
+            const segLen = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1;
+            const ux = (q[0] - p[0]) / segLen, uy = (q[1] - p[1]) / segLen;
+            if (i === 1) {
+              const t = Math.min(trimTip, segLen * 0.9);
+              p = [p[0] + ux * t, p[1] + uy * t];
+            }
+            if (i === lv.length - 1 && trimBox) {
+              const t = Math.min(trimBox, segLen * 0.9);
+              q = [q[0] - ux * t, q[1] - uy * t];
+            }
+            lineSegView(p, q);
+          }
+        }
         ctx.restore();
         ctx.strokeStyle = col; ctx.fillStyle = col;
-        ctx.lineWidth = Math.max(0.5, (a.lineWidth || 2) * scale);
+        ctx.lineWidth = (a.lineWidth || 2) * scale;
         const astyle = window.CalloutCore.normalizeArrowStyle(a.arrowStyle, 'solid');
         const v0 = pdfToView(lp[0][0], lp[0][1]);
         const v1 = pdfToView(lp[1][0], lp[1][1]);
@@ -3510,7 +3566,7 @@ function drawAnn(ctx, a) {
       else if (a.bg !== 'transparent') { ctx.fillStyle = '#ffffff'; poly(borderPts, true, 1); }
       if (a.borderColor !== 'none') {
         ctx.strokeStyle = col; // #341 圖框與箭頭／引線同色，不再分開選
-        ctx.lineWidth = Math.max(0.5, (a.lineWidth || 2) * (a.lineWidthMul || (st && st.lineWidthMul) || 1) * scale);
+        ctx.lineWidth = (a.lineWidth || 2) * (a.lineWidthMul || (st && st.lineWidthMul) || 1) * scale;
         const bs = a.borderStyle || (dashed ? 'dashed' : 'solid');
         if (bs === 'dashed') ctx.setLineDash([6, 4]);
         else if (bs === 'dotted') ctx.setLineDash([1.5, 4]);
@@ -3556,12 +3612,12 @@ function drawAnn(ctx, a) {
       if (a.bg && a.bg !== 'transparent') { ctx.fillStyle = a.bg; poly(stampShape(0), true, 1); }
       if (a.borderColor !== 'none') {
         ctx.strokeStyle = /^#[0-9a-f]{6}$/i.test(a.borderColor || '') ? a.borderColor : (a.color || '#d32f2f');
-        ctx.lineWidth = Math.max(0.5, (a.lineWidth || 2.5) * scale);
+        ctx.lineWidth = (a.lineWidth || 2.5) * scale;
         if (a.borderStyle === 'dashed') ctx.setLineDash([7 * scale, 5 * scale]);
         poly(stampShape(0), false);
         ctx.setLineDash([]);
         if (a.borderStyle === 'double' || !a.borderStyle) {
-          ctx.lineWidth = Math.max(0.5, 0.9 * scale);
+          ctx.lineWidth = 0.9 * scale;
           poly(stampShape(3.5), false);
         }
       }
@@ -3580,7 +3636,7 @@ function drawAnn(ctx, a) {
       if (a.borderColor !== 'none') {
         ctx.setLineDash([6, 4]);
         ctx.strokeStyle = /^#[0-9a-f]{6}$/i.test(a.borderColor || '') ? a.borderColor : (a.color || '#2f6fed');
-        ctx.lineWidth = Math.max(0.5, (a.lineWidth || 1) * scale);
+        ctx.lineWidth = (a.lineWidth || 1) * scale;
         poly(rectPts(), false); ctx.setLineDash([]);
       }
       textAt(a.text || '請在此簽名', a.x + 6, a.y + a.h - 4, a.size || 12, a.textColor || a.color || '#2f6fed', a.w - 12,
@@ -3706,7 +3762,7 @@ function drawAnn(ctx, a) {
           if (!bd || bd.style === 'none') return;
           ctx.save();
           ctx.strokeStyle = bd.color || '#333333';
-          ctx.lineWidth = Math.max(0.4, (bd.width || 0.75) * scale);
+          ctx.lineWidth = (bd.width || 0.75) * scale;
           if (bd.style === 'dashed') ctx.setLineDash([6 * scale, 4 * scale]);
           else if (bd.style === 'dotted') ctx.setLineDash([Math.max(1, scale), 3 * scale]);
           const seg = (ax, ay, bx, by) => {
@@ -4816,8 +4872,8 @@ function updateVectorProps() {
     prow('邊框色彩', '<input id="vprop-stroke" type="color" value="' +
       (edit.stroke || rgbArrHex(sh.stroke)) + '">') +
     prow('邊框寬度', two(
-      '<input id="vprop-lw-range" type="range" min="0.25" max="20" step="0.25" value="' + lw + '">',
-      '<input id="vprop-lw" type="number" min="0.1" max="60" step="0.25" value="' +
+      '<input id="vprop-lw-range" type="range" min="0.1" max="20" step="0.1" value="' + lw + '">',
+      '<input id="vprop-lw" type="number" min="0.1" max="60" step="0.1" value="' +
       Math.round(lw * 100) / 100 + '" title="邊框寬度 pt">')) +
     sec('位置與尺寸') +
     prow('位置 X / Y', two(
@@ -4998,8 +5054,8 @@ function updateProps() {
         (window.V9Core ? window.V9Core.BLEND_MODES : [['Normal','正常']]).map(([v,t]) => '<option value="' + v + '"' + ((a.blendMode || 'Normal') === v ? ' selected' : '') + '>' + t + '（' + v + '）</option>').join('') + '</select>') : '');
   const lineRows =
     (hasLw ? prow(isText ? '邊框線寬' : '線寬', two(
-        '<input id="prop-lw-range" type="range" min="0.5" max="40" step="0.5" value="' + (a.lineWidth || 2) + '">',
-        '<input id="prop-lw" type="number" min="0.5" max="60" step="0.5" value="' + (a.lineWidth || 2) + '" title="線寬數值（可自訂）">')) : '') +
+        '<input id="prop-lw-range" type="range" min="0.1" max="40" step="0.1" value="' + (a.lineWidth || 2) + '">',
+        '<input id="prop-lw" type="number" min="0.1" max="60" step="0.1" value="' + (a.lineWidth || 2) + '" title="線寬數值（可自訂）">')) : '') +
     (['rect','ellipse','polygon','polyline','cloud','line','arrow','freehand'].includes(a.type)
       ? prow('線型', chk('prop-dashed', '虛線', a.dashed)) : '') +
     (['rect', 'ellipse', 'polygon', 'cloud', 'arrow'].includes(a.type)
@@ -5128,9 +5184,25 @@ function updateProps() {
     if ($('#prop-opacity')) a.opacity = Math.max(10, Math.min(100,
       parseInt((e && e.target && e.target.id === 'prop-opacity-num'
         ? $('#prop-opacity-num') : $('#prop-opacity')).value, 10) || 100)) / 100;
-    if ($('#prop-lw')) a.lineWidth = Math.max(0.5, Math.min(60, parseFloat(
-      (e && e.target && e.target.id === 'prop-lw-range'
-        ? $('#prop-lw-range') : $('#prop-lw')).value) || 2));
+    if ($('#prop-lw')) {
+      a.lineWidth = window.CalloutCore
+        ? window.CalloutCore.clampLineWidth((e && e.target && e.target.id === 'prop-lw-range'
+            ? $('#prop-lw-range') : $('#prop-lw')).value)
+        : Math.max(0.1, Math.min(60, parseFloat(
+            (e && e.target && e.target.id === 'prop-lw-range'
+              ? $('#prop-lw-range') : $('#prop-lw')).value) || 2));
+      /* #489 屬性窗格（右鍵）改線寬即同步工具列/格式列並記住，
+         下一支新畫的線/箭頭沿用同一粗細（含 0.1） */
+      if (e && e.target && ['prop-lw', 'prop-lw-range'].includes(e.target.id)) {
+        ['opt-linewidth', 'opt-linewidth-range',
+         'fmt-linewidth', 'fmt-linewidth-range'].forEach(id => {
+          const el = document.getElementById(id);
+          if (el) el.value = a.lineWidth;
+        });
+        if (window.__rememberStyle)
+          window.__rememberStyle({ defaultLineWidth: a.lineWidth });
+      }
+    }
     if ($('#prop-border-on')) a.borderColor = !$('#prop-border-on').checked ? 'none'
       : a.type === 'callout' ? (a.color || '#d32f2f') // #341 圖框跟箭頭同色
       : $('#prop-border-color').value;

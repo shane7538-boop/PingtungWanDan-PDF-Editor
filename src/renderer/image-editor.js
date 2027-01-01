@@ -89,8 +89,8 @@
             '<p class="hint">點選去背／魔術棒在左側工具；不透明度/亮度等隨選即時生效（放開滑桿即確定）。</p></section>' +
           '<section data-tools="brush arrow rect ellipse highlight text callout"><h4 id="ie-mark-title">畫筆與標示</h4>' +
             '<div class="row" data-row="color"><label>顏色</label><input id="ie-color" type="color" value="#d32f2f"></div>' +
-            '<div class="row" data-row="size"><label>粗細</label><input id="ie-brush-size" type="range" min="0.5" max="120" step="0.5" value="6">' +
-            '<input id="ie-brush-size-num" type="number" min="0.5" max="300" step="0.5" value="6" title="粗細數值（可自訂，像素）"></div>' +
+            '<div class="row" data-row="size"><label>粗細</label><input id="ie-brush-size" type="range" min="0.1" max="120" step="0.1" value="6">' +
+            '<input id="ie-brush-size-num" type="number" min="0.1" max="300" step="0.1" value="6" title="粗細數值（可自訂，像素）"></div>' +
             '<div class="row" data-row="opacity"><label>不透明度</label><input id="ie-brush-opacity" type="range" min="0" max="100" value="100">' +
             '<span id="ie-brush-opacity-val">100%</span></div>' +
             '<div class="row" data-row="arrow"><label>箭頭樣式</label><select id="ie-arrow-style" title="箭頭樣式">' +
@@ -533,7 +533,8 @@
   function lineWidthVal() {
     var v = parseFloat(el('ie-brush-size-num') ? el('ie-brush-size-num').value
       : el('ie-brush-size').value);
-    return Math.max(0.5, Math.min(300, v || 6));
+    return window.CalloutCore ? window.CalloutCore.clampLineWidth(v, 300, 6)
+      : Math.max(0.1, Math.min(300, v || 6));
   }
   function fillStyle() {
     return {
@@ -551,14 +552,26 @@
     c.lineCap = 'round';
     c.lineJoin = 'round';
   }
-  function arrowHead(c, tipX, tipY, ang, style) {
-    if (style === 'none') return;
+  function arrowHeadLen(style) {
     var sizeMul = window.CalloutCore && window.CalloutCore.clampArrowSize
       ? window.CalloutCore.clampArrowSize(el('ie-arrow-size') ? el('ie-arrow-size').value : 1) : 1;
-    var head = Math.max(12, lineWidthVal() * 3.5) * sizeMul *
+    return Math.max(12, lineWidthVal() * 3.5) * sizeMul *
       (style === 'thick' ? 1.45 : 1);
+  }
+  /* #489 線身回縮量：線身停在箭頭頭內，端角不凸出尖端 */
+  function shaftTrim(style, headStyle) {
+    return window.CalloutCore && window.CalloutCore.arrowShaftTrim
+      ? window.CalloutCore.arrowShaftTrim(style, lineWidthVal(),
+          arrowHeadLen(headStyle || style)) : 0;
+  }
+  function arrowHead(c, tipX, tipY, ang, style) {
+    if (style === 'none') return;
+    var head = arrowHeadLen(style);
+    c.lineJoin = 'round'; /* #489 描邊尖角不往尖端外伸 */
     if (style === 'dot' || style === 'diamond') {
-      var r = Math.max(4, head * 0.42);
+      /* #489 菱形半寬只有 0.75r，粗線+小箭頭時比線身窄：r 至少 0.8 倍線寬 */
+      var r = Math.max(4, head * 0.42,
+        style === 'diamond' ? lineWidthVal() * 0.8 : 0);
       var cx = tipX - Math.cos(ang) * r, cy = tipY - Math.sin(ang) * r;
       c.beginPath();
       if (style === 'dot') { c.arc(cx, cy, r, 0, Math.PI * 2); c.fill(); }
@@ -654,14 +667,29 @@
         var mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
         var bend = len * 0.28;
         var cxp = mx - Math.sin(ang) * bend, cyp = my + Math.cos(ang) * bend;
+        /* #489 曲線線身停在箭頭頭內；平端點，圓端點會再往尖端外伸半線寬 */
+        var CC2 = window.CalloutCore;
+        var tEnd = CC2 && CC2.curvedShaftT
+          ? CC2.curvedShaftT([x0, y0], [cxp, cyp], [x1, y1], shaftTrim('solid')) : 1;
+        var endPt = CC2 && CC2.quadPoint
+          ? CC2.quadPoint([x0, y0], [cxp, cyp], [x1, y1], tEnd) : [x1, y1];
+        c.lineCap = 'butt';
         c.beginPath();
         c.moveTo(x0, y0);
-        c.quadraticCurveTo(cxp, cyp, x1, y1);
+        c.quadraticCurveTo(x0 + (cxp - x0) * tEnd, y0 + (cyp - y0) * tEnd,
+          endPt[0], endPt[1]);
         c.stroke();
         arrowHead(c, x1, y1, Math.atan2(y1 - cyp, x1 - cxp), 'solid');
       } else {
+        /* #489 線身兩端回縮（雙向兩端都回縮）；平端點避免圓端凸出尖端 */
+        var trimEnd = Math.min(shaftTrim(style), len * 0.45);
+        var trimStart = style === 'double'
+          ? Math.min(shaftTrim('solid'), len * 0.45) : 0;
+        var ux2 = Math.cos(ang), uy2 = Math.sin(ang);
+        c.lineCap = 'butt';
         c.beginPath();
-        c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke();
+        c.moveTo(x0 + ux2 * trimStart, y0 + uy2 * trimStart);
+        c.lineTo(x1 - ux2 * trimEnd, y1 - uy2 * trimEnd); c.stroke();
         arrowHead(c, x1, y1, ang, style);
         if (style === 'double') arrowHead(c, x0, y0, ang + Math.PI, 'solid');
       }
@@ -703,14 +731,41 @@
     if (CC) {
       var lp = CC.leaderPoints(target, box, el('ie-leader-shape') ? el('ie-leader-shape').value : 'elbow');
       var leaderStyle = el('ie-leader-style') ? el('ie-leader-style').value : 'solid';
+      /* #489 引線線身回縮：目標端（雙向時框端也）停在箭頭頭內，平端點 */
+      var astyle0 = el('ie-arrow-style') ? el('ie-arrow-style').value : 'solid';
+      var headStyle0 = ['curved', 'double', 'thick'].indexOf(astyle0) >= 0
+        ? 'solid' : astyle0;
+      var trimTip = shaftTrim(headStyle0, astyle0 === 'thick' ? 'thick' : headStyle0);
+      var trimBox = astyle0 === 'double' ? shaftTrim('solid') : 0;
       c.save();
+      c.lineCap = 'butt';
       if (leaderStyle === 'dashed') c.setLineDash([9, 6]);
       else if (leaderStyle === 'dotted') c.setLineDash([2, 6]);
       c.beginPath();
-      if (el('ie-arrow-style') && el('ie-arrow-style').value === 'curved') {
-        c.moveTo(lp[0][0], lp[0][1]);
-        c.quadraticCurveTo(lp[1][0], lp[lp.length-1][1], lp[lp.length-1][0], lp[lp.length-1][1]);
-      } else lp.forEach(function (q, i) { i ? c.lineTo(q[0], q[1]) : c.moveTo(q[0], q[1]); });
+      if (astyle0 === 'curved') {
+        var vb = lp[lp.length-1], vc = [lp[1][0], vb[1]];
+        var tRev = CC.curvedShaftT ? CC.curvedShaftT(vb, vc, lp[0], trimTip) : 1;
+        var t0 = 1 - tRev;
+        var startPt = CC.quadPoint ? CC.quadPoint(lp[0], vc, vb, t0) : lp[0];
+        c.moveTo(startPt[0], startPt[1]);
+        c.quadraticCurveTo(vc[0] + (vb[0] - vc[0]) * t0,
+          vc[1] + (vb[1] - vc[1]) * t0, vb[0], vb[1]);
+      } else {
+        for (var li = 1; li < lp.length; li++) {
+          var p0 = lp[li - 1], p1 = lp[li];
+          var segLen = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) || 1;
+          var lux = (p1[0] - p0[0]) / segLen, luy = (p1[1] - p0[1]) / segLen;
+          if (li === 1) {
+            var tt = Math.min(trimTip, segLen * 0.9);
+            p0 = [p0[0] + lux * tt, p0[1] + luy * tt];
+          }
+          if (li === lp.length - 1 && trimBox) {
+            var tb = Math.min(trimBox, segLen * 0.9);
+            p1 = [p1[0] - lux * tb, p1[1] - luy * tb];
+          }
+          c.moveTo(p0[0], p0[1]); c.lineTo(p1[0], p1[1]);
+        }
+      }
       c.stroke();
       c.restore();
       var astyle = el('ie-arrow-style') ? el('ie-arrow-style').value : 'solid';
@@ -734,7 +789,7 @@
     c.strokeStyle = col;
     if (st.borderStyle === 'dotted') c.setLineDash([2, 6]);
     else if (st.dashed) c.setLineDash([8, 6]);
-    c.lineWidth = Math.max(1, (c.lineWidth || 3) * (st.lineWidthMul || 1));
+    c.lineWidth = (c.lineWidth || 3) * (st.lineWidthMul || 1);
     c.stroke();
     if (st.borderStyle === 'double' && CC && CC.shapePoints) {
       var inner = CC.shapePoints(box.x + 5, box.y + 5, box.w - 10, box.h - 10, st.shape || 'rect');

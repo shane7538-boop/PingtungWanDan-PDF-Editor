@@ -1004,7 +1004,8 @@ async function buildContentPane() {
     if (sh.points && sh.points.length >= 2) {
       B.addAnn({ type: sh.closed ? 'polygon' : 'polyline', points: sh.points,
         color: hex(sh.paint === 'fill' ? sh.fill : sh.stroke),
-        lineWidth: Math.max(1, sh.lineWidth || 1), opacity: 1 });
+        lineWidth: window.CalloutCore ? window.CalloutCore.clampLineWidth(sh.lineWidth, 60, 1)
+          : Math.max(0.1, sh.lineWidth || 1), opacity: 1 });
       B.status('已把向量形狀轉為可編輯形狀註解（原圖形仍在底層，另存時疊加）');
     }
   }));
