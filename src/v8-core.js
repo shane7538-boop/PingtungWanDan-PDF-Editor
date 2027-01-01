@@ -124,7 +124,8 @@
 
   function S(key, label, type, def, options, meta) {
     var o = { key: key, label: label, type: type, def: def, options: options || null };
-    if (meta) { o.group = meta.group || null; o.engine = meta.engine || null; }
+    if (meta) { o.group = meta.group || null; o.engine = meta.engine || null;
+      o.min = meta.min; o.max = meta.max; o.step = meta.step; }
     return o;
   }
   var PREF_CATEGORIES = [
@@ -155,7 +156,8 @@
       S('defaultFontSize', '新增文字預設字級', 'number', 14),
       S('defaultFontFamily', '新增文字預設字型', 'select', 'jhenghei', fontOptions()),
       S('defaultColor', '工具預設顏色', 'color', '#d32f2f'),
-      S('defaultLineWidth', '形狀/線條預設線寬', 'number', 2),
+      S('defaultLineWidth', '形狀/線條預設線寬', 'number', 2, null,
+        { min: 0.1, max: 60, step: 0.1 }),
       S('defaultOpacity', '註解預設不透明度（%）', 'number', 100)
     ] },
     { id: 'commenting', name: '註解', settings: [
@@ -344,6 +346,10 @@
       else if (out.layout === 'wide') out.layout = 'standard';
       else if (['standard', 'reading', 'editing', 'forms', 'minimal'].indexOf(out.layout) < 0)
         out.layout = 'standard';
+      /* #489 預設線寬下限 0.1（記住設定/匯入設定都夾限） */
+      var dlw = parseFloat(out.defaultLineWidth);
+      out.defaultLineWidth = isFinite(dlw)
+        ? Math.round(Math.max(0.1, Math.min(60, dlw)) * 100) / 100 : 2;
       out.uiFont = normalizeFontId(out.uiFont);
       out.defaultFontFamily = normalizeFontId(out.defaultFontFamily);
       if (out.ribbonButtonSizes !== undefined)

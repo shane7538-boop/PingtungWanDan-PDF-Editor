@@ -543,7 +543,10 @@ body.dark .zoom-icons button{color:#b9c9dc}
 }
 
 /* ===== v11 本機模型管理面板 ===== */
-#mm-back{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;z-index:40}
+/* #488 z-index 須高於 AI 放大視窗（66）與屬性面板（70）：
+   翻譯未啟動模型時自動跳「我的模型」，若被 AI 面板蓋住，
+   使用者看不到也點不到啟動／關閉。 */
+#mm-back{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;z-index:80}
 #mm-back[hidden]{display:none}
 #mm-panel{background:var(--card);color:var(--text);border-radius:8px;padding:16px 20px;width:760px;max-width:96vw;max-height:90vh;overflow-y:auto}
 #mm-panel h3{margin:0}
@@ -2855,3 +2858,9 @@ body.ai-win-dragging iframe{pointer-events:none}
 .hf-manage-item.active{border-color:var(--accent);background:var(--btn-hover);font-weight:700}
 #hf-error,#hf-manage-error{color:#c62828;min-height:1em}
 @media (max-width:760px){.hf-grid{grid-template-columns:1fr 1fr}}
+
+/* #490 右側 AI 面板與屬性面板重疊：並排時屬性面板左移貼 AI 左側
+   （shell.js layoutRightPanels 設定 right），右邊補邊框與 AI 分隔；
+   窄視窗切換時先開的暫藏（hidden 不動，關閉顯示中面板後自動還原）。 */
+#props.props-beside-ai{border-right:1px solid var(--border)}
+#props.panel-yielded,#ai-dock.panel-yielded{display:none!important}

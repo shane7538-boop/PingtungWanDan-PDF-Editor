@@ -159,6 +159,56 @@
     v = parseFloat(v);
     return isFinite(v) ? Math.max(0.4, Math.min(3, v)) : 1;
   }
+  /* #489 線寬下限 0.1（滑桿/輸入 step 0.1）：所有入口共用夾限，
+     不要各處 Math.max(0.5) 把 0.1–0.4 夾掉。max 預設 60pt，
+     圖片編輯器像素粗細傳 300。回傳值四捨五入到小數 2 位，
+     避免滑桿浮點誤差（0.30000000004）寫進設定。 */
+  function clampLineWidth(v, max, fallback) {
+    v = parseFloat(v);
+    if (!isFinite(v)) v = fallback == null ? 2 : fallback;
+    v = Math.max(0.1, Math.min(max || 60, v));
+    return Math.round(v * 100) / 100;
+  }
+  /* #489 線身回縮量：線身畫到尖端時，等寬端面兩角會凸出往尖端
+     收窄的箭頭頭邊緣（線寬 14.5 時尖端處凸出 7.25pt）。
+     回傳線身應距尖端多遠停下（沿指向尖端方向回縮）：
+     - 三角頭（實心/開放/雙向/彎曲的實心頭）：頭半寬 = 距尖端
+       d × tan30°，d ≥ 線寬×√3/2 時端角才藏進頭內，取 0.95 倍
+       留抗鋸齒餘裕；不超過頭底（head×cos30°），免得線身與頭
+       之間留缺口。
+     - 空心：頭內是空的，線身停在頭底，不穿進空心內部。
+     - 圓點：停在圓心（端角距圓心半線寬 < 半徑）。
+     - 菱形：前半菱形半寬 = 距尖端 d × 0.75，d ≥ 線寬×2/3，
+       取 0.75 倍留餘裕。
+     - 無箭頭/粗箭頭（一體多邊形）/一般直線：不回縮。 */
+  function arrowShaftTrim(style, lineWidth, head) {
+    var lw = Math.max(0, parseFloat(lineWidth) || 0);
+    var hd = Math.max(0, parseFloat(head) || 0);
+    if (!lw || style === 'none' || style === 'thick' || style === 'line')
+      return 0;
+    if (style === 'dot') return Math.max(3, hd * 0.42);
+    if (style === 'diamond') return Math.min(lw * 0.75, hd || lw * 0.75);
+    var base = hd * Math.cos(Math.PI / 6);
+    if (style === 'hollow') return base;
+    return base ? Math.min(lw * 0.95, base) : lw * 0.95;
+  }
+  /* 線身終點：tip 沿 ang 反方向回縮 trim（ang 指向尖端）。 */
+  function arrowShaftEnd(tip, ang, trim) {
+    return [tip[0] - Math.cos(ang) * trim, tip[1] - Math.sin(ang) * trim];
+  }
+  /* 彎曲箭頭線身是二次貝茲曲線（p0→ctrl→tip）：回傳曲線上距
+     尖端約 trim 處的參數 t（0–1），線身只畫到 B(t)。
+     尖端切線速率 |B'(1)| = 2|tip-ctrl|，近尖端弧長 ≈ 速率×(1-t)。 */
+  function curvedShaftT(p0, ctrl, tip, trim) {
+    var rate = 2 * Math.hypot(tip[0] - ctrl[0], tip[1] - ctrl[1]);
+    if (!rate || !trim) return 1;
+    return Math.max(0, Math.min(1, 1 - trim / rate));
+  }
+  function quadPoint(p0, ctrl, tip, t) {
+    var mt = 1 - t;
+    return [mt * mt * p0[0] + 2 * mt * t * ctrl[0] + t * t * tip[0],
+            mt * mt * p0[1] + 2 * mt * t * ctrl[1] + t * t * tip[1]];
+  }
   /* 箭頭頭幾何（tip 尖端、ang 指向尖端方向、head 頭長）：回傳三角兩翼點 */
   function arrowHeadPoints(tip, ang, head) {
     return [
@@ -174,7 +224,10 @@
     normalizeLeaderShape: normalizeLeaderShape,
     normalizeArrowStyle: normalizeArrowStyle,
     normalizeLeaderStyle: normalizeLeaderStyle,
-    clampArrowSize: clampArrowSize, arrowHeadPoints: arrowHeadPoints };
+    clampArrowSize: clampArrowSize, arrowHeadPoints: arrowHeadPoints,
+    clampLineWidth: clampLineWidth, arrowShaftTrim: arrowShaftTrim,
+    arrowShaftEnd: arrowShaftEnd, curvedShaftT: curvedShaftT,
+    quadPoint: quadPoint };
   global.CalloutCore = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

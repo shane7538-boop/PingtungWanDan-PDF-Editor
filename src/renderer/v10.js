@@ -913,6 +913,44 @@ function parseRange(input, total) {
 }
 
 /* ---------- 執行總結/翻譯 ---------- */
+/* #488 AI 模型翻譯前置檢查（文字翻譯與翻譯取代共用）：選 AI 模型
+   且引擎是內建 llama.cpp、但後端沒有使用中的 llama 模型時，
+   立即停止這次翻譯（不送請求、不擷取/OCR、不假裝在翻），
+   明確提示並自動跳模型管理「我的模型」選/啟動模型；啟動後
+   回來重新按翻譯。Google/Bing 不需本機模型、雲端 API/Ollama
+   已設定也不擋（判斷在 LlmCore.translateModelPreflight）。
+   notify 可選：翻譯取代傳自己的狀態列，預設用文字翻譯進度列。
+   回傳 true=可繼續翻譯，false=已停止並跳轉。 */
+async function ensureAiTranslateModelReady(notify) {
+  const say = notify || ((m) => setProgress(m));
+  if (translateEngine() !== 'ai') return true;
+  const cfg = llmConfig();
+  if (cfg.engine !== 'llama') return true;
+  let inference = null;
+  try {
+    const s = window.api && window.api.modelStatus
+      ? await window.api.modelStatus({
+          serverPath: (B.store.prefs || {}).llamaServerPath || '' })
+      : null;
+    inference = s && s.inference ? s.inference : null;
+  } catch (e) { inference = null; /* 查不到狀態視為未啟動，不假裝能翻 */ }
+  const blocked = Llm.translateModelPreflight(cfg, 'ai', inference);
+  if (!blocked) return true;
+  openAiPane();
+  say(blocked.message);
+  B.status(blocked.message);
+  let jumped = false;
+  if (window.ModelManagerUI && window.ModelManagerUI.openPanel) {
+    /* 面板與「我的模型」分頁同步開啟；refreshAll 在背景跑，
+       不等狀態查詢完成才讓使用者看到選模型頁面。 */
+    Promise.resolve(window.ModelManagerUI.openPanel('mine'))
+      .then(ok => { if (ok === false) showAiTab('model'); })
+      .catch(() => showAiTab('model'));
+    jumped = true;
+  }
+  if (!jumped) showAiTab('model');
+  return false;
+}
 let aiBusy = false;
 async function runAi(kind, scopeLabel, getText, opts) {
   if (aiBusy) { B.status('AI 正在處理中，請等目前這次完成'); return; }
@@ -924,9 +962,20 @@ async function runAi(kind, scopeLabel, getText, opts) {
   if (srcSel && srcSel.value) cfg.sourceLang = srcSel.value;
   const onlineEngine = kind === 'translate' &&
     translateEngine() !== 'ai' ? translateEngine() : '';
+  /* #488 翻譯先查 llama.cpp 是否已啟動（在擷取文字/OCR 之前）；
+     未啟動就停止並跳「我的模型」，不清除既有結果/貼上文字。
+     aiBusy 先佔住，避免檢查期間連點重入。總結不在本項範圍。 */
+  if (kind === 'translate' && !onlineEngine) {
+    aiBusy = true;
+    let ready = false;
+    try { ready = await ensureAiTranslateModelReady(); }
+    catch (e) { ready = false; }
+    if (!ready) { aiBusy = false; return; }
+  }
   const invalid = onlineEngine ? '' : Llm.validateConfig(cfg);
   openAiPane();
   if (invalid) {
+    aiBusy = false;
     setResult('', kind === 'summarize' ? 'AI 總結' : 'AI 翻譯');
     setProgress(invalid);
     return;
@@ -1551,6 +1600,7 @@ window.addEventListener('pdf-doc-changed', (e) => {
 });
 setTimeout(refreshEngineLabel, 600);
 window.V10UI = { openAiPane, runAi, llmConfig, chatFn, refreshEngineLabel, sendChat, showAiTab,
+  ensureAiTranslateModelReady,
   translateEngine, setTranslateEngine, syncTranslateEngineUI, googleTranslateText,
   bingTranslateText, onlineTranslateText, bingCredentials,
   bindBingCredentialInputs,

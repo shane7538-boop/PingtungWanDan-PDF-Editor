@@ -75,11 +75,14 @@
     translate(c, dx, dy);
     return c;
   }
+  /* #490 內部擦除遮蓋（刪除圖片留的背景貼片/cover）不可選 */
+  const isEraseCover = a => !!(a && (a._eraseCover || a._eraseRestored));
   function selectedAnn() {
     if (!window.AppBridge) return null;
     const p = B.pages && B.pages[B.current];
     if (!p || B.selectedId == null) return null;
-    return (p.anns || []).find(a => a.id === B.selectedId) || null;
+    const a = (p.anns || []).find(x => x.id === B.selectedId) || null;
+    return isEraseCover(a) ? null : a;
   }
   let handleLayer = null;
   let lastHandleKey = null, lastHandleAnn = null;
@@ -105,8 +108,11 @@
        拖曳/懸停中把手換掉。物件身分也入 key，Undo 還原出新物件時
        控制點閉包才不會指到舊物件。 */
     const dims = B.curDims || {};
+    /* #490 key 含 CropBox 原點與旋轉：復原/重選後原點或角度變了
+       卻沿用舊控制點，框就與圖片位置不一致。 */
     const key = [a.id, a.type, B.tool, B.current, B.scale, B.viewMode,
-      dims.w, dims.h, dims.rot, bb.x, bb.y, bb.w, bb.h,
+      dims.w, dims.h, dims.rot, dims.ox || 0, dims.oy || 0,
+      bb.x, bb.y, bb.w, bb.h, a.rotation || 0,
       a.points ? a.points.length : 0].join('|');
     if (key === lastHandleKey && a === lastHandleAnn && layer.children.length) return;
     lastHandleKey = key; lastHandleAnn = a;
@@ -508,6 +514,7 @@
         return;
       }
       const hit = page && (page.anns || []).slice().reverse().find(a => {
+        if (isEraseCover(a)) return false; // #490 遮蓋不可右鍵選
         const bb = bbox(a);
         return p.x >= bb.x - 4 && p.x <= bb.x + bb.w + 4 && p.y >= bb.y - 4 && p.y <= bb.y + bb.h + 4;
       });
@@ -558,7 +565,8 @@
             else {
               const imgs = await pageImages(pageIdx);
               imgHit = imgs.slice().reverse().find(im =>
-                p.x >= im.x && p.x <= im.x + im.w && p.y >= im.y && p.y <= im.y + im.h) || null;
+                p.x >= im.x && p.x <= im.x + im.w && p.y >= im.y && p.y <= im.y + im.h &&
+                !erasedImageRect(page, im)) || null;
             }
           } catch (err) { imgHit = null; }
           if (seq !== ctxSeq) return; /* 已有更新的右鍵事件，捨棄過期選單 */
@@ -727,6 +735,7 @@
     const page = B.pages && B.pages[B.current];
     if (!page) return null;
     return (page.anns || []).slice().reverse().find(a => {
+      if (isEraseCover(a)) return false; // #490 遮蓋不擋向量拖曳
       const bb = bbox(a);
       return p.x >= bb.x - 4 && p.x <= bb.x + bb.w + 4 && p.y >= bb.y - 4 && p.y <= bb.y + bb.h + 4;
     }) || null;
@@ -1221,9 +1230,49 @@
         w: Math.abs(pB[0] - pA[0]), h: Math.abs(pB[1] - pA[1])
       };
       ann.bgPatch = cropped.toDataURL('image/png');
-      B.drawOverlay();
+      /* #490 選取後立刻刪除（背景擷取未完成）時先留白底 cover，
+         擷取完成後把同位置 cover 升級成真實背景貼片，否則
+         非白背景上殘留一大塊白框。復原換掉 pages 時找不到
+         cover 就不動（復原狀態以快照為準）。 */
+      const curPage = B.pages && B.pages[pageIdx];
+      if (curPage && !(curPage.anns || []).includes(ann)) {
+        const cover = (curPage.anns || []).find(x => isEraseCover(x) &&
+          Math.abs(x.x - o.x) <= 1 && Math.abs(x.y - o.y) <= 1 &&
+          Math.abs(x.w - o.w) <= 2 && Math.abs(x.h - o.h) <= 2);
+        if (cover) {
+          cover.type = 'image'; cover.dataUrl = ann.bgPatch;
+          delete cover.text; delete cover.bg; delete cover.color;
+          cover.x = ann.bgPatchRect.x; cover.y = ann.bgPatchRect.y;
+          cover.w = ann.bgPatchRect.w; cover.h = ann.bgPatchRect.h;
+          cover.opacity = 1;
+        }
+      }
+      /* #490 預載貼片與原圖進快取：刪除/移動當下同步畫得出遮蓋，
+         不必等圖片非同步載入才清掉原圖殘影。 */
+      try {
+        if (B.loadImage) {
+          await B.loadImage(ann.bgPatch);
+          if (ann.dataUrl) await B.loadImage(ann.dataUrl);
+        }
+      } catch (e) { /* 預載失敗仍靠 onload 刷新 */ }
+      if (B.refreshAnnSurfaces) B.refreshAnnSurfaces();
+      else B.drawOverlay();
     } catch (e) { /* 擷取失敗：預覽不填白，存檔走底層替換 */ }
     finally { delete ann._bgCapturing; }
+  }
+  /* #490 已刪除的既有圖片還在來源頁內容裡（存檔才真移除），
+     擦除遮蓋蓋住的位置不可再偵測/選取回來，否則點刪除處
+     又跳出大框、框內卻是空白背景，看起來像物件還在。 */
+  function erasedImageRect(page, im) {
+    if (!page || !im) return false;
+    return (page.anns || []).some(a => {
+      if (!isEraseCover(a) || a.x == null) return false;
+      const ix = Math.max(0, Math.min(a.x + a.w, im.x + im.w) -
+        Math.max(a.x, im.x));
+      const iy = Math.max(0, Math.min(a.y + a.h, im.y + im.h) -
+        Math.max(a.y, im.y));
+      return ix * iy >= im.w * im.h * 0.9;
+    });
   }
   async function editObjectAtPage(pageIdx, px, py, opts) {
     opts = opts || {};
@@ -1242,7 +1291,7 @@
       }
     };
     const existing = (page.anns || []).slice().reverse().find(a =>
-      (a.type === 'imageedit' || a.type === 'image') &&
+      (a.type === 'imageedit' || a.type === 'image') && !isEraseCover(a) &&
       px >= a.x && px <= a.x + a.w && py >= a.y && py <= a.y + a.h);
     if (existing) {
       captureImageBgPatch(pageIdx, existing);
@@ -1262,6 +1311,10 @@
       px >= im.x && px <= im.x + im.w && py >= im.y && py <= im.y + im.h);
     if (!hit) {
       B.status('第 ' + (pageIdx + 1) + ' 頁此處沒有圖片物件（本頁共 ' + imgs.length + ' 張圖片）');
+      return null;
+    }
+    if (erasedImageRect(page, hit)) {
+      B.status('此圖片已刪除（Ctrl+Z 可復原），存檔時真移除');
       return null;
     }
     const dataUrl = await extractImageDataUrl(hit.page, hit.name);
@@ -1405,7 +1458,7 @@
       : B.viewToPdf(e.clientX - rect.left, e.clientY - rect.top);
     const page = B.pages && B.pages[pageIdx];
     const hit = page && (page.anns || []).slice().reverse().find(a => {
-      if (!TEXT_ANN.includes(a.type)) return false;
+      if (!TEXT_ANN.includes(a.type) || isEraseCover(a)) return false;
       const bb = bbox(a);
       return pv[0] >= bb.x - 4 && pv[0] <= bb.x + bb.w + 4 &&
              pv[1] >= bb.y - 4 && pv[1] <= bb.y + bb.h + 4;

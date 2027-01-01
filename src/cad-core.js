@@ -134,6 +134,12 @@
     /* #464 OBJECTS 的 LAYOUT 物件：頁籤名稱/順序/紙張尺寸。
        模型頁籤 tabOrder 0、名稱 Model；其餘為圖紙版面頁籤。 */
     var layoutObjects = [], curLayoutObj = null;
+    /* #491 真實 DXF 結構：410 版面名是 APP-only 不寫入檔案；ENTITIES
+       只放模型＋作用中圖紙版面，非作用版面內容存在 BLOCKS 的
+       *Paper_Space0/1… 圖塊。分版面靠圖元 owner handle（330）→
+       TABLES BLOCK_RECORD（340→LAYOUT）／LAYOUT 330→BLOCK_RECORD。 */
+    var blockRecordList = [], tableBlockRec = null;
+    var spaceBlocks = []; // *Model_Space/*Paper_Space[N] 的內容圖元
     var sink = rawEntities; // 目前圖元收集處（ENTITIES 或圖塊定義內）
     var attribInsert = null; // 剛結束的 INSERT，後續 ATTRIB 歸它
     function num(v) { var n = parseFloat(v); return isNaN(n) ? 0 : n; }
@@ -141,6 +147,7 @@
       if (!unsupported) return;
       if (sink) sink.push({ type: 'unsupported', rawType: unsupported.type,
         layer: unsupported.layer, name: unsupported.name || '',
+        owner: unsupported.owner || '',
         paperSpace: !!unsupported.paperSpace, layout: unsupported.layout || '' });
       unsupported = null;
     }
@@ -191,7 +198,8 @@
         e = { type: 'viewport', layer: cur.layer, cx: cur.cx, cy: cur.cy,
           width: cur.vpWidth, height: cur.vpHeight,
           viewCx: cur.viewCx, viewCy: cur.viewCy, viewHeight: cur.viewHeight,
-          twist: cur.rotation || 0, status: cur.vpStatus, id: cur.vpId };
+          twist: cur.rotation || 0, status: cur.vpStatus, id: cur.vpId,
+          flags: cur.vpFlags || 0 };
       else if (cur.type === 'INSERT')
         e = { type: 'insert', layer: cur.layer, name: cur.name || '',
           x: cur.cx, y: cur.cy, sx: cur.sx == null ? 1 : cur.sx,
@@ -202,6 +210,7 @@
           extrusion: cur.extrusion, attribs: [] };
       if (e) {
         e._rawType = cur.type;
+        e.owner = cur.owner || '';
         e.paperSpace = !!cur.paperSpace;
         e.layout = cur.layout || '';
         e._style = !!((cur.linetype && !/^(bylayer|continuous)$/i.test(cur.linetype)) ||
@@ -226,15 +235,18 @@
           sx: null, sy: null, colCount: 1, rowCount: 1, colSpacing: 0,
           rowSpacing: 0, pts4: {}, extrusion: [0, 0, 1],
           halign: 0, valign: 0, alignX: null, alignY: null, widthFactor: 1,
-          attach: 1, paperSpace: false, layout: '',
+          attach: 1, paperSpace: false, layout: '', owner: '', seenEntity: false,
           viewCx: 0, viewCy: 0, viewHeight: 0, vpWidth: 0, vpHeight: 0,
-          vpStatus: 0, vpId: 0,
+          vpStatus: null, vpId: 0, vpFlags: 0,
           linetype: '', color: null, trueColor: null, lineweight: null, thickness: null };
-      else unsupported = { type: val, layer: '0', name: '', paperSpace: false, layout: '' };
+      else unsupported = { type: val, layer: '0', name: '', paperSpace: false,
+        layout: '', owner: '', seenEntity: false };
     }
     function entityCode(code, val, rawVal) {
       if (unsupported) {
-        if (code === 8) unsupported.layer = val || '0';
+        if (code === 100 && val === 'AcDbEntity') unsupported.seenEntity = true;
+        else if (code === 330 && !unsupported.seenEntity) unsupported.owner = val;
+        else if (code === 8) unsupported.layer = val || '0';
         else if (code === 2) unsupported.name = val;
         else if (code === 67) unsupported.paperSpace = parseInt(val, 10) === 1;
         else if (code === 410) unsupported.layout = val;
@@ -248,6 +260,10 @@
         else if (code === 42 && last) last.bulge = num(val);
         return;
       }
+      /* owner handle（330）在 AcDbEntity 標記之前；reactor 的 330 在
+         更前面，最後一個才是 owner。標記之後的 330 是其他參照不算。 */
+      if (code === 100) { if (val === 'AcDbEntity') cur.seenEntity = true; return; }
+      if (code === 330 && !cur.seenEntity) { cur.owner = val; return; }
       switch (code) {
         case 8: cur.layer = val || '0'; break;
         case 2: cur.name = val; cur.tag = val; break;
@@ -335,8 +351,11 @@
           break;
         case 67: cur.paperSpace = parseInt(val, 10) === 1; break;
         case 410: cur.layout = val; break;
-        case 68: if (cur.type === 'VIEWPORT') cur.vpStatus = parseInt(val, 10) || 0; break;
+        case 68: if (cur.type === 'VIEWPORT') {
+          var st = parseInt(val, 10); cur.vpStatus = isNaN(st) ? null : st;
+        } break;
         case 69: if (cur.type === 'VIEWPORT') cur.vpId = parseInt(val, 10) || 0; break;
+        case 90: if (cur.type === 'VIEWPORT') cur.vpFlags = parseInt(val, 10) || 0; break;
         case 72:
           if (cur.type === 'TEXT' || cur.type === 'ATTRIB' || cur.type === 'ATTDEF')
             cur.halign = parseInt(val, 10) || 0;
@@ -400,8 +419,16 @@
         sink = rawEntities; section = null; continue;
       }
       if (section === 'TABLES') {
-        if (code === 0) tableLayer = val === 'LAYER' ? { name: '', flags: 0, color: 7 } : null;
-        else if (tableLayer) {
+        if (code === 0) {
+          tableLayer = val === 'LAYER' ? { name: '', flags: 0, color: 7 } : null;
+          tableBlockRec = val === 'BLOCK_RECORD'
+            ? { handle: '', name: '', layoutHandle: '' } : null;
+          if (tableBlockRec) blockRecordList.push(tableBlockRec);
+        } else if (tableBlockRec) {
+          if (code === 5 && !tableBlockRec.handle) tableBlockRec.handle = val;
+          else if (code === 2 && !tableBlockRec.name) tableBlockRec.name = val;
+          else if (code === 340) tableBlockRec.layoutHandle = val;
+        } else if (tableLayer) {
           if (code === 2) tableLayer.name = val;
           else if (code === 70) tableLayer.flags = parseInt(val, 10) || 0;
           else if (code === 62) tableLayer.color = parseInt(val, 10);
@@ -417,15 +444,22 @@
       if (section === 'BLOCKS') {
         if (code === 0 && val === 'BLOCK') {
           flush(); flushUnsupported(); attribInsert = null;
-          currentBlock = { name: '', base: [0, 0], layer: '0', entities: [] };
+          currentBlock = { name: '', base: [0, 0], layer: '0', entities: [], owner: '' };
           blockHeader = currentBlock; sink = null;
           continue;
         }
         if (code === 0 && val === 'ENDBLK') {
           flush(); flushUnsupported(); attribInsert = null;
-          if (currentBlock && currentBlock.name &&
-              !/^\*(Model_Space|Paper_Space)/i.test(currentBlock.name))
-            blocks[currentBlock.name.toUpperCase()] = currentBlock;
+          if (currentBlock && currentBlock.name) {
+            if (/^\*(Model_Space|Paper_Space\d*)$/i.test(currentBlock.name) ||
+                /^\$(MODEL|PAPER)_SPACE$/i.test(currentBlock.name))
+              /* #491 非作用版面內容就在這裡，不可丟棄；作用中/模型
+                 通常是空殼（內容在 ENTITIES），合併時去重。 */
+              spaceBlocks.push({ name: currentBlock.name,
+                owner: currentBlock.owner || '', entities: currentBlock.entities });
+            else if (!/^\*(Model_Space|Paper_Space)/i.test(currentBlock.name))
+              blocks[currentBlock.name.toUpperCase()] = currentBlock;
+          }
           currentBlock = null; blockHeader = null; sink = null;
           continue;
         }
@@ -434,7 +468,8 @@
           if (code === 0) {
             blockHeader = null; sink = currentBlock.entities;
             entityBoundary(val);
-          } else if (code === 2 && !blockHeader.name) blockHeader.name = val;
+          } else if (code === 330) blockHeader.owner = val;
+          else if (code === 2 && !blockHeader.name) blockHeader.name = val;
           else if (code === 8) blockHeader.layer = val || '0';
           else if (code === 10) blockHeader.base[0] = num(val);
           else if (code === 20) blockHeader.base[1] = num(val);
@@ -449,9 +484,13 @@
           if (curLayoutObj && curLayoutObj.name) layoutObjects.push(curLayoutObj);
           curLayoutObj = val === 'LAYOUT'
             ? { name: '', tabOrder: null, paperWidthMm: 0, paperHeightMm: 0,
-                paperName: '', rotation: 0, inLayout: false } : null;
+                paperName: '', rotation: 0, inLayout: false,
+                handle: '', blockRecordHandle: '' } : null;
         } else if (curLayoutObj) {
-          if (code === 100 && val === 'AcDbLayout') curLayoutObj.inLayout = true;
+          if (code === 5 && !curLayoutObj.handle) curLayoutObj.handle = val;
+          else if (code === 100 && val === 'AcDbLayout') curLayoutObj.inLayout = true;
+          else if (curLayoutObj.inLayout && code === 330)
+            curLayoutObj.blockRecordHandle = val;
           else if (curLayoutObj.inLayout && code === 1) curLayoutObj.name = val;
           else if (curLayoutObj.inLayout && code === 71)
             curLayoutObj.tabOrder = parseInt(val, 10);
@@ -760,6 +799,124 @@
         });
       }
     }
+    /* ---------- #491 依 owner/BLOCK_RECORD/LAYOUT 對應分版面 ----------
+       ENTITIES 圖元以 owner handle 對到版面（410 不在檔案裡）；
+       BLOCKS 的 *Paper_SpaceN 是非作用版面內容，讀進來合併；
+       同一版面在 ENTITIES 已有圖元時，圖塊副本去重不重複繪製。 */
+    var layoutByHandle = {}, recordByHandle = {}, recordByName = {};
+    layoutObjects.forEach(function (lo) {
+      if (lo.handle) layoutByHandle[lo.handle.toUpperCase()] = lo;
+    });
+    blockRecordList.forEach(function (rec) {
+      if (rec.handle) recordByHandle[rec.handle.toUpperCase()] = rec;
+      if (rec.name) recordByName[rec.name.toUpperCase()] = rec;
+    });
+    function layoutNameForRecord(rec) {
+      if (!rec) return null;
+      if (rec.layoutHandle && layoutByHandle[rec.layoutHandle.toUpperCase()])
+        return layoutByHandle[rec.layoutHandle.toUpperCase()].name;
+      for (var li = 0; li < layoutObjects.length; li++) {
+        var lo = layoutObjects[li];
+        if (lo.blockRecordHandle && rec.handle &&
+            lo.blockRecordHandle.toUpperCase() === rec.handle.toUpperCase())
+          return lo.name;
+      }
+      if (/^\*Model_Space$/i.test(rec.name || '') ||
+          /^\$MODEL_SPACE$/i.test(rec.name || '')) return 'Model';
+      return null;
+    }
+    function applySpace(e, name) {
+      if (/^model$/i.test(name)) { e.paperSpace = false; e.layout = ''; }
+      else { e.paperSpace = true; e.layout = name; }
+    }
+    var claimedLayouts = {}, unnamedPaper = false, ownerContentCount = {};
+    rawEntities.forEach(function (e) {
+      var rec = e.owner ? recordByHandle[e.owner.toUpperCase()] : null;
+      var name = layoutNameForRecord(rec);
+      if (name != null) applySpace(e, name);
+      if (e.owner && e.type !== 'viewport')
+        ownerContentCount[e.owner.toUpperCase()] =
+          (ownerContentCount[e.owner.toUpperCase()] || 0) + 1;
+      if (e.paperSpace && e.layout) claimedLayouts[e.layout] = true;
+      else if (e.paperSpace) unnamedPaper = true;
+    });
+    var spaceContentLayouts = 0, dupDropped = 0, unresolvedSpace = [];
+    spaceBlocks.forEach(function (sb) {
+      if (!sb.entities.length) return;
+      var rec = (sb.owner && recordByHandle[sb.owner.toUpperCase()]) ||
+        recordByName[sb.name.toUpperCase()] || null;
+      var name = layoutNameForRecord(rec);
+      if (name == null && /^\*Model_Space$/i.test(sb.name)) name = 'Model';
+      var ownerKey = rec && rec.handle ? rec.handle.toUpperCase()
+        : (sb.owner || '').toUpperCase();
+      if (ownerKey && ownerContentCount[ownerKey] > 0) {
+        dupDropped += sb.entities.length; sb.entities = []; return;
+      }
+      if (name != null) {
+        sb.entities.forEach(function (e) { applySpace(e, name); });
+        if (!/^model$/i.test(name)) {
+          spaceContentLayouts++; claimedLayouts[name] = true;
+        }
+      } else unresolvedSpace.push(sb);
+    });
+    if (unresolvedSpace.length) {
+      /* 對應資訊缺失：*Paper_SpaceN 依編號順序對到未被認領的版面
+         頁籤（數量剛好吻合才推定，列遺失清單提醒核對）；對不上就
+         以內部名稱另列頁籤，內容仍繪製不丟棄。 */
+      var layoutTabsSorted = layoutObjects.filter(function (lo) {
+        return !(lo.tabOrder === 0 || /^model$/i.test(lo.name));
+      }).sort(function (a, b) {
+        return (a.tabOrder == null ? 999 : a.tabOrder) -
+          (b.tabOrder == null ? 999 : b.tabOrder);
+      });
+      var unclaimed = layoutTabsSorted.filter(function (lo) {
+        return !claimedLayouts[lo.name]; });
+      if (unnamedPaper && layoutTabsSorted.length)
+        unclaimed = unclaimed.filter(function (lo) {
+          return lo !== layoutTabsSorted[0]; });
+      var numbered = unresolvedSpace.filter(function (sb) {
+        return /^\*Paper_Space\d+$/i.test(sb.name); })
+        .sort(function (a, b) {
+          return parseInt(a.name.replace(/^\*Paper_Space/i, ''), 10) -
+            parseInt(b.name.replace(/^\*Paper_Space/i, ''), 10);
+        });
+      var rest = unresolvedSpace.filter(function (sb) {
+        return numbered.indexOf(sb) < 0; });
+      if (numbered.length && numbered.length === unclaimed.length) {
+        numbered.forEach(function (sb, i) {
+          sb.entities.forEach(function (e) {
+            applySpace(e, unclaimed[i].name); });
+          spaceContentLayouts++;
+        });
+        diag.add('approx', 'layout-order-assigned', '版面對應以順序推定',
+          'DXF 缺少版面與圖塊的對應資訊，依版面順序對應內容；請核對各頁是否正確。',
+          { count: numbered.length });
+      } else rest = rest.concat(numbered);
+      rest.forEach(function (sb) {
+        if (/^\*Paper_Space$/i.test(sb.name) ||
+            /^\$PAPER_SPACE$/i.test(sb.name)) {
+          /* 作用中版面但對不到名稱：維持無名圖紙，歸第一圖紙頁籤 */
+          sb.entities.forEach(function (e) {
+            e.paperSpace = true; e.layout = ''; });
+        } else {
+          sb.entities.forEach(function (e) { applySpace(e, sb.name); });
+          diag.add('approx', 'layout-unmapped', '版面對應不明以內部名稱列出',
+            'DXF 缺少版面與圖塊的對應資訊，該版面以內部名稱另列頁籤，內容仍會繪製。',
+            { entityType: sb.name });
+        }
+      });
+    }
+    spaceBlocks.forEach(function (sb) {
+      sb.entities.forEach(function (e) { rawEntities.push(e); });
+    });
+    if (spaceContentLayouts > 0)
+      diag.add('info', 'layout-block-content', '非作用版面內容已讀取繪製',
+        '非作用圖紙版面的圖元存放在 DXF 圖塊區段，已依版面對應讀取並繪製到各頁。',
+        { count: spaceContentLayouts });
+    if (dupDropped > 0)
+      diag.add('info', 'layout-duplicate-dropped', '重複的版面圖元已去重',
+        '同一版面圖元在 DXF 兩處重複存放，只繪製一份，避免重疊加倍。',
+        { count: dupDropped });
     expandList(rawEntities, IDENT, null, []);
     /* ---------- #464 全部頁籤建頁（模型＋各圖紙版面） ----------
        舊版只繪第一個有視埠的版面（或只繪模型），其他頁籤列遺失
@@ -783,7 +940,12 @@
     var allViewports = expandedEntities.filter(function (e) {
       return e.type === 'viewport'; });
     function usableVp(v) {
-      return v.id !== 1 && v.status !== -1 && v.viewHeight > 0 &&
+      /* 68 狀態：-1=開啟但非作用中（非作用版面的視埠正是這種，
+         要繪）、0=關閉（不繪）、>0=開啟作用中；缺 68 視為開啟。
+         90 旗標 bit 131072=關閉視埠；id=1 是版面主視埠、id=-1
+         是部分 CAD 標示的關閉視埠，都不繪模型圖。 */
+      return v.id !== 1 && v.id !== -1 && v.status !== 0 &&
+        !(v.flags & 131072) && v.viewHeight > 0 &&
         v.width > 0 && v.height > 0;
     }
     /* 頁籤清單：LAYOUT 物件優先（依 tabOrder），圖元版面名補漏 */
@@ -831,11 +993,17 @@
       });
     }
     function tabViewports(tab) {
+      var seenVp = {};
       return allViewports.filter(function (v) {
         var ln = v.layout || '';
-        return (ln === tab.layoutName ||
-          (!ln && firstLayoutTab && tab.id === firstLayoutTab.id)) &&
-          usableVp(v);
+        if (!((ln === tab.layoutName ||
+            (!ln && firstLayoutTab && tab.id === firstLayoutTab.id)) &&
+            usableVp(v))) return false;
+        var key = [v.id, v.cx, v.cy, v.width, v.height,
+          v.viewCx, v.viewCy, v.viewHeight].join('|');
+        if (seenVp[key]) return false; // 同視埠兩處存放不重複繪模型圖
+        seenVp[key] = true;
+        return true;
       });
     }
     function mapThroughViewport(e, vp, layoutName) {
@@ -905,9 +1073,11 @@
         { count: pages.length });
     var emptyTabs = pages.filter(function (pg) { return pg.empty; });
     if (emptyTabs.length && pages.length > 1)
-      diag.add('info', 'empty-layout', '空白頁籤預設不勾選',
-        '空白頁籤沒有可繪製圖元，勾選視窗預設不勾；主動勾選會出一頁空白頁。',
-        { count: emptyTabs.length });
+      emptyTabs.forEach(function (pg) {
+        diag.add('skipped', 'empty-layout', '空白版面沒有可繪製圖元',
+          '此版面在來源檔沒有可繪製圖元（或圖元不支援），勾選視窗預設不勾；主動勾選會出一頁空白頁。',
+          { entityType: pg.name });
+      });
     /* 舊語意 entities：第一個有可用視埠的版面，否則模型，否則第一版面 */
     var legacyPage = pages.filter(function (pg) {
       return pg.kind === 'layout' && tabViewports(

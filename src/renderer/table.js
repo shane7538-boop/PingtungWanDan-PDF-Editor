@@ -327,7 +327,7 @@
             (bd.style === s[0] ? ' selected' : '') + '>' + s[1] + '</option>';
         }).join('') + '</select>') +
       prow('粗細', '<select id="tbl-border-width">' +
-        [0.5, 0.75, 1, 1.5, 2.25, 3].map(function (w) {
+        [0.1, 0.25, 0.5, 0.75, 1, 1.5, 2.25, 3].map(function (w) {
           return '<option value="' + w + '"' +
             (Math.abs((bd.width || 0.75) - w) < 0.01 ? ' selected' : '') +
             '>' + w + ' pt</option>';

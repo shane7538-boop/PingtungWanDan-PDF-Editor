@@ -182,9 +182,27 @@
       (typeof globalThis !== 'undefined' && globalThis.CalloutCore) ||
       (typeof require !== 'undefined' ? require('./callout-core.js') : null);
   }
+  /* #489 線身回縮量（與畫面共用 callout-core 幾何） */
+  function shaftTrim(style, lw, head) {
+    var CC = windowCalloutCore();
+    return CC && CC.arrowShaftTrim ? CC.arrowShaftTrim(style, lw, head) : 0;
+  }
+  /* #489 描邊尖角圓角接合：miter 尖角會往箭頭尖端外伸出。
+     drawSvgPath 無 lineJoin 選項，用圖形狀態運算子包住。 */
+  function drawRoundJoin(page, PDFLib, fn) {
+    if (page.pushOperators && PDFLib.pushGraphicsState &&
+        PDFLib.setLineJoin && PDFLib.LineJoinStyle) {
+      page.pushOperators(PDFLib.pushGraphicsState(),
+        PDFLib.setLineJoin(PDFLib.LineJoinStyle.Round));
+      try { fn(); } finally {
+        page.pushOperators(PDFLib.popGraphicsState());
+      }
+    } else fn();
+  }
   /* #94 圓點/菱形箭頭頭（匯出，與畫面同一幾何） */
   function drawDotDiamond(page, PDFLib, tip, ang, head, style, color, op, ann, lw) {
-    var r = Math.max(3, head * 0.42);
+    /* #489 菱形半寬只有 0.75r，粗線+小箭頭時比線身窄：r 至少 0.8 倍線寬 */
+    var r = Math.max(3, head * 0.42, style === 'diamond' ? lw * 0.8 : 0);
     var cx = tip[0] - Math.cos(ang) * r, cy = tip[1] - Math.sin(ang) * r;
     if (style === 'dot') {
       page.drawEllipse({ x: cx, y: cy, xScale: r, yScale: r,
@@ -192,15 +210,19 @@
       return;
     }
     var ux = Math.cos(ang), uy = Math.sin(ang), nx = -uy, ny = ux;
-    var pts = [tip, [cx + nx * r * 0.75, cy + ny * r * 0.75],
+    /* #489 描邊(borderWidth=lw*0.6)圓角半徑 0.3lw：尖端頂點內縮 0.3lw */
+    var vt = [tip[0] - ux * lw * 0.3, tip[1] - uy * lw * 0.3];
+    var pts = [vt, [cx + nx * r * 0.75, cy + ny * r * 0.75],
       [tip[0] - ux * head, tip[1] - uy * head],
       [cx - nx * r * 0.75, cy - ny * r * 0.75]];
     if (page.drawSvgPath) {
       var path = pts.map(function (q, i) {
         return (i ? 'L' : 'M') + q[0] + ' ' + (-q[1]);
       }).join(' ') + ' Z';
-      page.drawSvgPath(path, { x: 0, y: 0, color: color, opacity: op,
-        borderColor: color, borderWidth: Math.max(0.6, lw * 0.6), borderOpacity: op });
+      drawRoundJoin(page, PDFLib, function () {
+        page.drawSvgPath(path, { x: 0, y: 0, color: color, opacity: op,
+          borderColor: color, borderWidth: lw * 0.6, borderOpacity: op });
+      });
     }
   }
   /* #94 標註引線箭頭頭：樣式/大小與畫面一致 */
@@ -214,19 +236,26 @@
               tip[1] - head * Math.sin(ang - Math.PI / 6)];
     var q2 = [tip[0] - head * Math.cos(ang + Math.PI / 6),
               tip[1] - head * Math.sin(ang + Math.PI / 6)];
+    /* #489 開放箭頭改單一路徑描邊圓角接合，頂點內縮半線寬，
+       描邊外緣剛好到尖端（兩段 drawLine 平端點端角會凸出） */
+    var vt = (style === 'open' || style === 'hollow')
+      ? [tip[0] - Math.cos(ang) * lw / 2, tip[1] - Math.sin(ang) * lw / 2] : tip;
     if (style === 'open') {
-      page.drawLine({ start: { x: q1[0], y: q1[1] }, end: { x: tip[0], y: tip[1] },
-        thickness: lw, color: color, opacity: op });
-      page.drawLine({ start: { x: q2[0], y: q2[1] }, end: { x: tip[0], y: tip[1] },
-        thickness: lw, color: color, opacity: op });
+      if (page.drawSvgPath) drawRoundJoin(page, PDFLib, function () {
+        page.drawSvgPath('M' + q1[0] + ' ' + (-q1[1]) + ' L' + vt[0] + ' ' + (-vt[1]) +
+          ' L' + q2[0] + ' ' + (-q2[1]),
+          { x: 0, y: 0, borderColor: color, borderWidth: lw, borderOpacity: op, opacity: 0 });
+      });
       return;
     }
     if (page.drawSvgPath) {
-      var hp = 'M' + tip[0] + ' ' + (-tip[1]) + ' L' + q1[0] + ' ' + (-q1[1]) +
+      var hp = 'M' + vt[0] + ' ' + (-vt[1]) + ' L' + q1[0] + ' ' + (-q1[1]) +
         ' L' + q2[0] + ' ' + (-q2[1]) + ' Z';
       if (style === 'hollow') {
-        page.drawSvgPath(hp, { x: 0, y: 0, borderColor: color,
-          borderWidth: lw, borderOpacity: op, opacity: 0 });
+        drawRoundJoin(page, PDFLib, function () {
+          page.drawSvgPath(hp, { x: 0, y: 0, borderColor: color,
+            borderWidth: lw, borderOpacity: op, opacity: 0 });
+        });
       } else {
         page.drawSvgPath(hp, { x: 0, y: 0, color: color, opacity: op });
       }
@@ -378,7 +407,7 @@
       case 'underline': case 'strikethrough':
         rectsOf(ann).forEach(function (r) {
           var yy = ann.type === 'underline' ? r.y + 1 : r.y + r.h * 0.45;
-          page.drawLine({ start: { x: r.x, y: yy }, end: { x: r.x + r.w, y: yy }, thickness: Math.max(1, lw * 0.7), color: color, opacity: op });
+          page.drawLine({ start: { x: r.x, y: yy }, end: { x: r.x + r.w, y: yy }, thickness: lw * 0.7, color: color, opacity: op });
         });
         break;
       case 'rect':
@@ -456,23 +485,29 @@
                     tip[1] - head * Math.sin(a - Math.PI / 6)];
           var q2 = [tip[0] - head * Math.cos(a + Math.PI / 6),
                     tip[1] - head * Math.sin(a + Math.PI / 6)];
+          /* #489 開放箭頭單一路徑描邊圓角，頂點內縮半線寬到尖端為止 */
+          var vt = (style === 'open' || style === 'hollow')
+            ? [tip[0] - Math.cos(a) * lw / 2, tip[1] - Math.sin(a) * lw / 2] : tip;
           if (style === 'open') {
-            page.drawLine({ start: { x: q1[0], y: q1[1] }, end: { x: tip[0], y: tip[1] },
-              thickness: lw, color: color, opacity: op });
-            page.drawLine({ start: { x: q2[0], y: q2[1] }, end: { x: tip[0], y: tip[1] },
-              thickness: lw, color: color, opacity: op });
+            if (page.drawSvgPath) drawRoundJoin(page, PDFLib, function () {
+              page.drawSvgPath('M' + q1[0] + ' ' + (-q1[1]) + ' L' + vt[0] + ' ' + (-vt[1]) +
+                ' L' + q2[0] + ' ' + (-q2[1]),
+                { x: 0, y: 0, borderColor: color, borderWidth: lw, borderOpacity: op, opacity: 0 });
+            });
             return;
           }
           if (page.drawSvgPath) {
-            var hp = 'M' + tip[0] + ' ' + (-tip[1]) + ' L' + q1[0] + ' ' + (-q1[1]) +
+            var hp = 'M' + vt[0] + ' ' + (-vt[1]) + ' L' + q1[0] + ' ' + (-q1[1]) +
               ' L' + q2[0] + ' ' + (-q2[1]) + ' Z';
             if (style === 'hollow') {
-              if (ann.fill) page.drawSvgPath(hp, { x: 0, y: 0,
-                color: hexToRgb(PDFLib, ann.fill),
-                opacity: (ann.fillOpacity == null ? 0.5 : ann.fillOpacity) * op,
-                borderColor: color, borderWidth: lw, borderOpacity: op });
-              else page.drawSvgPath(hp, { x: 0, y: 0, borderColor: color,
-                borderWidth: lw, borderOpacity: op, opacity: 0 });
+              drawRoundJoin(page, PDFLib, function () {
+                if (ann.fill) page.drawSvgPath(hp, { x: 0, y: 0,
+                  color: hexToRgb(PDFLib, ann.fill),
+                  opacity: (ann.fillOpacity == null ? 0.5 : ann.fillOpacity) * op,
+                  borderColor: color, borderWidth: lw, borderOpacity: op });
+                else page.drawSvgPath(hp, { x: 0, y: 0, borderColor: color,
+                  borderWidth: lw, borderOpacity: op, opacity: 0 });
+              });
             } else {
               page.drawSvgPath(hp, { x: 0, y: 0, color: color, opacity: op });
             }
@@ -485,7 +520,9 @@
           var bx = p[1][0] - ux * headLen, by = p[1][1] - uy * headLen;
           var tpts = [
             [p[0][0] + nx * sw, p[0][1] + ny * sw], [bx + nx * sw, by + ny * sw],
-            [bx + nx * hw, by + ny * hw], p[1],
+            [bx + nx * hw, by + ny * hw],
+            /* #489 描邊圓角半徑半線寬：尖端頂點內縮半線寬 */
+            [p[1][0] - ux * lw / 2, p[1][1] - uy * lw / 2],
             [bx - nx * hw, by - ny * hw], [bx - nx * sw, by - ny * sw],
             [p[0][0] - nx * sw, p[0][1] - ny * sw]
           ];
@@ -493,19 +530,28 @@
             var tp = tpts.map(function (q, i) {
               return (i ? 'L' : 'M') + q[0] + ' ' + (-q[1]);
             }).join(' ') + ' Z';
-            page.drawSvgPath(tp, { x: 0, y: 0,
-              color: (ann.fill || (ann.bg && ann.bg !== 'transparent')) ? hexToRgb(PDFLib, ann.fill || ann.bg) : color,
-              opacity: ann.fill
-                ? Math.max(ann.fillOpacity == null ? 0.5 : ann.fillOpacity, 0.85) * op : op,
-              borderColor: color, borderWidth: lw, borderOpacity: op });
+            drawRoundJoin(page, PDFLib, function () {
+              page.drawSvgPath(tp, { x: 0, y: 0,
+                color: (ann.fill || (ann.bg && ann.bg !== 'transparent')) ? hexToRgb(PDFLib, ann.fill || ann.bg) : color,
+                opacity: ann.fill
+                  ? Math.max(ann.fillOpacity == null ? 0.5 : ann.fillOpacity, 0.85) * op : op,
+                borderColor: color, borderWidth: lw, borderOpacity: op });
+            });
           }
         } else if (astyle === 'curved') {
           var mx = (p[0][0] + p[1][0]) / 2, my = (p[0][1] + p[1][1]) / 2;
           var bend = alen * 0.28;
           var cxp = mx + Math.sin(ang) * bend, cyp = my - Math.cos(ang) * bend;
+          /* #489 曲線線身停在箭頭頭內 */
+          var CCc2 = windowCalloutCore();
+          var headC = (12 + lw * 3) * (CCc2 && CCc2.clampArrowSize
+            ? CCc2.clampArrowSize(ann.arrowSize) : 1);
+          var tEnd = CCc2 && CCc2.curvedShaftT
+            ? CCc2.curvedShaftT(p[0], [cxp, cyp], p[1],
+                shaftTrim('solid', lw, headC)) : 1;
           var prev = p[0];
           for (var ci = 1; ci <= 24; ci++) {
-            var t = ci / 24, mt = 1 - t;
+            var t = tEnd * ci / 24, mt = 1 - t;
             var q = [mt * mt * p[0][0] + 2 * mt * t * cxp + t * t * p[1][0],
                      mt * mt * p[0][1] + 2 * mt * t * cyp + t * t * p[1][1]];
             page.drawLine({ start: { x: prev[0], y: prev[1] }, end: { x: q[0], y: q[1] },
@@ -514,7 +560,18 @@
           }
           drawHead(p[1], Math.atan2(p[1][1] - cyp, p[1][0] - cxp), 'solid');
         } else {
-          segLine(p[0][0], p[0][1], p[1][0], p[1][1]);
+          /* #489 線身兩端依箭頭樣式回縮（雙向兩端都回縮），
+             端角藏進箭頭頭內、不凸出尖端；一般直線不回縮 */
+          var CCa = windowCalloutCore();
+          var headA = (12 + lw * 3) * (CCa && CCa.clampArrowSize
+            ? CCa.clampArrowSize(ann.arrowSize) : 1);
+          var trimEnd = ann.type === 'arrow'
+            ? Math.min(shaftTrim(astyle, lw, headA), alen * 0.45) : 0;
+          var trimStart = astyle === 'double'
+            ? Math.min(shaftTrim('solid', lw, headA), alen * 0.45) : 0;
+          var ux2 = Math.cos(ang), uy2 = Math.sin(ang);
+          segLine(p[0][0] + ux2 * trimStart, p[0][1] + uy2 * trimStart,
+            p[1][0] - ux2 * trimEnd, p[1][1] - uy2 * trimEnd);
           if (ann.type === 'arrow') {
             drawHead(p[1], ang, astyle);
             if (astyle === 'double') drawHead(p[0], ang + Math.PI, 'solid');
@@ -595,24 +652,46 @@
                 thickness: lw, color: color, opacity: op });
             }
           };
-          var curvedLeader = CC.normalizeArrowStyle
-            && CC.normalizeArrowStyle(ann.arrowStyle, 'solid') === 'curved';
-          if (curvedLeader) {
-            var cprev = lp[0];
-            for (var ci2 = 1; ci2 <= 20; ci2++) {
-              var tt = ci2 / 20, mt2 = 1 - tt;
-              var qq = [mt2 * mt2 * lp[0][0] + 2 * mt2 * tt * lp[1][0] + tt * tt * lp[lp.length-1][0],
-                        mt2 * mt2 * lp[0][1] + 2 * mt2 * tt * lp[lp.length-1][1] + tt * tt * lp[lp.length-1][1]];
-              leaderSeg(cprev[0], cprev[1], qq[0], qq[1]);
-              cprev = qq;
-            }
-          } else for (var li = 1; li < lp.length; li++)
-            leaderSeg(lp[li - 1][0], lp[li - 1][1], lp[li][0], lp[li][1]);
           var astyle2 = CC.normalizeArrowStyle
             ? CC.normalizeArrowStyle(ann.arrowStyle, 'solid') : 'solid';
           var head = (10 + lw * 3) * (CC.clampArrowSize
             ? CC.clampArrowSize(ann.arrowSize) : 1) *
             (astyle2 === 'thick' ? 1.45 : 1);
+          /* #489 引線線身回縮：目標端（雙向時框端也）停在箭頭頭內。
+             標註的粗箭頭是放大三角頭，回縮照實心三角算 */
+          var headStyle2 = (astyle2 === 'curved' || astyle2 === 'double' ||
+            astyle2 === 'thick') ? 'solid' : astyle2;
+          var trimTip = shaftTrim(headStyle2, lw, head);
+          var trimBox = astyle2 === 'double' ? shaftTrim('solid', lw, head) : 0;
+          var curvedLeader = astyle2 === 'curved';
+          if (curvedLeader) {
+            var ctrlL = [lp[1][0], lp[lp.length-1][1]];
+            var tRev = CC.curvedShaftT
+              ? CC.curvedShaftT(lp[lp.length-1], ctrlL, lp[0], trimTip) : 1;
+            var tStart = 1 - tRev;
+            var cprev = CC.quadPoint
+              ? CC.quadPoint(lp[0], ctrlL, lp[lp.length-1], tStart) : lp[0];
+            for (var ci2 = 1; ci2 <= 20; ci2++) {
+              var tt = tStart + (1 - tStart) * ci2 / 20, mt2 = 1 - tt;
+              var qq = [mt2 * mt2 * lp[0][0] + 2 * mt2 * tt * lp[1][0] + tt * tt * lp[lp.length-1][0],
+                        mt2 * mt2 * lp[0][1] + 2 * mt2 * tt * lp[lp.length-1][1] + tt * tt * lp[lp.length-1][1]];
+              leaderSeg(cprev[0], cprev[1], qq[0], qq[1]);
+              cprev = qq;
+            }
+          } else for (var li = 1; li < lp.length; li++) {
+            var lp0 = lp[li - 1], lp1 = lp[li];
+            var segLen = Math.hypot(lp1[0] - lp0[0], lp1[1] - lp0[1]) || 1;
+            var lux = (lp1[0] - lp0[0]) / segLen, luy = (lp1[1] - lp0[1]) / segLen;
+            if (li === 1) {
+              var ttip = Math.min(trimTip, segLen * 0.9);
+              lp0 = [lp0[0] + lux * ttip, lp0[1] + luy * ttip];
+            }
+            if (li === lp.length - 1 && trimBox) {
+              var tbox = Math.min(trimBox, segLen * 0.9);
+              lp1 = [lp1[0] - lux * tbox, lp1[1] - luy * tbox];
+            }
+            leaderSeg(lp0[0], lp0[1], lp1[0], lp1[1]);
+          }
           var ang = Math.atan2(lp[0][1] - lp[1][1], lp[0][0] - lp[1][0]);
           drawCalloutHead(page, PDFLib, tp, ang,
             (astyle2 === 'curved' || astyle2 === 'thick' || astyle2 === 'double')
@@ -785,7 +864,7 @@
         if (ann.measureKind === 'measureRadius' && mp.length >= 2) {
           var mr = Math.hypot(mp[1][0] - mp[0][0], mp[1][1] - mp[0][1]);
           if (mr > 0.5) {
-            page.drawCircle({ x: mp[0][0], y: mp[0][1], size: mr, borderColor: color, borderWidth: Math.max(0.8, lw * 0.8), borderOpacity: op * 0.85 });
+            page.drawCircle({ x: mp[0][0], y: mp[0][1], size: mr, borderColor: color, borderWidth: lw * 0.8, borderOpacity: op * 0.85 });
           }
         } else if (ann.measureKind === 'measureAngle' && mp.length >= 3) {
           var vx = mp[1][0], vy = mp[1][1];
@@ -802,7 +881,7 @@
             page.drawLine({
               start: { x: vx + Math.cos(t0) * arcR, y: vy + Math.sin(t0) * arcR },
               end: { x: vx + Math.cos(t1) * arcR, y: vy + Math.sin(t1) * arcR },
-              thickness: Math.max(0.8, lw * 0.8), color: color, opacity: op
+              thickness: lw * 0.8, color: color, opacity: op
             });
           }
         }
@@ -915,15 +994,15 @@
         if (ann.proofType === 'delete' || ann.proofType === 'replace' || ann.proofType === 'correct') {
           page.drawLine({ start: { x: ann.x, y: ann.y + (ann.h || 12) / 2 },
             end: { x: ann.x + (ann.w || 40), y: ann.y + (ann.h || 12) / 2 },
-            thickness: Math.max(1.2, lw), color: color, opacity: op });
+            thickness: lw, color: color, opacity: op });
           if (proofBorder) page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w || 40, height: ann.h || 12,
             borderColor: proofBorder, borderWidth: lw, opacity: 0, borderOpacity: op });
         } else {
           // 插入：插入點 caret（∧）
           page.drawLine({ start: { x: ann.x - 5, y: ann.y }, end: { x: ann.x, y: ann.y + 10 },
-            thickness: Math.max(1.2, lw), color: color, opacity: op });
+            thickness: lw, color: color, opacity: op });
           page.drawLine({ start: { x: ann.x, y: ann.y + 10 }, end: { x: ann.x + 5, y: ann.y },
-            thickness: Math.max(1.2, lw), color: color, opacity: op });
+            thickness: lw, color: color, opacity: op });
         }
         if (mark) drawTextBlock(page, font, PDFLib, mark, ann.x + 6,
           ann.y + (ann.h || 12) + (ann.size || 12) + 2, ann.size || 12,
