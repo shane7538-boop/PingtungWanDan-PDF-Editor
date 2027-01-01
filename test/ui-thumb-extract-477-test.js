@@ -36,6 +36,9 @@ app.whenReady().then(async () => {
     const pg = doc.addPage([400 + i * 10, 500]); /* 寬度辨認頁序 */
     pg.drawText('PAGE-' + (i + 1), { x: 40, y: 440, size: 24, font });
   }
+  /* 原 PDF 內嵌附件：擷取不帶附件，狀態必須明說（複驗修正） */
+  await doc.attach(new TextEncoder().encode('hello-attachment'), 'note.txt',
+    { mimeType: 'text/plain', description: 'test' });
   fs.writeFileSync(file, await doc.save());
   const hashBefore = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 
@@ -95,6 +98,7 @@ app.whenReady().then(async () => {
     src:window.AppBridge.pages.map(p=>p.srcIndex),
     dirty:window.AppBridge.docDirty,
     srcPath:window.AppBridge.sources[0]?window.AppBridge.sources[0].path:'none',
+    status:document.getElementById('status-msg').textContent,
     thumbs:document.querySelectorAll('.thumb').length})`);
 
   await sleep(1500);
@@ -124,6 +128,8 @@ app.whenReady().then(async () => {
     s.docs === 2 && s.active === 1 && s.pages === 1 && s.src[0] === 2 &&
     s.name === 'A-擷取頁面.pdf' && s.dirty && s.srcPath === null, JSON.stringify(s));
   check('原文件保留6頁', await js(`window.AppBridge.docs[0].pages.length===6`));
+  check('有附件時狀態明說附件未一併擷取',
+    s.status.includes('附件未一併擷取'), s.status);
 
   /* 2) Ctrl 多選亂序點 5,2,4 頁→右鍵選取中頁→依原頁序 2,4,5 */
   await backToFirstDoc();
@@ -210,6 +216,39 @@ app.whenReady().then(async () => {
   await sleep(300);
   check('取消後仍在原文件6頁', (await state()).pages === 6 &&
     (await state()).active === 0);
+
+  /* 6) 英/俄介面實操作：選單、檔名後綴、附件提醒都跟著語言
+     （複驗修正：分頁名不在 i18n 範圍，後綴須依語言產生） */
+  await js(`window.AppBridge.store.prefs.uiLanguage='en';
+    window.I18n.apply(window.AppBridge.store.prefs);`);
+  await sleep(500);
+  await clickThumb(1);
+  menu = await rightClickThumb(1);
+  check('en選單英文標籤',
+    menu.includes('Extract selected pages into a new document (1 page(s))'),
+    menu.filter(x => x.includes('xtract')).join('|'));
+  await clickMenu('Extract selected pages into a new document (1 page(s))');
+  s = await state();
+  check('en檔名英文後綴、狀態明說附件未擷取',
+    s.name === 'A-Extracted pages.pdf' && !/[一-鿿]/.test(s.status) &&
+    /attachments were not extracted/.test(s.status),
+    s.name + ' | ' + s.status);
+  await backToFirstDoc();
+  await js(`window.AppBridge.store.prefs.uiLanguage='ru';
+    window.I18n.apply(window.AppBridge.store.prefs);`);
+  await sleep(500);
+  await clickThumb(2);
+  menu = await rightClickThumb(2);
+  check('ru選單俄文標籤',
+    menu.includes('Извлечь выбранные страницы в новый документ (1 стр.)'),
+    menu.filter(x => x.includes('звлеч')).join('|'));
+  await clickMenu('Извлечь выбранные страницы в новый документ (1 стр.)');
+  s = await state();
+  check('ru檔名俄文後綴、狀態明說附件未擷取',
+    s.name === 'A-Извлечённые страницы.pdf' && !/[一-鿿]/.test(s.status) &&
+    /вложения не были извлечены/.test(s.status),
+    s.name + ' | ' + s.status);
+
   check('原檔全程未被改寫',
     crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex') === hashBefore);
   check('無主控台錯誤', errs.length === 0, errs.join(' | ').slice(0, 300));

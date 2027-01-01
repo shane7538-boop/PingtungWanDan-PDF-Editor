@@ -540,7 +540,10 @@ async function copyPagesToDoc(fromIdx, indices, toIdx, insertAt) {
    沿用 #353 完整頁面深複製（註解仍可編輯、表單值跟著走）；
    來源改成無路徑副本，Ctrl+S 走另存、不會覆寫原檔。
    書籤只帶選取頁內的並重映射頁碼；浮水印/頁首頁尾/頁碼設定跟著帶
-   （與「擷取頁面…」另存的內容一致），附件是文件層級不帶。 */
+   （與「擷取頁面…」另存的內容一致），附件是文件層級不帶——原文件
+   有附件（原 PDF 內嵌或待嵌入）時狀態明說「附件未一併擷取」，
+   不默默遺失。檔名後綴依目前介面語言（分頁名不在 i18n 翻譯範圍，
+   英/俄介面若仍用中文後綴，分頁名與狀態訊息顯示名會不一致）。 */
 async function extractPagesToNewDoc(indices) {
   if (!needDoc()) return 0;
   saveDocState();
@@ -550,11 +553,26 @@ async function extractPagesToNewDoc(indices) {
     .filter(i => src.pages[i]).sort((a, b) => a - b);
   if (!sorted.length) { status('請先在縮圖選取要擷取的頁面'); return 0; }
   const base = String(src.name || '文件').replace(/\.pdf$/i, '');
-  let name = base + '-擷取頁面.pdf';
+  const locale = (window.I18n && window.I18n.get && window.I18n.get()) || 'zh-Hant';
+  const suffix = locale === 'en' ? '-Extracted pages'
+    : locale === 'ru' ? '-Извлечённые страницы' : '-擷取頁面';
+  let name = base + suffix + '.pdf';
   for (let n = 2; docs.some(d => d.name === name); n++)
-    name = base + '-擷取頁面 (' + n + ').pdf';
+    name = base + suffix + ' (' + n + ').pdf';
   const ex = freshExtras();
   const srcEx = src.extras || {};
+  /* 附件不跟著擷取：待嵌入附件看 extras，原 PDF 內嵌附件要問
+     pdf.js（buildAttachPanel 同一來源），任一有就明說。 */
+  let hasAttachments = !!((srcEx.attachments || []).length);
+  if (!hasAttachments) {
+    for (const s of (src.sources || [])) {
+      try {
+        const atts = s.doc && s.doc.getAttachments
+          ? await s.doc.getAttachments() : null;
+        if (atts && Object.keys(atts).length) { hasAttachments = true; break; }
+      } catch (e) { /* 讀不到附件清單就不誤報 */ }
+    }
+  }
   ['watermark', 'headerFooter', 'pageNumber', 'removeHeaderFooter'].forEach(k => {
     if (srcEx[k]) ex[k] = JSON.parse(JSON.stringify(srcEx[k]));
   });
@@ -581,7 +599,8 @@ async function extractPagesToNewDoc(indices) {
   await switchDoc(docs.length - 1);
   fitWidth();
   status('已擷取 ' + sorted.length + ' 頁開成新文件「' + name +
-    '」（含註解，原文件保留；存檔時另存新檔，不會覆寫原檔）');
+    '」（含註解，原文件保留；存檔時另存新檔，不會覆寫原檔' +
+    (hasAttachments ? '；附件未一併擷取' : '') + '）');
   return sorted.length;
 }
 function copyPagesToClipboard(indices) {
