@@ -42,6 +42,12 @@ if (CC.fitTextBox) {
   CC.fitTextBox(w, measure);
   ok(CC.wrapTextLines(w.text, 12, w.w - 16, measure)
     .every(ln => measure(ln, 12) <= w.w - 16 + 0.01), '長英文單字逐字斷不溢寬');
+  // 長中文串逐字斷行：整串不得被當成一個詞橫向溢出（含前方已有短字）
+  const cjk = CC.wrapTextLines('ok ' + text, 12, 154, measure);
+  ok(cjk.length >= 3 && cjk.every(ln => measure(ln, 12) <= 154 + 0.01),
+    '長中文串逐字斷行不溢寬 ' + JSON.stringify(cjk));
+  ok(CC.wrapTextLines(text, 12, 154, measure)
+    .every(ln => measure(ln, 12) <= 154 + 0.01), '截圖文字每行寬度都在框內');
 }
 /* 存檔匯出：溢出標註 buildPdf 後框高已長高（內容流畫的是長高後框） */
 (async () => {
@@ -49,6 +55,10 @@ if (CC.fitTextBox) {
   const PDFLib = require('@cantoo/pdf-lib');
   const fontkit = require('@cantoo/fontkit');
   const ExportCore = require('../src/export-core.js');
+  const fakeFont = { widthOfTextAtSize: (t, size) => measure(t, size) };
+  const expLines = ExportCore.wrapLines(fakeFont, 'ok ' + text, 12, 154);
+  ok(expLines.every(ln => measure(ln, 12) <= 154 + 0.01),
+    '匯出換行長中文串不溢寬 ' + JSON.stringify(expLines));
   const fontBytes = fs.readFileSync(path.join(__dirname, '..', 'assets/NotoSansTC-Regular.otf'));
   const doc = await PDFLib.PDFDocument.create();
   doc.addPage([595, 842]);

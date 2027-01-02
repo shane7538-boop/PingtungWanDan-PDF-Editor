@@ -42,25 +42,34 @@ app.whenReady().then(async () => {
   const bytes = await doc.save();
   await js(`window.__f = new Uint8Array(${JSON.stringify(Array.from(bytes))})`);
   await js(`window.AppBridge.openDocument('overflow.pdf', window.__f, null, false)`);
-  await sleep(1200);
+  await js(`window.AppBridge.fitPage()`);
+  await sleep(800);
   const rectOf = sel => js(`(()=>{const h=document.querySelector('${sel}');
     if(!h) return null; const b=h.getBoundingClientRect();
     return {l:b.left,t:b.top,w:b.width,h:b.height}})()`);
   const pt = async (x, y) => {
-    const r = await rectOf('#page-holder');
+    const r = await rectOf('#overlay');
     return [Math.round(r.l + x / 612 * r.w), Math.round(r.t + (792 - y) / 792 * r.h)];
   };
   const drag = async (x1, y1, x2, y2) => {
     win.webContents.sendInputEvent({ type: 'mouseDown', x: x1, y: y1, button: 'left', clickCount: 1 });
     await sleep(180);
-    win.webContents.sendInputEvent({ type: 'mouseMove', x: (x1 + x2) / 2, y: (y1 + y2) / 2 });
-    await sleep(180);
-    win.webContents.sendInputEvent({ type: 'mouseMove', x: x2, y: y2 });
+    for (let i = 1; i <= 8; i++) {
+      win.webContents.sendInputEvent({ type: 'mouseMove', button: 'left',
+        x: Math.round(x1 + (x2 - x1) * i / 8), y: Math.round(y1 + (y2 - y1) * i / 8) });
+      await sleep(60);
+    }
     await sleep(180);
     win.webContents.sendInputEvent({ type: 'mouseUp', x: x2, y: y2, button: 'left', clickCount: 1 });
     await sleep(750);
   };
-  const ann = () => js(`(()=>{const a=window.AppBridge.pages[0].anns.find(a=>a.type==='callout');
+  const click = async (x, y) => {
+    win.webContents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+    await sleep(150);
+    win.webContents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+    await sleep(500);
+  };
+  const ann = () => js(`(()=>{const a=window.AppBridge.pages[0].anns.find(a=>a.id===window.AppBridge.selectedId && a.type==='callout') || window.AppBridge.pages[0].anns.find(a=>a.type==='callout');
     return a?{x:a.x,y:a.y,w:a.w,h:a.h,text:a.text,size:a.size}:null})()`);
   const fits = a => a && a.h >= 6 + 3 * (a.size || 12) * 1.35;
 
@@ -76,10 +85,12 @@ app.whenReady().then(async () => {
   /* 真實滑鼠拖移文字框：移動後仍裝得下 */
   await js(`document.querySelector('[data-tool="select"]').click()`);
   await sleep(300);
-  let [x1, y1] = await pt(445, 440);
-  let [x2, y2] = await pt(405, 400);
-  await drag(x1, y1, x2, y2);
+  let [x1, y1] = await pt(375, 440);
+  let [x2, y2] = await pt(335, 400);
+    await click(x1, y1);
+    await drag(x1, y1, x2, y2);
   a = await ann();
+  ok(a && Math.abs(a.x - 320) < 3 && Math.abs(a.y + a.h - 418) < 3, '拖移真的移動 x=' + (a && a.x.toFixed(0)) + ' top=' + (a && (a.y + a.h).toFixed(0)));
   ok(fits(a), '拖移後仍裝得下 h=' + (a && a.h.toFixed(1)));
 
   /* 新增標註：點目標、拖出小框、打長字、Esc 完成（先取消選取，
@@ -105,6 +116,68 @@ app.whenReady().then(async () => {
     .map(a=>({x:a.x,y:a.y,w:a.w,h:a.h,text:a.text,size:a.size}))`);
   ok(anns.length === 2, '新增標註共 2 筆');
   ok(anns.every(fits), '兩筆框高都裝得下 ' + anns.map(v => v.h.toFixed(0)).join(','));
+
+  /* 縮放：屬性面板把第一筆寬改 100，行數變多、框高再長 */
+  await js(`document.querySelector('[data-tool="select"]').click()`);
+  await sleep(300);
+  let cur = await ann();
+  [x1, y1] = await pt(cur.x + cur.w / 2, cur.y + cur.h / 2);
+  await click(x1, y1);
+  const hBeforeResize = (await ann()).h;
+  const gw = await rectOf('#prop-geo-w');
+  ok(!!gw, '屬性面板寬欄存在');
+  if (gw) {
+    await js(`document.querySelector('#prop-geo-w').scrollIntoView({block:'center'})`);
+    await sleep(300);
+    const gw2 = await rectOf('#prop-geo-w');
+    await click(Math.round(gw2.l + gw2.w / 2), Math.round(gw2.t + gw2.h / 2));
+    await js(`(()=>{const e=document.querySelector('#prop-geo-w');e.focus();e.select();})()`);
+    for (const ch of '100') {
+      win.webContents.sendInputEvent({ type: 'char', keyCode: ch });
+      await sleep(120);
+    }
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Tab' });
+    win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Tab' });
+    await sleep(700);
+  }
+      cur = await ann();
+  ok(cur && Math.abs(cur.w - 100) < 2 && cur.h > hBeforeResize,
+    '縮窄寬度後框高再長 w=' + (cur && cur.w.toFixed(0)) + ' h=' + (cur && cur.h.toFixed(0)));
+
+  /* 編輯既有標註：屬性面板文字欄追加長字，框高再長 */
+  const hBeforeEdit = cur.h;
+  await js(`document.querySelector('#prop-text').scrollIntoView({block:'center'})`);
+  await sleep(300);
+  const ptEl = await rectOf('#prop-text');
+  ok(!!ptEl, '屬性面板文字欄存在');
+  if (ptEl) {
+    await click(Math.round(ptEl.l + ptEl.w / 2), Math.round(ptEl.t + ptEl.h / 2));
+    await js(`(()=>{const e=document.querySelector('#prop-text');e.focus();
+      e.setSelectionRange(e.value.length, e.value.length);})()`);
+    win.webContents.insertText(TEXT);
+    await sleep(700);
+  }
+    cur = await ann();
+  ok(cur && cur.h > hBeforeEdit, '編輯追加長字後框高再長 h=' + (cur && cur.h.toFixed(0)));
+
+  /* 便籤：新增打三倍長字，框高自動長過初始 100 */
+  await js(`window.AppBridge.selectedId = null; window.AppBridge.drawOverlay()`);
+  await js(`document.querySelector('[data-tool="note"]').click()`);
+  await sleep(400);
+  [x1, y1] = await pt(480, 650);
+  win.webContents.sendInputEvent({ type: 'mouseDown', x: x1, y: y1, button: 'left', clickCount: 1 });
+  await sleep(600);
+  win.webContents.sendInputEvent({ type: 'mouseUp', x: x1, y: y1, button: 'left', clickCount: 1 });
+  await sleep(600);
+      ok(await js(`!!document.querySelector('.te-editor')`), '便籤原地打字');
+  win.webContents.insertText(TEXT + TEXT + TEXT);
+  await sleep(400);
+  win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+  win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+  await sleep(800);
+  const note = await js(`(()=>{const a=window.AppBridge.pages[0].anns.find(a=>a.type==='note');
+    return a?{w:a.w,h:a.h,text:a.text}:null})()`);
+  ok(note && note.h > 100, '便籤長字框高自動長高 h=' + (note && note.h.toFixed(0)));
 
   /* 存檔重開：輸出 PDF 再開啟，標註還原後仍不溢出 */
   const out = await js(`window.AppBridge.buildOutput(null).then(b=>Array.from(b))`);

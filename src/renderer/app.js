@@ -3960,19 +3960,21 @@ function wrapCanvas(ctx, text, maxW) {
   String(text || '').split('\n').forEach(para => {
     if (!para) { out.push(''); return; }
     // 英文單字不斷字：Latin 詞整體換行，CJK 逐字可斷
-    const tokens = para.match(/[\p{L}\p{N}][\p{L}\p{N}._%+\/-]*|\s+|./gu) || [];
+    const tokens = para.match(/(?:(?![\u2e80-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af])[\p{L}\p{N}])(?:(?![\u2e80-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af])[\p{L}\p{N}._%+\/-])*|\s+|./gu) || [];
     let line = '';
     const push = () => { out.push(line.replace(/\s+$/, '')); line = ''; };
     for (const tok of tokens) {
       if (/^\s+$/.test(tok)) { if (line && ctx.measureText(line + ' ').width <= maxW) line += ' '; continue; }
-      if (ctx.measureText(line + tok).width <= maxW || !line) {
-        if (!line && ctx.measureText(tok).width > maxW) {
+      if (ctx.measureText(line + tok).width <= maxW) line += tok;
+      else {
+        if (line) push();
+        if (ctx.measureText(tok).width > maxW) {
           for (const ch of tok) {
             if (ctx.measureText(line + ch).width > maxW && line) push();
             line += ch;
           }
-        } else line += tok;
-      } else { push(); line = tok; }
+        } else line = tok;
+      }
     }
     if (line || !out.length) out.push(line.replace(/\s+$/, ''));
   });
