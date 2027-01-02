@@ -23,7 +23,7 @@ ok(wf.includes('PWD-Editor.exe') && wf.includes('PWD-Editor-Windows-v$ver-Tauri.
 ok(!wf.includes('PDF-Editor-TW'), 'CI no old exe/zip name');
 ok((wf.match(/--title "PWD-Editor \$tag"/g) || []).length === 3, 'CI release title PWD-Editor (create x2 + edit existing)');
 ok(!wf.includes('pdf-editor-tw'), 'CI workflow no old name anywhere');
-ok(fs.existsSync(path.join(root, 'RELEASE-v' + pkg.version + '.md')), 'release notes exist');
+ok(fs.existsSync(path.join(root, 'docs/releases/RELEASE-v' + pkg.version + '.md')), 'release notes exist in docs/releases');
 ok(read('src/main.js').includes('pdf-editor-tw-store.json'), 'store path unchanged');
 console.log(`app-name-test: ${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);
