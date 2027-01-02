@@ -587,7 +587,23 @@ fn final_component(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
+/// #524 .scr 只放行自家純文字 CAD script（標記開頭、無 NUL/MZ、行限指令）
+pub fn is_cad_script_text(bytes: &[u8]) -> bool {
+    if bytes.is_empty() || bytes.contains(&0)
+        || (bytes.len() > 1 && bytes[0] == 0x4d && bytes[1] == 0x5a) { return false; }
+    let Ok(text) = std::str::from_utf8(bytes) else { return false };
+    if !text.starts_with("; PWD-Editor") { return false; }
+    text.lines().all(|l| {
+        let t = l.trim();
+        t.is_empty() || t.starts_with(';')
+            || ["-UNITS","-LAYER","CIRCLE","ELLIPSE","TEXT","LINE","PLINE","ZOOM","C","M","N","S"].contains(&t)
+            || t.chars().all(|c| c.is_ascii_alphanumeric() || ".,-_ ".contains(c) || ('\u{4e00}'..='\u{9fff}').contains(&c))
+    })
+}
 pub fn guard_renderer_write_path(path: &str) -> Result<(), String> {
+    guard_renderer_write_path_cad(path, None)
+}
+pub fn guard_renderer_write_path_cad(path: &str, cad_script: Option<&[u8]>) -> Result<(), String> {
     let name = final_component(path.trim());
     if name.is_empty() || name.contains(':') {
         return Err("不允許的檔案路徑".into());
@@ -603,6 +619,10 @@ pub fn guard_renderer_write_path(path: &str) -> Result<(), String> {
                 .iter()
                 .any(|e| ext.eq_ignore_ascii_case(e))
         {
+            if ext.eq_ignore_ascii_case("scr")
+                && cad_script.map(is_cad_script_text).unwrap_or(false) {
+                return Ok(());
+            }
             return Err(format!(
                 "不允許寫入可執行/腳本檔案（.{}）",
                 ext.to_lowercase()
@@ -636,6 +656,9 @@ mod tests {
         ] {
             assert!(guard_renderer_write_path(bad).is_err(), "{}", bad);
         }
+        assert!(guard_renderer_write_path_cad("a.scr", Some(b"; PWD-Editor script\nCIRCLE\n1,2\n3\n")).is_ok());
+        assert!(guard_renderer_write_path_cad("a.scr", Some(b"MZevil")).is_err());
+        assert!(guard_renderer_write_path("a.scr").is_err());
         assert!(guard_renderer_read_path("C:\\data\\pdf-editor-tw-store.json").is_err());
         assert!(guard_renderer_read_path("C:\\docs\\a.pdf").is_ok());
     }

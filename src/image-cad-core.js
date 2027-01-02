@@ -13,7 +13,7 @@
         描圖管線。
      4. 座標換算成 mm（依使用者指定圖塊寬度），原點在圖塊左下角，
         外形放 BLOCK-OUTLINE 圖層、細節放 BLOCK-DETAIL 圖層。
-   基本形狀方式（wang 2026-12-27 指定 AutoCAD script 對照圖樣式，預設）：
+   基本形狀方式（wang 2027-01-02 改定：預設正常描線 trace，AI 基本形狀只作選項）：
    本地 AI＋AutoCAD script 製作、不要簡化：本地視覺 AI 逐一列出每個
    可見部件（筒身/收集杯/白管/閥門/手輪/泵浦/底座/標籤/小配件）填
    固定規格（形狀/相對位置範圍/圖層/標籤），程式驗證換算後以矩形、
@@ -686,6 +686,18 @@
   /* ---------- 主入口 ---------- */
   // img: {width, height, data:Uint8ClampedArray RGBA}
   // opts: {detail:0..100(預設65), targetWidthMm(預設100), name}
+  /* #525 品質守門：輪廓圓形度數圓陣列，覆蓋率估相似度 */
+  function qualityOf(sil, fg) {
+    var circles = 0, area = 0;
+    (sil || []).forEach(function (c) {
+      area += c.area;
+      var circ = c.len ? 4 * Math.PI * c.area / (c.len * c.len) : 0;
+      if (circ > 0.82 && c.area >= 80) circles++;
+    });
+    var score = fg ? Math.min(1, area / fg) : 0;
+    return { score: +score.toFixed(3), circles: circles,
+      warn: score < 0.5, suggestion: score < 0.5 ? '相似度偏低，建議改用描線細節模式' : '' };
+  }
   function traceImageToBlock(img, opts) {
     opts = opts || {};
     var w = img.width, h = img.height, data = img.data;
@@ -758,8 +770,10 @@
     var bw = Math.max(1, maxX - minX + 1), bh = Math.max(1, maxY - minY + 1);
     var scale = targetW / bw; // mm/px
 
-    var mode = opts.mode === 'trace' ? 'trace' : 'basic'; // 預設基本形狀乾淨畫
-    if (mode === 'basic' && fg / (bw * bh) < 0.32) mode = 'trace'; // 稀疏線條圖（腳踏車）走直線/圓弧擬合描線
+    var kind = opts.kind || 'general';
+    var mode = opts.mode === 'basic' ? 'basic' : 'trace'; // #525 預設正常描線，AI 基本形狀只作選項
+    if (mode === 'basic' && kind !== 'equipment') mode = 'trace'; // 通用物體不套設備範本
+    if (mode === 'basic' && fg / (bw * bh) < 0.32) mode = 'trace';
     if (mode === 'basic') {
       var toMmPt = function (p) {
         return [+((p[0] - minX + 0.5) * scale).toFixed(3),
@@ -773,7 +787,7 @@
           detail: basic.entities.length - 1, entities: basic.entities.length,
           points: basic.entities.reduce(function (n, e) { return n + (e.points ? e.points.length : 1); }, 0),
           lines: basic.shapes.line, arcs: basic.shapes.circle + basic.shapes.ellipse,
-          aiAssist: !!aiSpec, widthMm: +(bw * scale).toFixed(2),
+          aiAssist: !!aiSpec, kind: kind, quality: { score: 0.5, circles: 0, warn: !aiSpec, suggestion: !aiSpec ? 'AI 基本形狀為示意，相似度未保證，建議描線模式' : '' }, widthMm: +(bw * scale).toFixed(2),
           heightMm: +(bh * scale).toFixed(2), sourceWidth: w, sourceHeight: h } };
     }
     var eps = detail >= 85 ? 0.6 : 9 - detail * 0.08; // 不簡化：描線也保留全部細節
@@ -845,7 +859,7 @@
         detail: entities.length - outlineCount,
         entities: entities.length,
         points: totalPts, lines: lineSegs, arcs: arcSegs, vertical: vertSegs, horizontal: horizSegs,
-        aiAssist: !!aiSpec,
+        aiAssist: !!aiSpec, kind: kind, quality: qualityOf(sil, fg),
         widthMm: +(bw * scale).toFixed(2),
         heightMm: +(bh * scale).toFixed(2),
         sourceWidth: w, sourceHeight: h

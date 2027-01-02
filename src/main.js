@@ -137,7 +137,19 @@ function uniqueNewPath(filePath, protectPaths) {
   }
   throw new Error('找不到未被使用的檔名，未覆寫任何檔案');
 }
+/* #524 .scr 只放行自家純文字 CAD script，MZ 執行檔與任意內容仍擋 */
+function isCadScriptText(bytes) {
+  const buf = Buffer.from(bytes || []);
+  if (!buf.length || buf.includes(0) || (buf[0] === 0x4d && buf[1] === 0x5a)) return false;
+  const text = buf.toString('utf8');
+  if (!text.startsWith('; PWD-Editor')) return false;
+  return text.split(/\r?\n/).every(l => !l.trim() ||
+    /^(;|-UNITS|-LAYER|CIRCLE|ELLIPSE|TEXT|LINE|PLINE|ZOOM|[CMNS]|[0-9.,\- ]+)$/.test(l.trim()) ||
+    /^[A-Z0-9_\-\u4e00-\u9fff ]+$/.test(l.trim()));
+}
 async function saveDialog(bytes, defaultName, ext, opts) {
+  if (ext === 'scr' && !(opts && opts.cadScript && isCadScriptText(bytes)))
+    throw new Error('不允許寫入可執行/腳本檔案（.scr）');
   const r = await dialog.showSaveDialog(win, {
     title: '另存新檔', defaultPath: defaultName || '文件.pdf',
     filters: [{ name: ext.toUpperCase() + ' 檔案', extensions: [ext] }, { name: '所有檔案', extensions: ['*'] }]

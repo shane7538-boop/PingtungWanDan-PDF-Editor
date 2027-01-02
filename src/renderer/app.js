@@ -12298,17 +12298,17 @@ Object.assign(actions, {
     const baseName = (preset && preset.baseName) || f.name.replace(/\.[^.]+$/, '');
     const ok = await showModal('圖片轉 CAD 圖塊',
       '<div class="row"><label>轉換方式</label><select id="icb-mode">' +
-      '<option value="basic" selected>本地 AI＋AutoCAD script（不簡化，全部部件）</option>' +
-      '<option value="trace">描線細節（輪廓＋內部線）</option></select></div>' +
+      '<option value="trace" selected>描線細節（預設，正常描線）</option>' +
+      '<option value="basic">本地 AI 基本形狀（選項，示意非精確）</option></select></div>' +
       '<div class="row"><label>細節量</label><select id="icb-detail">' +
       '<option value="95" selected>不簡化（全部部件）</option>' +
       '<option value="65">多（保留較多部件）</option>' +
       '<option value="35">中（主要部件）</option></select></div>' +
-      '<div class="row"><label>本地 AI 輔助</label><input id="icb-ai" type="checkbox" checked>' +
+       '<div class="row"><label>本地 AI 輔助</label><input id="icb-ai" type="checkbox">' +
       '<span class="hint">用本機視覺模型逐部件辨識（不簡化），程式量測補齊；本地 AI 未啟動會明說並改程式量測</span></div>' +
       '<div class="row"><label>輸出格式</label><select id="icb-output">' +
-      '<option value="dxf">DXF 圖塊</option>' +
-      '<option value="both" selected>DXF 圖塊＋AutoCAD script</option>' +
+      '<option value="dxf" selected>DXF 圖塊（預設）</option>' +
+      '<option value="both">DXF 圖塊＋AutoCAD script</option>' +
       '<option value="scr">AutoCAD script</option>' +
       '<option value="dwg">DWG（需自行安裝 ODA File Converter，非商業用途免費）</option></select></div>' +
       '<div class="row"><label>物體類型</label><select id="icb-kind">' +
@@ -12326,7 +12326,8 @@ Object.assign(actions, {
       '確定', () => drawImageCadPreview(f));
     if (!ok) return;
     const detail = parseInt($('#icb-detail').value, 10) || 95;
-    const icbMode = $('#icb-mode').value || 'basic';
+    const icbMode = $('#icb-mode').value || 'trace';
+    const icbKind = ($('#icb-kind') && $('#icb-kind').value) || 'general';
     const icbOutput = $('#icb-output').value || 'dxf';
     const widthMm = parseFloat($('#icb-width').value) || 100;
     const blockName = $('#icb-name').value || baseName;
@@ -12361,7 +12362,7 @@ Object.assign(actions, {
       }
       const r0 = window.ImageCadCore.imageToBlockDxf(
         { width: cw, height: ch, data: pixels.data },
-        { detail, targetWidthMm: widthMm, name: blockName, mode: icbMode, aiSpec });
+        { detail, targetWidthMm: widthMm, name: blockName, mode: icbMode, kind: icbKind, aiSpec });
       /* 標準圖層 OUTLINE/STRUCTURE/CIRCLES_MECH/PIPING_DETAIL/ANNOTATION */
       const stdBlock = window.CadCore.remapToStandardLayers(r0.block);
       const r = Object.assign({}, r0, { block: stdBlock,
@@ -12384,10 +12385,14 @@ Object.assign(actions, {
       if (!saved && icbOutput !== 'scr')
         saved = await window.api.saveFile(new TextEncoder().encode(r.dxf), baseName + '-圖塊.dxf',
           { noOverwrite: true, protectPaths: protect });
+      let scriptError = '';
       if (saved !== null || icbOutput === 'scr') {
-        if (icbOutput !== 'dxf')
-          savedScript = await window.api.saveFile(new TextEncoder().encode(r.script), baseName + '-圖塊.scr',
-            { noOverwrite: true, protectPaths: protect.concat(saved || []) });
+        if (icbOutput !== 'dxf') {
+          try {
+            savedScript = await window.api.saveFile(new TextEncoder().encode(r.script), baseName + '-圖塊.scr',
+              { noOverwrite: true, cadScript: true, protectPaths: protect.concat(saved || []) });
+          } catch (e) { scriptError = errText(e); } // #524 部分成功誠實分開講
+        }
       }
       saved = saved || savedScript;
       if (!saved) {
@@ -12409,6 +12414,12 @@ Object.assign(actions, {
           '細節量設定低於「不簡化」，較小的部件可能被省略。');
       if (aiNote)
         diag.add('info', 'ai-note', '本地 AI 使用情形', aiNote + '。');
+      if (r.stats.quality && r.stats.quality.warn)
+        diag.add('approx', 'image-cad-quality', '相似度警告',
+          '相似度約 ' + Math.round(r.stats.quality.score * 100) + '%，' + r.stats.quality.suggestion + '。');
+      if (scriptError)
+        diag.add('skipped', 'cad-script-failed', 'script 未存',
+          '圖塊檔已存，AutoCAD script 存檔失敗：' + scriptError);
       if (icbOutput === 'dwg' && !saved.endsWith('.dwg'))
         diag.add('normalized', 'dwg-fallback-dxf', 'DWG 改存 DXF',
           '沒有可用的 ODA File Converter 封裝 DWG，已誠實改存 DXF，內容相同。ODA 非會員僅供非商業用途，商業使用需其授權。');
@@ -12434,9 +12445,21 @@ Object.assign(actions, {
             { label: '圖塊尺寸', value: r.stats.widthMm + '×' + r.stats.heightMm + ' mm' },
             { label: '備註', value: aiNote || '', translateValue: true }
           ] }) +
+        '<div class="row"><canvas id="icb-result-preview" width="360" height="220" style="border:1px solid #999;background:#fff;max-width:100%"></canvas></div>' +
+        '<p class="hint">相似度約 ' + Math.round(((r.stats.quality || {}).score || 0) * 100) + '% / ' +
+        ((r.stats.quality || {}).circles || 0) + ' circles</p>' +
         '<div class="row"><button id="icb-open-folder" type="button">開啟所在資料夾</button></div>',
         '完成', { onShow: () => {
           bindConversionLossActions();
+          const pc = $('#icb-result-preview');
+          if (pc) { const g = pc.getContext('2d'); const sx = pc.width / (r.stats.widthMm || 1), sy = pc.height / (r.stats.heightMm || 1), sc2 = Math.min(sx, sy);
+            g.strokeStyle = '#1565c0';
+            for (const e of r.block.entities) {
+              if (e.type === 'circle') { g.beginPath(); g.arc(e.cx * sc2, pc.height - e.cy * sc2, e.r * sc2, 0, 6.29); g.stroke(); }
+              else if (e.points && e.points.length > 1) { g.beginPath();
+                e.points.forEach((pt, i) => i ? g.lineTo(pt[0] * sc2, pc.height - pt[1] * sc2) : g.moveTo(pt[0] * sc2, pc.height - pt[1] * sc2));
+                if (e.closed) g.closePath(); g.stroke(); }
+            } }
           const b = $('#icb-open-folder');
           if (b) b.onclick = async () => {
             try { await window.api.openFolder(saved); }

@@ -958,7 +958,7 @@
     });
     if (!picked) return null;
     if (!opts.noOverwrite) {
-      await invoke('write_file_base64', { path: picked, base64: bytesToBase64(bytes) });
+      await invoke('write_file_base64', { path: picked, base64: bytesToBase64(bytes), cadScript: !!opts.cadScript });
       return picked;
     }
     var protect = {};
@@ -968,7 +968,7 @@
       var cand = numberedPath(picked, n);
       if (protect[normPathKey(cand)]) continue;
       try {
-        await invoke('write_file_base64_no_overwrite', { path: cand, base64: b64 });
+        await invoke('write_file_base64_no_overwrite', { path: cand, base64: b64, cadScript: !!opts.cadScript });
         return cand;
       } catch (e) {
         if (String((e && e.message) || e).indexOf('檔案已存在') >= 0) continue;
