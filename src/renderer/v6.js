@@ -1134,7 +1134,6 @@ async function editStyleDialog(style, isNew) {
     underline: document.querySelector('[data-se-toggle="underline"]').classList.contains('active')
   }, style);
   const ok = await B.showModal(isNew ? '新增樣式' : '編輯樣式', body, '儲存樣式', {
-    wide: true,
     onShow: () => {
       const paint = () => {
         const p = read(), t = $('#se-preview-text'), box = $('#se-preview');

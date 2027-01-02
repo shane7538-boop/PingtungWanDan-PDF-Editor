@@ -2869,10 +2869,11 @@ body.ai-win-dragging iframe{pointer-events:none}
 .style-row.active{outline:2px solid #1565c0;background:rgba(21,101,192,.10)}
 .style-check{float:right;color:#1565c0;font-weight:700}
 .style-actions{gap:8px;margin-top:8px}
-.style-edit-grid{display:grid;grid-template-columns:1fr 220px;gap:18px}
-.style-edit-row label{min-width:110px}
+.style-edit-grid{display:grid;grid-template-columns:1fr 150px;gap:12px}
+.style-edit-row{margin:4px 0}.style-edit-row label{min-width:92px}
+.style-edit-grid h5{margin:8px 0 2px}
 .se-toggle.active{background:#dbeafe;border-color:#1565c0;color:#1565c0;font-weight:700}
-.style-preview{border:2px solid #6a1b9a;border-radius:10px;padding:16px;text-align:center;align-self:start}
+.style-preview{border:2px solid #6a1b9a;border-radius:8px;padding:10px;text-align:center;align-self:start}
 .style-preview small{color:#666}
-#se-preview-text{margin:22px 0 14px}
+#se-preview-text{margin:12px 0 8px}
 #se-preview-line{margin:0 8px}

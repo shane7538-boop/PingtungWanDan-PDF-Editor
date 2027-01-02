@@ -99,6 +99,7 @@ app.whenReady().then(async () => {
     await sleep(200);
     if (process.env.STYLE_SHOT) { const img = await wc.capturePage();
       fs.writeFileSync(process.env.STYLE_SHOT, img.toPNG()); }
+    check('編輯視窗緊湊非寬版', await ev(`!document.querySelector('#modal').classList.contains('modal-wide') && document.querySelector('#modal').getBoundingClientRect().width < 700`));
     check('即時預覽字級', await ev(`document.querySelector('#se-preview-text').style.fontSize`) === '27.5px');
     await clickSel('#modal-ok');
     check('新增後七種且套用字級', await waitFor(
