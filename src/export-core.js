@@ -183,6 +183,16 @@
       (typeof require !== 'undefined' ? require('./callout-core.js') : null);
   }
   /* #489 線身回縮量（與畫面共用 callout-core 幾何） */
+  /* 標註/便籤文字跑出框線：存檔前依匯出字型量測自動長高框
+     （與畫面共用 callout-core fitTextBox，頂邊不動往下長） */
+  function fitAnnTextBox(ann, font) {
+    var CC = windowCalloutCore();
+    if (!CC || !CC.fitTextBox || !font) return;
+    CC.fitTextBox(ann, function (t, size) {
+      try { return font.widthOfTextAtSize(sanitizeText(t), size); }
+      catch (e) { return String(t).length * size; }
+    });
+  }
   function shaftTrim(style, lw, head) {
     var CC = windowCalloutCore();
     return CC && CC.arrowShaftTrim ? CC.arrowShaftTrim(style, lw, head) : 0;
@@ -585,6 +595,7 @@
         break;
       }
       case 'note': {
+        fitAnnTextBox(ann, font);
         if (ann.bg !== 'transparent' || borderHex(ann) || ann.borderColor !== 'none')
           page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h,
             color: ann.bg === 'transparent' ? undefined : hexToRgb(PDFLib, ann.bg || '#fff59d'),
@@ -630,6 +641,7 @@
       }
       case 'callout': {
         // #60 標註：引線折線+箭頭、雲朵/填滿/虛線樣式，存入 PDF 內容
+        fitAnnTextBox(ann, font);
         var CC = windowCalloutCore();
         var tp = ann.points && ann.points[0];
         if (tp && CC) {

@@ -218,7 +218,66 @@
        tip[1] - head * Math.sin(ang + Math.PI / 6)]
     ];
   }
+  /* 文字換行（與畫面 wrapCanvas / 匯出 wrapLines 同規則）：
+     Latin 詞整體換行、CJK 逐字可斷、超寬長詞逐字斷。
+     measure(text, size) 回傳寬度（pt）。 */
+  function wrapTextLines(text, size, maxWidth, measure) {
+    var lines = [];
+    String(text || '').split('\n').forEach(function (para) {
+      if (!para) { lines.push(''); return; }
+      var tokens = para.match(/[\p{L}\p{N}][\p{L}\p{N}._%+\/-]*|\s+|./gu) || [];
+      var line = '';
+      var push = function () { lines.push(line.replace(/\s+$/, '')); line = ''; };
+      tokens.forEach(function (tok) {
+        if (/^\s+$/.test(tok)) {
+          if (line && measure(line + ' ', size) <= maxWidth) line += ' ';
+          return;
+        }
+        if (measure(line + tok, size) <= maxWidth || !line) {
+          if (!line && measure(tok, size) > maxWidth) {
+            for (var i = 0; i < tok.length; i++) {
+              if (measure(line + tok[i], size) > maxWidth && line) push();
+              line += tok[i];
+            }
+          } else line += tok;
+        } else { push(); line = tok; }
+      });
+      if (line || !lines.length) lines.push(line.replace(/\s+$/, ''));
+    });
+    return lines;
+  }
+  /* 標註/便籤文字跑出框線修復：文字換行後行數×行高超過框高時，
+     框高自動長到裝得下（頂邊不動、往下長，箭頭引線連接點不跳；
+     PDF 座標 y 為底邊，故 y 同步下移）。只長不縮，使用者拉大
+     的框不被改小。畫面繪製與匯出存檔都呼叫，舊檔溢出、縮窄
+     寬度、放大字級、改行距後都會自動修正。回傳是否長高。 */
+  function fitTextBox(ann, measure) {
+    if (!ann || (ann.type !== 'callout' && ann.type !== 'note')) return false;
+    if (!ann.text || !(ann.w > 0) || typeof measure !== 'function') return false;
+    var size = ann.size || 12;
+    var padX = ann.type === 'callout' ? 8 : 6;
+    var padTop = ann.type === 'callout' ? 6 : 4;
+    /* 非矩形形狀（橢圓/雲朵/泡泡/爆炸框）邊緣內縮，文字區再收一點 */
+    var shape = ann.shape || (ann.cloud ? 'cloud' : 'rect');
+    if (ann.type === 'callout' &&
+        ['oval', 'cloud', 'thought', 'shout', 'speech'].indexOf(shape) >= 0) {
+      padX += Math.min(18, ann.w * 0.08);
+      padTop += 4;
+    }
+    var innerW = Math.max(10, ann.w - padX * 2);
+    var lines = wrapTextLines(ann.text, size, innerW, measure);
+    var lh = size * (ann.lineSpacing || ann.lineHeight || 1.35);
+    var needed = padTop + lines.length * lh + 6;
+    if (shape === 'speech' && ann.type === 'callout') needed /= 0.82;
+    if ((ann.h || 0) >= needed - 0.01) return false;
+    var top = (ann.y || 0) + (ann.h || 0);
+    ann.h = needed;
+    ann.y = top - needed;
+    if (ann.yTop != null) ann.yTop = top;
+    return true;
+  }
   var api = { STYLES: STYLES, styleByName: styleByName,
+    wrapTextLines: wrapTextLines, fitTextBox: fitTextBox,
     cloudPoints: cloudPoints, shapePoints: shapePoints, leaderPoints: leaderPoints,
     ARROW_STYLES: ARROW_STYLES, LEADER_STYLES: LEADER_STYLES, LEADER_SHAPES: LEADER_SHAPES,
     normalizeLeaderShape: normalizeLeaderShape,

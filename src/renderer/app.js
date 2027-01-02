@@ -3195,6 +3195,17 @@ function annFontCss(v) {
     : '"Microsoft JhengHei","Noto Sans TC",sans-serif';
 }
 function drawAnn(ctx, a) {
+  /* 標註/便籤文字跑出框線：繪製前依實際字型量測自動長高框
+     （舊檔溢出、縮窄、放大字級、改文字都修正；頂邊不動） */
+  if ((a.type === 'callout' || a.type === 'note') && window.CalloutCore &&
+      window.CalloutCore.fitTextBox) {
+    const sz = a.size || 12;
+    ctx.save();
+    ctx.font = (a.italic ? 'italic ' : '') + (a.bold ? 'bold ' : '') +
+      sz + 'px ' + annFontCss(a.fontFamily);
+    window.CalloutCore.fitTextBox(a, (t) => ctx.measureText(t).width);
+    ctx.restore();
+  }
   const rotRad = (curDims.rot || 0) * Math.PI / 180;
   ctx.save();
   if (a.blendMode && a.blendMode !== 'Normal')
