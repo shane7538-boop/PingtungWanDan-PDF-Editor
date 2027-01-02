@@ -24,7 +24,8 @@
 
 | 版本 | 說明 |
 | --- | --- |
-| **[v12.10.48（Latest）](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.48)** | 整合八支停 PR（#480、#481、#482、#483、#484、#485、#486、#487）：左側面板標題同步、測量單位切換與校準＋Shift 吸附鎖方向、浮水印即時預覽、檔名與狀態同步、圖章存檔後可整顆刪除、AI/Google/Microsoft Bing 翻譯選擇、縮圖右鍵擷取選取頁面開成新文件、表格整表移動與壓平表格辨認。詳見 [RELEASE-v12.10.48.md](docs/releases/RELEASE-v12.10.48.md) |
+| **[v12.10.49（Latest）](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.49)** | 整合五支停 PR（#492、#493、#494、#495、#496）：圖片刪除無殘影＋右側 AI/屬性面板並排或切換不重疊、AI 模型翻譯未啟動 llama.cpp 先停止並跳「我的模型」、CAD 非作用版面內容正確讀取（多頁籤後段不再空白）、Shift 拖移同一次拖曳可切換鎖定軸向、箭頭線身回縮不凸出尖端＋線寬支援 0.1 起。詳見 [RELEASE-v12.10.49.md](docs/releases/RELEASE-v12.10.49.md) |
+| **[v12.10.48](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.48)** | 整合八支停 PR（#480、#481、#482、#483、#484、#485、#486、#487）：左側面板標題同步、測量單位切換與校準＋Shift 吸附鎖方向、浮水印即時預覽、檔名與狀態同步、圖章存檔後可整顆刪除、AI/Google/Microsoft Bing 翻譯選擇、縮圖右鍵擷取選取頁面開成新文件、表格整表移動與壓平表格辨認。詳見 [RELEASE-v12.10.48.md](docs/releases/RELEASE-v12.10.48.md) |
 | **[v12.10.47](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.47)** | 整合五支停 PR（#463、#467、#468、#469、#471）：連續新增空白頁即時顯示＋Ctrl+X 剪下＋圖片拖到上下頁＋縮圖依大小並列、DWG 全部頁籤可勾選轉換、頁首頁尾與頁碼重新設計（六格代碼／範本／Bates／即時預覽）、線條滑鼠圈選多選＋多選移動無殘影、AI 對話泡泡連結可點圖片顯示＋貼上文字翻譯＋原始語言自動偵測＋⇄ 雙向切換＋AI/Google 翻譯選擇。詳見 [RELEASE-v12.10.47.md](docs/releases/RELEASE-v12.10.47.md) |
 | **[v12.10.46](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.46)** | 整合四支停 PR（#452、#454、#456、#458）：移動既有圖片旁邊文字不模糊、AI 結果面板放大左右分欄字體維持一般大小、DWG/DXF 圖塊展開＋轉 PDF 圖面置中字級真比例＋PDF 轉 DWG 錯誤訊息不再空白、加密檔無損解密保留書籤表單附件＋最佳化深入 Form XObject 圖片。詳見 [RELEASE-v12.10.46.md](docs/releases/RELEASE-v12.10.46.md) |
 | **[v12.10.45]**(https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.45)** | 整合全部停住批次（#427＋修復 patch、#429、#431、#432、#437、#439、#440、#442、#443、#446、#448、#450）：增量儲存／最佳化／視覺比對／交錯空白頁／角度半徑測量／重新著色（八項複驗問題已修）、縮放不裁切＋分割連續不全白、線條交叉不斷＋多選整組移動＋移動後可再選取、Tauri 路徑守衛、DXF 文字完整轉換、記住上次樣式跨重開、模型推薦四軸評分（搜尋量化版本評分）、Word 式表格、API 金鑰加密儲存／更新驗證／移除 xlsx、加速速度驗證。詳見 [RELEASE-v12.10.45.md](docs/releases/RELEASE-v12.10.45.md) |
@@ -111,7 +112,7 @@
 以 193 項功能對照表逐列重數計（v12.10.5）：**完成 129 · 部分完成 55 · 未完成 1 · 不做 5 · 無法等效 3**（完成率 67%，完成＋部分 95%）。
 落差在深度與操作習慣，逐項限制都寫在對照表內，不放假按鈕、不灌水數字。
 
-近期版本重點（完整紀錄見各版 `RELEASE-v*.md`）：
+近期版本重點（完整紀錄見各版 `docs/releases/RELEASE-v*.md`）：
 
 - **v12.10.7–v12.10.10** — 列印預覽修正、圖示大小與多國語言、模型自行挑選＋建議標註、書籤全選、AI 智能書籤大綱子層、語言／顯示模式／翻譯語種修復、改名屏東萬丹PDF編輯器（PWD-Editor）
 - **v12.10.x** — 書籤複選、瀏覽四模式、標註漫畫樣式、貼上剪貼簿、全功能嚴肅測試修復
@@ -142,6 +143,43 @@ npm test                               # Node 核心測試
 npm run test:ui                        # UI 模擬真實輸入測試（Linux 加 xvfb-run）
 npm run build:win:electron-dev         # Electron 開發備援打包（未對外發版，勿散布）
 ```
+
+## 在 Windows 本地編譯（Tauri 正式版）
+
+不想下載未簽章的執行檔、或想自己改程式碼，可以在自己的 Windows 電腦上編譯。本地編譯出的執行檔沒有「從網路下載」的標記，在自己電腦上首次執行通常不會跳 SmartScreen 警告（防毒即時掃描仍會掃；若把成品上傳再下載、或傳給別人下載，警告會回來。要讓所有下載者都不跳警告，需要程式碼簽章憑證）。
+
+### 先安裝工具
+
+1. [Node.js 18+](https://nodejs.org/)（含 npm）
+2. [Rust](https://rustup.rs/)（安裝時選預設的 MSVC 工具鏈）
+3. [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)，安裝時勾選「使用 C++ 的桌面開發」工作負載
+4. WebView2 Runtime：Windows 11 內建；Windows 10 若沒有，請從 [Microsoft 官網](https://developer.microsoft.com/microsoft-edge/webview2/) 安裝
+
+也可以用 winget 一次裝好前三項（Build Tools 安裝後仍要在安裝程式裡確認 C++ 工作負載有勾選）：
+
+```powershell
+winget install OpenJS.NodeJS.LTS
+winget install Rustlang.Rustup
+winget install Microsoft.VisualStudio.2022.BuildTools
+```
+
+### 編譯步驟
+
+```powershell
+git clone https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor.git
+cd PingtungWanDan-PDF-Editor
+npm install                            # 安裝相依套件
+node scripts/download-assets.js        # 下載字型（未隨 repo 附帶）
+node scripts/fetch-llama-server.js     # 取得內建 llama.cpp（repo 不含二進位）
+npm run tauri:build                    # 編譯 Tauri 正式版（會自動準備前端）
+```
+
+編譯完成後：
+
+- 執行檔在 `src-tauri\target\release\`（`.exe`，可直接執行）
+- 安裝包在 `src-tauri\target\release\bundle\`（`nsis` 與 `msi`）
+
+第一次編譯要下載與編譯 Rust 相依套件，會花比較久；之後增量編譯就快很多。開發模式（改完即時預覽）用 `npm run tauri:dev`。
 
 ## 已知限制
 
