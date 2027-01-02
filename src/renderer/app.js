@@ -1604,7 +1604,7 @@ async function altCreateAnn(pageIdx, kind, data) {
       dashed: cst.dashed, shape: cst.shape, borderStyle: cst.borderStyle, lineWidthMul: cst.lineWidthMul, textColor: o.textColor || cst.textColor, styleName: cst.name, lineWidth: o.lineWidth, size: o.textColor ? o.size : 12,
       fontFamily: o.fontFamily || undefined, bgColor: o.bgColor || undefined,
       bold: o.bold, italic: o.italic, underline: o.underline,
-      arrowStyle: window.CalloutCore.isNoLeaderShape(cst.shape) ? 'none' : calloutArrowStyle, arrowSize: calloutArrowSize,
+      arrowStyle: window.CalloutCore.isNoLeaderShape(cst.shape) ? 'none' : calloutArrowStyle, arrowSize: calloutArrowSize, indicator: window.CalloutCore.defaultIndicator(cst.shape),
       leaderStyle: calloutLeaderStyle, leaderShape: calloutLeaderShape }, pageIdx);
     inlineEditAnn(pageIdx, created, data.ctx || {});
     return created;
@@ -3095,7 +3095,7 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
           color: cst.color, borderColor: cst.color, fill: cst.fill, cloud: cst.cloud, dashed: cst.dashed,
           shape: cst.shape, borderStyle: cst.borderStyle, lineWidthMul: cst.lineWidthMul, textColor: cst.textColor,
           styleName: cst.name, lineWidth: o.lineWidth, size: 12,
-          arrowStyle: window.CalloutCore.isNoLeaderShape(cst.shape) ? 'none' : calloutArrowStyle, arrowSize: calloutArrowSize,
+          arrowStyle: window.CalloutCore.isNoLeaderShape(cst.shape) ? 'none' : calloutArrowStyle, arrowSize: calloutArrowSize, indicator: window.CalloutCore.defaultIndicator(cst.shape),
           leaderStyle: calloutLeaderStyle, leaderShape: calloutLeaderShape };
       }
       else if (drag.tool === 'table') {
@@ -3275,7 +3275,7 @@ function drawSecondPageAnns(pg, vs, cssW, cssH, dpr) {
       a.points.forEach((pt, i) => i ? ctx.lineTo(X(pt[0]), Y(pt[1])) : ctx.moveTo(X(pt[0]), Y(pt[1])));
       if (a.type === 'polygon') ctx.closePath();
       ctx.stroke();
-    } else if (isSpeechAnn(a) && window.CalloutCore) {
+    } else if (isSpeechAnn(a) && window.CalloutCore && window.CalloutCore.indicatorOf(a) === 'tail') {
       /* #510 縮圖/右頁簡化繪製同樣一體尖尾、文字置中 */
       const pts = window.CalloutCore.shapePoints(a.x, a.y, a.w, a.h, 'speech',
         a.points && a.points[0]);
@@ -4240,15 +4240,35 @@ function drawAnn(ctx, a) {
           const v3 = pdfToView(lp[lp.length-1][0], lp[lp.length-1][1]);
           arrowHead(v3, Math.atan2(v3[1] - v2[1], v3[0] - v2[0]), 'solid');
         }
-      } else if ((!window.CalloutCore || window.CalloutCore.hasLeader(a)) && a.points && a.points[0]) lineSeg(a.points[0], [a.x, a.y + a.h / 2]);
+      } else if (!window.CalloutCore && a.points && a.points[0]) lineSeg(a.points[0], [a.x, a.y + a.h / 2]);
       const fill = a.bg === 'transparent' ? null
         : a.bg ? a.bg : (a.fill !== undefined ? a.fill : (st && st.fill));
       const cloud = a.cloud !== undefined ? a.cloud : (st && st.cloud);
       const dashed = a.dashed !== undefined ? a.dashed : (st && st.dashed);
       const shape = shape0;
+      const ind = window.CalloutCore && window.CalloutCore.indicatorOf
+        ? window.CalloutCore.indicatorOf(a) : 'arrow';
+      /* 指示器尖尾（非漫畫形狀）/小圓尾：先畫，本體後畫蓋住基部 */
+      if (window.CalloutCore && a.points && a.points[0] && ind === 'tail' && shape !== 'speech') {
+        const tri = window.CalloutCore.tailTriangle(a, a.points[0]);
+        const triFill = a.bg === 'transparent' ? null
+          : a.bg ? a.bg : (a.fill !== undefined ? a.fill : (st && st.fill)) || '#ffffff';
+        if (triFill) { ctx.fillStyle = triFill; poly(tri, true, 0.85); }
+        if (a.borderColor !== 'none') { ctx.strokeStyle = col;
+          ctx.lineWidth = (a.lineWidth || 2) * scale; poly(tri, false); }
+      }
+      if (window.CalloutCore && a.points && a.points[0] && ind === 'circles') {
+        window.CalloutCore.circleTail(a, a.points[0]).forEach(c => {
+          const v = pdfToView(c.x, c.y);
+          ctx.beginPath(); ctx.arc(v[0], v[1], c.r * scale, 0, Math.PI * 2);
+          ctx.fillStyle = '#ffffff'; ctx.fill();
+          if (a.borderColor !== 'none') { ctx.strokeStyle = col;
+            ctx.lineWidth = (a.lineWidth || 2) * scale; ctx.stroke(); }
+        });
+      }
       const borderPts = window.CalloutCore
         ? window.CalloutCore.shapePoints(a.x, a.y, a.w, a.h, shape,
-            a.points && a.points[0]) : rectPts();
+            ind === 'tail' ? a.points && a.points[0] : null) : rectPts();
       if (fill) { ctx.fillStyle = fill; poly(borderPts, true, 0.85); }
       else if (a.bg !== 'transparent') { ctx.fillStyle = '#ffffff'; poly(borderPts, true, 1); }
       if (a.borderColor !== 'none') {
@@ -5803,11 +5823,20 @@ function updateProps() {
           '<input id="prop-fill-opacity" type="range" min="0" max="100" value="' + Math.round((a.fillOpacity == null ? 0.5 : a.fillOpacity) * 100) + '">',
           '<input id="prop-fill-opacity-num" type="number" min="0" max="100" value="' + Math.round((a.fillOpacity == null ? 0.5 : a.fillOpacity) * 100) + '" title="填滿不透明度 %（可自訂）">'))
       : '');
-  const arrowRows =
-    (isSpeechAnn(a)
-      ? prow('尖尾', '<span class="hint">拖曳尖端把手拉伸縮短、任意換方向方位</span>')
-      : a.type === 'callout' && window.CalloutCore && !window.CalloutCore.hasLeader(a)
-      ? prow('引線', '<span class="hint">此形狀不需引線箭頭，文字置中</span>')
+  const indRow = a.type === 'callout' && window.CalloutCore
+    ? prow('指示器', '<div class="props-indicator">' +
+        window.CalloutCore.INDICATORS.map(o =>
+          '<button type="button" class="prop-indicator' +
+          (window.CalloutCore.indicatorOf(a) === o.value ? ' sel' : '') +
+          '" data-indicator="' + o.value + '" title="' + o.hint + '">' +
+          o.label + (window.CalloutCore.indicatorOf(a) === o.value ? ' ✓' : '') +
+          '</button>').join('') + '</div>')
+    : '';
+  const arrowRows = indRow +
+    (a.type === 'callout' && window.CalloutCore && window.CalloutCore.indicatorOf(a) !== 'arrow'
+      ? prow('指示', '<span class="hint">' +
+          (window.CalloutCore.indicatorOf(a) === 'none' ? '只有文字框'
+            : '拖曳尖端把手拉伸縮短、任意換方向方位') + '</span>')
       : ['arrow', 'callout'].includes(a.type)
       ? prow(a.type === 'arrow' ? '終點箭頭' : '箭頭樣式',
           '<select id="prop-arrow-style" title="箭頭樣式（隨選即時生效）">' +
@@ -6074,6 +6103,15 @@ function updateProps() {
     if (teEd2 && teEd2.draftAnn && teEd2.draftAnn.id === a.id &&
         teEd2.syncFromDraft) teEd2.syncFromDraft(e);
   };
+  document.querySelectorAll('.prop-indicator').forEach(btn =>
+    btn.addEventListener('click', () => {
+      pushHistory();
+      a.indicator = btn.dataset.indicator;
+      if (!a.points || !a.points[0]) a.points = [[a.x - 40, a.y + a.h / 2]];
+      drawOverlay(); buildAnnotList();
+      if (viewMode !== 'single') renderSecondPage();
+      updateProps();
+    }));
   if ($('#prop-bg')) $('#prop-bg').addEventListener('input', () => { a._bgTouched = true; });
   body.querySelectorAll('input,select,textarea').forEach(el => {
     el.addEventListener('input', applyPropsNow);
@@ -6091,6 +6129,15 @@ function updateProps() {
   syncPair('#prop-opacity', '#prop-opacity-num');
   syncPair('#prop-lw-range', '#prop-lw', true);
   syncPair('#prop-fill-opacity', '#prop-fill-opacity-num');
+  document.querySelectorAll('.prop-indicator').forEach(btn =>
+    btn.addEventListener('click', () => {
+      pushHistory();
+      a.indicator = btn.dataset.indicator;
+      if (!a.points || !a.points[0]) a.points = [[a.x - 40, a.y + a.h / 2]];
+      drawOverlay(); buildAnnotList();
+      if (viewMode !== 'single') renderSecondPage();
+      updateProps();
+    }));
   if ($('#prop-bg')) $('#prop-bg').addEventListener('input', () => { a._bgTouched = true; });
   if ($('#prop-bg-clear')) $('#prop-bg-clear').addEventListener('click', () => { pushHistory(); a.bg = 'transparent'; if (a.type === 'callout') a.fill = null; a._bgTouched = false; drawOverlay(); if (viewMode !== 'single') renderSecondPage();
     const teEd3 = window.TextEdit && window.TextEdit.editor;
@@ -7569,7 +7616,7 @@ function bindOverlay() {
         color: cst.color, borderColor: cst.color, fill: cst.fill, cloud: cst.cloud, dashed: cst.dashed,
         shape: cst.shape, borderStyle: cst.borderStyle, lineWidthMul: cst.lineWidthMul, textColor: cst.textColor,
         styleName: cst.name, lineWidth: o.lineWidth, size: 12,
-        arrowStyle: window.CalloutCore.isNoLeaderShape(cst.shape) ? 'none' : calloutArrowStyle, arrowSize: calloutArrowSize,
+        arrowStyle: window.CalloutCore.isNoLeaderShape(cst.shape) ? 'none' : calloutArrowStyle, arrowSize: calloutArrowSize, indicator: window.CalloutCore.defaultIndicator(cst.shape),
         leaderStyle: calloutLeaderStyle, leaderShape: calloutLeaderShape };
       drawOverlay();
     } else if (drag.kind === 'line') {
@@ -9901,7 +9948,7 @@ async function calloutStylesFlow() {
         pushHistory();
         sel.styleName = st.name; sel.color = st.color; if (sel.borderColor !== 'none') sel.borderColor = st.color; sel.fill = st.fill;
         sel.cloud = st.cloud; sel.dashed = st.dashed; sel.shape = st.shape; sel.borderStyle = st.borderStyle; sel.lineWidthMul = st.lineWidthMul; sel.textColor = st.textColor;
-        sel.arrowStyle = window.CalloutCore.isNoLeaderShape(st.shape) ? 'none' : calloutArrowStyle; sel.arrowSize = calloutArrowSize;
+        sel.arrowStyle = window.CalloutCore.isNoLeaderShape(st.shape) ? 'none' : calloutArrowStyle; sel.arrowSize = calloutArrowSize; sel.indicator = window.CalloutCore.defaultIndicator(st.shape);
         sel.leaderStyle = calloutLeaderStyle; sel.leaderShape = calloutLeaderShape;
         drawOverlay(); updateProps();
         status('已套用標註樣式：' + st.name);

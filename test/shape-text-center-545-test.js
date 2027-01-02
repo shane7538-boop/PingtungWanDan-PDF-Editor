@@ -46,7 +46,7 @@ const exp = fs.readFileSync(path.join(ROOT,'src/export-core.js'),'utf8');
 const ie = fs.readFileSync(path.join(ROOT,'src/renderer/image-editor.js'),'utf8');
 check('主畫面/匯出/圖片編輯器都擋無引線形狀',
   app.includes('hasLeader(a)') &&
-  exp.includes('isNoLeaderShape(annShape0)') &&
+  exp.includes('indicatorOf(ann)') &&
   ie.includes('isNoLeaderShape(st.shape)'));
 async function buildWith(anns) {
   const doc = await PDFLib.PDFDocument.create();
