@@ -441,7 +441,49 @@
     if (props.hidden || aiDock.hidden) {
       props.classList.remove('panel-yielded', 'props-beside-ai');
       aiDock.classList.remove('panel-yielded');
-      props.style.right = '';
+      if (props.classList.contains('props-pinned')) props.style.right = '';
+      else if (window.__propsWin) window.__propsWin.apply();
+      return;
+    }
+    /* #499 浮動屬性視窗位置由使用者擺放，不左移並排也不暫藏（z70 在
+       AI 之上，可自行拖開）；釘選停靠與 AI 同為版面欄，寬度不夠
+       留 200px PDF 時改切換顯示（後開/後操作優先）。 */
+    if (props.classList.contains('props-floating')) {
+      /* 未手動擺放過：維持 #490 並排（左移貼 AI 左側、不改記住位置），
+         放不下改切換；手動拖移／拉伸擺放過就尊重使用者位置不移。 */
+      const placed = window.__propsWin && window.__propsWin.state().placed;
+      props.classList.remove('panel-yielded', 'props-beside-ai');
+      aiDock.classList.remove('panel-yielded');
+      if (placed) return;
+      if (window.__propsWin) window.__propsWin.apply();
+      const mainR1 = main.getBoundingClientRect();
+      const aiR1 = aiDock.getBoundingClientRect();
+      const propsR1 = props.getBoundingClientRect();
+      const overlap1 = propsR1.left < aiR1.right - 1 && aiR1.left < propsR1.right - 1 &&
+        propsR1.top < aiR1.bottom - 1 && aiR1.top < propsR1.bottom - 1;
+      if (!overlap1) return;
+      const shifted1 = aiR1.left - propsR1.width;
+      if (shifted1 >= sidebar.getBoundingClientRect().right + 200) {
+        props.style.left = Math.round(shifted1 - mainR1.left) + 'px';
+        props.classList.add('props-beside-ai');
+        return;
+      }
+      const winner1 = lastRightPanel || 'props';
+      (winner1 === 'props' ? aiDock : props).classList.add('panel-yielded');
+      return;
+    }
+    if (props.classList.contains('props-pinned')) {
+      const mainR0 = main.getBoundingClientRect();
+      const aiR0 = aiDock.getBoundingClientRect();
+      const propsR0 = props.getBoundingClientRect();
+      const room = mainR0.width - sidebar.getBoundingClientRect().width -
+        aiR0.width - propsR0.width;
+      props.classList.remove('panel-yielded', 'props-beside-ai');
+      aiDock.classList.remove('panel-yielded');
+      if (room < 200) {
+        const winner0 = lastRightPanel || 'props';
+        (winner0 === 'props' ? aiDock : props).classList.add('panel-yielded');
+      }
       return;
     }
     /* 先解除暫藏再量測（暫藏元素 rect 為 0）；同幀內完成、不閃爍 */
@@ -967,6 +1009,224 @@
   const ribbonFind = $('#ribbon-find');
   if (ribbonFind) ribbonFind.addEventListener('click', openFind);
 
+  /* #499 所有屬性視窗浮動／釘住（wang 確認設計圖後實作）：同一個
+     #props 外框換內容（文字／圖片／形狀線條箭頭／便籤標註圖章／
+     表格／表單／螢光底線／測量／連結／條碼／遮蔽／附件／簽名皆走
+     updateProps 進同一面板）。未釘選＝浮動視窗，拖標題列移動、
+     四邊四角拉伸、不擠壓頁面，取消選取收合成右緣「屬性」標籤，
+     滑過或點標籤浮出；釘選＝停靠右側全高、頁面讓位。位置、大小、
+     釘住狀態記住（localStorage），換選取與重開文件一致。 */
+  const propsEl = $('#props');
+  const propsTab = $('#props-tab');
+  const propsPinBtn = $('#props-pin');
+  const PROPS_MIN_W = 300, PROPS_MAX_W = 560, PROPS_MIN_H = 240;
+  let propsWin = { pinned: false, x: null, y: 18, w: 340, h: 620, placed: false };
+  try {
+    const raw = JSON.parse(localStorage.getItem('propsWindow499') || 'null');
+    if (raw && typeof raw === 'object') {
+      propsWin.pinned = !!raw.pinned;
+      if (isFinite(raw.x)) propsWin.x = raw.x;
+      if (isFinite(raw.y)) propsWin.y = raw.y;
+      if (isFinite(raw.w)) propsWin.w = Math.max(PROPS_MIN_W, Math.min(PROPS_MAX_W, raw.w));
+      if (isFinite(raw.h)) propsWin.h = Math.max(PROPS_MIN_H, raw.h);
+      propsWin.placed = !!raw.placed;
+    }
+  } catch (e) { /* 讀不到就用預設浮動 */ }
+  let propsEverShown = false;
+  let propsClosedByUser = false;
+  let propsPeek = false; /* 滑過收合標籤暫時浮出，移開再收合 */
+  function savePropsWin() {
+    try { localStorage.setItem('propsWindow499', JSON.stringify(propsWin)); }
+    catch (e) { /* 存不了不擋操作 */ }
+  }
+  function clampPropsWin() {
+    const main = $('#main');
+    if (!main) return;
+    const mw = main.clientWidth, mh = main.clientHeight;
+    propsWin.w = Math.max(PROPS_MIN_W, Math.min(PROPS_MAX_W, Math.min(propsWin.w, Math.max(PROPS_MIN_W, mw - 16))));
+    if (propsWin.h != null) propsWin.h = Math.max(PROPS_MIN_H, Math.min(propsWin.h, Math.max(PROPS_MIN_H, mh - 16)));
+    if (propsWin.x == null || !propsWin.placed) propsWin.x = Math.max(8, mw - propsWin.w - 18);
+    propsWin.x = Math.max(0, Math.min(propsWin.x, Math.max(0, mw - 80)));
+    propsWin.y = Math.max(0, Math.min(propsWin.y == null ? 18 : propsWin.y, Math.max(0, mh - 60)));
+  }
+  function applyPropsWin() {
+    if (!propsEl) return;
+    clampPropsWin();
+    propsEl.classList.toggle('props-pinned', propsWin.pinned);
+    propsEl.classList.toggle('props-floating', !propsWin.pinned);
+    propsEl.style.width = propsWin.w + 'px';
+    if (propsWin.pinned) {
+      propsEl.style.left = ''; propsEl.style.top = '';
+      propsEl.style.right = ''; propsEl.style.height = '';
+      if (propsTab) propsTab.hidden = true;
+    } else {
+      propsEl.style.left = propsWin.x + 'px';
+      propsEl.style.top = propsWin.y + 'px';
+      propsEl.style.right = 'auto';
+      propsEl.style.height = propsWin.h == null ? '' : propsWin.h + 'px';
+    }
+    if (propsPinBtn) {
+      propsPinBtn.classList.toggle('active', propsWin.pinned);
+      propsPinBtn.setAttribute('aria-pressed', propsWin.pinned ? 'true' : 'false');
+      propsPinBtn.title = propsWin.pinned
+        ? '取消釘選（回到浮動視窗）' : '釘選屬性視窗（停靠右側）';
+    }
+  }
+  function syncPropsTab() {
+    if (!propsTab || !propsEl) return;
+    /* 滑過標籤暫時浮出（peek）期間標籤保持可見可點：浮出視窗在預設
+       右側位置會蓋住標籤原位置，若同時藏標籤，「點標籤固定浮出」
+       就點不到（點擊落在視窗外，移開進出視窗仍收合）。點標籤或
+       在視窗內操作後 peek 解除，標籤才隱藏。 */
+    const peekTab = propsPeek && !propsWin.pinned && !propsEl.hidden;
+    propsTab.hidden = !(peekTab || (propsEl.hidden && !propsWin.pinned &&
+      propsEverShown && !propsClosedByUser));
+  }
+  function setPropsPinned(pinned, announce) {
+    propsWin.pinned = !!pinned;
+    propsPeek = false;
+    savePropsWin(); applyPropsWin(); syncPropsTab();
+    layoutRightPanels();
+    if (announce && B()) B().status(propsWin.pinned
+      ? '屬性視窗已釘選停靠右側，頁面自動讓位；再點釘子回到浮動'
+      : '屬性視窗未釘選：浮動顯示不擠壓頁面，點頁面取消選取自動收合；位置與大小會記住');
+  }
+  if (propsPinBtn) propsPinBtn.addEventListener('click', () => setPropsPinned(!propsWin.pinned, true));
+  /* 拖標題列移動；釘選時拖出一段距離＝撕下成浮動（同 AI 面板） */
+  const propsHead = $('#props-head');
+  if (propsHead) propsHead.addEventListener('mousedown', (e) => {
+    if (e.button !== 0 || e.target.closest('button')) return;
+    const main = $('#main'); if (!main) return;
+    const mr = main.getBoundingClientRect();
+    const pr = propsEl.getBoundingClientRect();
+    const startX = e.clientX, startY = e.clientY;
+    const offX = e.clientX - pr.left, offY = e.clientY - pr.top;
+    let torn = !propsWin.pinned;
+    let moved = false;
+    const move = (ev) => {
+      /* 只點標題列沒拖不算手動擺放：真的拖出一段距離才標記 placed，
+         否則之後開 AI 面板不再自動並排、視窗直接蓋住 AI。 */
+      if (torn && !moved) {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 4) return;
+        moved = true;
+        propsWin.placed = true;
+      }
+      if (!torn) {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 6) return;
+        torn = true;
+        moved = true;
+        propsWin.placed = true;
+        propsWin.pinned = false;
+        propsWin.x = pr.left - mr.left; propsWin.y = pr.top - mr.top;
+        if (propsWin.h == null) propsWin.h = Math.min(pr.height, Math.max(PROPS_MIN_H, mr.height - 36));
+        applyPropsWin();
+      }
+      propsWin.x = ev.clientX - mr.left - offX;
+      propsWin.y = ev.clientY - mr.top - offY;
+      clampPropsWin(); applyPropsWin();
+    };
+    const up = () => {
+      document.removeEventListener('mousemove', move);
+      document.removeEventListener('mouseup', up);
+      if (moved) { savePropsWin(); layoutRightPanels(); }
+    };
+    document.addEventListener('mousemove', move);
+    document.addEventListener('mouseup', up);
+    e.preventDefault();
+  });
+  /* 四邊四角拉伸（浮動時） */
+  if (propsEl) ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'].forEach((dir) => {
+    const h = document.createElement('div');
+    h.className = 'props-win-resize props-win-resize-' + dir;
+    h.dataset.dir = dir;
+    propsEl.appendChild(h);
+    h.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || propsWin.pinned) return;
+      const main = $('#main'); if (!main) return;
+      const mr = main.getBoundingClientRect();
+      const pr = propsEl.getBoundingClientRect();
+      const sx = e.clientX, sy = e.clientY;
+      const x0 = pr.left - mr.left, y0 = pr.top - mr.top, w0 = pr.width, h0 = pr.height;
+      let moved = false;
+      const move = (ev) => {
+        const dx = ev.clientX - sx, dy = ev.clientY - sy;
+        if (!moved && Math.hypot(dx, dy) < 3) return; /* 只點邊角沒拉不算擺放 */
+        moved = true;
+        let x = x0, y = y0, w = w0, hh = h0;
+        if (dir.includes('e')) w = w0 + dx;
+        if (dir.includes('s')) hh = h0 + dy;
+        if (dir.includes('w')) { w = w0 - dx; x = x0 + dx; }
+        if (dir.includes('n')) { hh = h0 - dy; y = y0 + dy; }
+        w = Math.max(PROPS_MIN_W, Math.min(PROPS_MAX_W, w));
+        if (dir.includes('w')) x = x0 + (w0 - w);
+        hh = Math.max(PROPS_MIN_H, Math.min(Math.max(PROPS_MIN_H, mr.height - 16), hh));
+        if (dir.includes('n')) y = y0 + (h0 - hh);
+        propsWin.x = x; propsWin.y = y; propsWin.w = w; propsWin.h = hh;
+        clampPropsWin(); applyPropsWin();
+      };
+      const up = () => {
+        document.removeEventListener('mousemove', move);
+        document.removeEventListener('mouseup', up);
+        if (!moved) return;
+        if (dir !== 'w' && dir !== 'e') propsWin.placed = true;
+        savePropsWin(); layoutRightPanels();
+      };
+      document.addEventListener('mousemove', move);
+      document.addEventListener('mouseup', up);
+      e.preventDefault(); e.stopPropagation();
+    });
+  });
+  /* 收合標籤：滑過暫時浮出、點一下固定浮出，移開（暫時）再收合 */
+  if (propsTab) {
+    propsTab.addEventListener('mouseenter', () => {
+      if (!propsEl.hidden) return;
+      propsPeek = true; propsClosedByUser = false;
+      propsEl.hidden = false; applyPropsWin(); syncPropsTab();
+    });
+    propsTab.addEventListener('click', () => {
+      propsPeek = false; propsClosedByUser = false;
+      propsEl.hidden = false; applyPropsWin(); syncPropsTab();
+      layoutRightPanels(); /* 已浮出時點標籤 hidden 不變、observer 不觸發，補並排 */
+    });
+  }
+  if (propsEl) propsEl.addEventListener('mouseleave', () => {
+    if (!propsPeek || propsWin.pinned) return;
+    const sel = B() && B().selectedId != null;
+    if (sel) { propsPeek = false; syncPropsTab(); return; }
+    propsPeek = false;
+    propsEl.hidden = true;
+  });
+  /* peek 浮出後在視窗內按下操作＝固定浮出，不因移開收合打斷編輯 */
+  if (propsEl) propsEl.addEventListener('mousedown', () => {
+    if (!propsPeek) return;
+    propsPeek = false; syncPropsTab();
+  });
+  /* 顯示／隱藏同步：取消選取（updateProps 藏面板）未釘選就收合成標籤；
+     使用者按 ✕／再點屬性圖示關閉則不留標籤，直到下次選取再出現。 */
+  if (propsEl) new MutationObserver(() => {
+    if (!propsEl.hidden) {
+      propsEverShown = true;
+      propsClosedByUser = false;
+      applyPropsWin();
+      /* 顯示後補右側面板並排：先註冊的 layout observer 先跑、把未擺放
+         視窗左移貼 AI 左側，接著這裡 applyPropsWin 會把 left 寫回預設
+         右側蓋住 AI（真實滑鼠選取靠 pointerdown 的延遲啟用救回，
+         註解清單／鍵盤等非頁面指標選取就直接重疊）。apply 後再排一次。 */
+      layoutRightPanels();
+    }
+    syncPropsTab();
+  }).observe(propsEl, { attributes: true, attributeFilter: ['hidden'] });
+  window.addEventListener('resize', () => { applyPropsWin(); syncPropsTab(); layoutRightPanels(); });
+  applyPropsWin();
+  window.__propsWin = {
+    state: () => ({ pinned: propsWin.pinned, x: propsWin.x, y: propsWin.y,
+      w: propsWin.w, h: propsWin.h, placed: !!propsWin.placed, tabHidden: !propsTab || propsTab.hidden,
+      floating: propsEl.classList.contains('props-floating') }),
+    setPinned: (p) => setPropsPinned(p, false),
+    closeByUser: () => { propsClosedByUser = true; propsPeek = false; syncPropsTab(); },
+    apply: applyPropsWin,
+  };
+
   function dragResize(handle, onMove) {
     handle.addEventListener('mousedown', (e) => {
       e.preventDefault();
@@ -985,18 +1245,24 @@
   });
   dragResize($('#props-resize'), (ev) => {
     const props = $('#props');
-    const w = Math.max(300, Math.min(560, props.getBoundingClientRect().right - ev.clientX));
-    props.style.width = w + 'px';
+    const right = props.getBoundingClientRect().right;
+    const w = Math.max(300, Math.min(560, right - ev.clientX));
+    propsWin.w = w;
+    if (!propsWin.pinned && propsWin.placed) {
+      const mr = $('#main').getBoundingClientRect();
+      propsWin.x = right - w - mr.left;
+    }
+    applyPropsWin(); savePropsWin();
     layoutRightPanels(); /* #490 拉寬後放不下並排就改切換 */
   });
-  $('#props-close').addEventListener('click', () => { $('#props').hidden = true; syncSideRailAria(); });
+  $('#props-close').addEventListener('click', () => { window.__propsWin.closeByUser(); $('#props').hidden = true; syncSideRailAria(); });
   $('#rail-props').addEventListener('click', () => {
     /* #490 窄視窗暫藏中：點屬性圖示是切回顯示，不是關閉 */
     if ($('#props').classList.contains('panel-yielded')) {
       activateRightPanel('props'); return;
     }
     /* 左側欄同規則：屬性窗格開著再點一次就關閉 */
-    if (!$('#props').hidden) { $('#props').hidden = true; syncSideRailAria(); return; }
+    if (!$('#props').hidden) { window.__propsWin.closeByUser(); $('#props').hidden = true; syncSideRailAria(); return; }
     if (B() && B().selectedId != null) B().updateProps();
     else if (B()) B().status('先用「選取」點一個註解或欄位，屬性窗格會顯示在右側');
     setTimeout(syncSideRailAria, 0);
@@ -1009,8 +1275,14 @@
     ['fmt-fill-color', 'opt-fill-color'], ['fmt-fill-opacity', 'opt-fill-opacity'],
     ['fmt-fill-opacity-num', 'opt-fill-opacity-num'],
     ['fmt-arrow-style', 'opt-arrow-style']];
+  /* #497 線寬欄位互相同步時先格式化，不把浮點長小數抄到另一欄 */
+  const LW_IDS = ['fmt-linewidth', 'opt-linewidth',
+    'fmt-linewidth-range', 'opt-linewidth-range'];
   const copyCtl = (from, to) => {
     if (from.type === 'checkbox') to.checked = from.checked;
+    else if (LW_IDS.includes(to.id) && window.CalloutCore &&
+        isFinite(parseFloat(from.value)))
+      to.value = window.CalloutCore.formatDecimal(from.value);
     else to.value = from.value;
   };
   const syncFmtFill = () => {
@@ -1038,8 +1310,25 @@
    ['fmt-fill-opacity', 'fmt-fill-opacity-num']].forEach(([r, n]) => {
     const re = document.getElementById(r), ne = document.getElementById(n);
     if (!re || !ne) return;
-    re.addEventListener('input', () => { ne.value = re.value; });
-    ne.addEventListener('input', () => { re.value = ne.value; });
+    /* #497 格式列線寬滑桿/數值同步時一併同步工具列兩欄（四欄一致） */
+    const syncOpt = v => {
+      if (r !== 'fmt-linewidth-range' || !window.CalloutCore) return;
+      ['opt-linewidth', 'opt-linewidth-range'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.value = window.CalloutCore.formatDecimal(v);
+      });
+    };
+    re.addEventListener('input', () => {
+      ne.value = window.CalloutCore && r === 'fmt-linewidth-range'
+        ? window.CalloutCore.formatDecimal(re.value) : re.value;
+      syncOpt(re.value);
+    });
+    ne.addEventListener('input', () => {
+      if (r === 'fmt-linewidth-range' && !isFinite(parseFloat(ne.value))) return;
+      re.value = window.CalloutCore && r === 'fmt-linewidth-range'
+        ? window.CalloutCore.formatDecimal(ne.value) : ne.value;
+      syncOpt(ne.value);
+    });
   });
   syncFmtFill();
   let ctxShown = false;

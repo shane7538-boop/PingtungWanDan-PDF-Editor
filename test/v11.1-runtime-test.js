@@ -1,7 +1,7 @@
 /* v11.1 llama-server 一鍵取得測試（mock，不連外網、不執行真 llama-server）：
    缺失偵測 → mock 官方 zip 下載（進度/取消/SHA-256 不符）→ 解壓白名單
    → runtime 路徑偵測 → 啟動指令組裝（mock spawn + mock /health）。
-   官方固定版資產（b13642 / URL / SHA-256）另以實際下載核實，見 RELEASE-v11.1.md。 */
+   官方固定版資產（b13865 / URL / SHA-256）另以實際下載核實，見 RELEASE-v11.1.md。 */
 const assert = require('assert');
 const crypto = require('crypto');
 const fs = require('fs');
@@ -85,12 +85,12 @@ function freePort() {
   fs.mkdirSync(modelsDir, { recursive: true });
 
   /* 固定版資訊完整（實際資產已於交付前下載核實） */
-  ok(MM.LLAMA_RUNTIME.version === 'b13642' &&
+  ok(MM.LLAMA_RUNTIME.version === 'b13865' &&
      MM.LLAMA_RUNTIME.url ===
-       'https://github.com/ggml-org/llama.cpp/releases/download/b13642/llama-b13642-bin-win-vulkan-x64.zip' &&
+       'https://github.com/ggml-org/llama.cpp/releases/download/b13865/llama-b13865-bin-win-vulkan-x64.zip' &&
      /^[0-9a-f]{64}$/.test(MM.LLAMA_RUNTIME.sha256) &&
      MM.LLAMA_RUNTIME.license === 'MIT',
-    '固定版 b13642 / 官方 URL / SHA-256 / MIT 授權');
+    '固定版 b13865 / 官方 URL / SHA-256 / MIT 授權');
   ok(MM.isRuntimeEntry('llama-server.exe') && MM.isRuntimeEntry('ggml.dll') &&
      MM.isRuntimeEntry('LICENSE-LLVM-OpenMP') &&
      !MM.isRuntimeEntry('llama-cli.exe') && !MM.isRuntimeEntry('../evil.dll') &&
@@ -243,7 +243,7 @@ function freePort() {
   ok(ui.includes('一鍵下載 llama-server') && ui.includes('installRuntime') &&
      ui.includes('llamaServerPath = r.path'), 'UI 一鍵下載按鈕 + 自動填路徑');
   const rust = read('src-tauri/core-lib/src/models.rs');
-  ok(rust.includes(MM.LLAMA_RUNTIME.sha256) && rust.includes('b13642'),
+  ok(rust.includes(MM.LLAMA_RUNTIME.sha256) && rust.includes('b13865'),
     'Rust 與 JS 固定版/雜湊一致');
 
   server.close();

@@ -891,5 +891,41 @@ check('#491 新診斷英俄字典同步',
    '版面對應以順序推定','版面對應不明以內部名稱列出']
     .every(k => k in I18n.DICT.en && k in I18n.DICT.ru));
 
+/* #464 DXF 全黑：缺 VPORT 時檢視器以中心(0,0)高寬10開啟，遠離原點圖面全黑；
+   圖元 owner=0 嚴格檢視器可能不顯示。視埠須對準圖元範圍、owner 指向模型空間。 */
+const farDxf = Cad.dxfDocument([
+  { type: 'polyline', layer: 'WALL', closed: true,
+    points: [[5000,3000],[8000,3000],[8000,6000],[5000,6000]] },
+  { type: 'circle', layer: 'MECH', cx: 6500, cy: 4500, r: 500 }]);
+const farPairs = farDxf.trim().split('\n');
+function pairValAfter(marker, code) {
+  for (let i = 0; i + 3 < farPairs.length; i++)
+    if (farPairs[i] === '2' && farPairs[i+1] === marker) {
+      for (let j = i + 2; j + 1 < farPairs.length && farPairs[j] !== '0'; j += 2)
+        if (farPairs[j] === String(code)) return farPairs[j+1];
+    }
+  return null;
+}
+check('#464 DXF 含 VPORT *Active 且中心對準圖元範圍',
+  farDxf.includes('VPORT') && pairValAfter('*Active', 12) === '6500' &&
+  pairValAfter('*Active', 22) === '4500' &&
+  Number(pairValAfter('*Active', 40)) >= 3000,
+  pairValAfter('*Active', 12) + ',' + pairValAfter('*Active', 22) +
+  ' h=' + pairValAfter('*Active', 40));
+const modelRec = (() => {
+  for (let i = 0; i + 5 < farPairs.length; i++)
+    if (farPairs[i] === '0' && farPairs[i+1] === 'BLOCK_RECORD' &&
+        farPairs.includes('*Model_Space')) {
+      for (let j = i + 2; j + 1 < farPairs.length && farPairs[j] !== '0'; j += 2)
+        if (farPairs[j] === '2' && farPairs[j+1] === '*Model_Space')
+          for (let k = i + 2; k < j; k += 2)
+            if (farPairs[k] === '5') return farPairs[k+1];
+    }
+  return null;
+})();
+check('#464 ENTITIES 圖元 owner 指向 *Model_Space 而非 0',
+  !!modelRec && farDxf.includes('330\n' + modelRec + '\n100\nAcDbEntity'),
+  'modelRec=' + modelRec);
+
 console.log(`\ncad-dwg: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

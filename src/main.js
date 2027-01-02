@@ -8,7 +8,7 @@ let win = null;
 function createWindow() {
   win = new BrowserWindow({
     width: 1500, height: 950, minWidth: 1024, minHeight: 640,
-    title: 'PWD-Editor v12.10.49',
+    title: 'PWD-Editor v12.10.50',
     // Windows 工作列/標題列圖示：明確指定，避免退回通用視窗圖示
     icon: path.join(__dirname, '..', 'src-tauri', 'icons', 'icon.png'),
     skipTaskbar: false,
@@ -137,7 +137,56 @@ function uniqueNewPath(filePath, protectPaths) {
   }
   throw new Error('找不到未被使用的檔名，未覆寫任何檔案');
 }
+/* #524 .scr 只放行自家純文字 CAD script，MZ 執行檔與任意內容仍擋 */
+function isCadScriptText(bytes) {
+  const buf = Buffer.from(bytes || []);
+  if (!buf.length || buf.length > 16 * 1024 * 1024 || buf.includes(0) ||
+      (buf[0] === 0x4d && buf[1] === 0x5a)) return false;
+  const text = buf.toString('utf8');
+  if (!text.startsWith('; PWD-Editor')) return false;
+  /* 狀態機文法（與 Rust is_cad_script_text 一致）：只認自家 blockToScript
+     產生的指令序列，任意 CAD 指令（START/SHELL 等）一律擋下；
+     TEXT 標籤行只在 TEXT 參數位置放行任意單行文字。 */
+  const lines = text.split(/\r?\n/);
+  const PT = /^-?\d+(\.\d+)?,-?\d+(\.\d+)?$/, NUM = /^-?\d+(\.\d+)?$/,
+    LAYER = /^[A-Za-z0-9_\-\u4e00-\u9fff]+$/;
+  let i = 0;
+  const next = () => (i < lines.length ? lines[i++].trim() : null);
+  while (i < lines.length) {
+    const t = next();
+    if (t === '' || t.startsWith(';')) continue;
+    if (t === '-UNITS') {
+      for (let k = 0; k < 6; k++) { const v = next(); if (v === null || !(/^[0-9]+$/.test(v) || v === 'N' || v === 'Y')) return false; }
+    } else if (t === '-LAYER') {
+      const op = next();
+      if (op === 'M') {
+        if (!LAYER.test(next() || '') || next() !== 'C' || !/^[0-9]+$/.test(next() || '') ||
+            next() !== '' || next() !== '') return false;
+      } else if (op === 'S') {
+        if (!LAYER.test(next() || '') || next() !== '') return false;
+      } else return false;
+    } else if (t === 'CIRCLE') {
+      if (!PT.test(next() || '') || !NUM.test(next() || '')) return false;
+    } else if (t === 'ELLIPSE') {
+      if (!PT.test(next() || '') || !PT.test(next() || '') || !NUM.test(next() || '')) return false;
+    } else if (t === 'TEXT') {
+      if (!PT.test(next() || '') || !NUM.test(next() || '') || !NUM.test(next() || '')) return false;
+      if (i >= lines.length) return false; i++; // 標籤單行任意文字
+    } else if (t === 'LINE') {
+      if (!PT.test(next() || '') || !PT.test(next() || '') || next() !== '') return false;
+    } else if (t === 'PLINE') {
+      let n = 0, v;
+      while ((v = next()) !== null && PT.test(v)) n++;
+      if (!n || (v !== 'C' && v !== '')) return false;
+    } else if (t === 'ZOOM') {
+      if (next() !== 'E' || next() !== '') return false;
+    } else return false;
+  }
+  return true;
+}
 async function saveDialog(bytes, defaultName, ext, opts) {
+  if (ext === 'scr' && !(opts && opts.cadScript && isCadScriptText(bytes)))
+    throw new Error('不允許寫入可執行/腳本檔案（.scr）');
   const r = await dialog.showSaveDialog(win, {
     title: '另存新檔', defaultPath: defaultName || '文件.pdf',
     filters: [{ name: ext.toUpperCase() + ' 檔案', extensions: [ext] }, { name: '所有檔案', extensions: ['*'] }]
@@ -338,10 +387,10 @@ ipcMain.handle('ocr-start', async (_e, lang) => {
   }
   return true;
 });
-ipcMain.handle('ocr-recognize', async (_e, dataUrl) => {
+ipcMain.handle('ocr-recognize', async (_e, dataUrl, params) => {
   if (ocrCancelled) throw new Error('已取消');
   if (!ocrWorker) throw new Error('OCR 尚未啟動');
-  return require('./ocr.js').recognize(ocrWorker, dataUrl);
+  return require('./ocr.js').recognize(ocrWorker, dataUrl, params);
 });
 ipcMain.handle('ocr-cancel', async () => {
   ocrCancelled = true;

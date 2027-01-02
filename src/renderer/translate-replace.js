@@ -19,23 +19,7 @@ if (trHost) {
     '<div class="ai-split"><div class="ai-split-side">' +
     '<h3 class="ai-panel-title">翻譯取代原文</h3>' +
     '<p class="hint">逐段翻譯、原地取代。先產生預覽，勾選後套用；一次 Ctrl+Z 全復原，舊原文存檔時真移除。圖片／掃描頁無文字層會自動 OCR。</p>' +
-    '<div class="ai-engine-pair" role="radiogroup" aria-label="翻譯方式">' +
-    '<span>翻譯方式</span>' +
-    '<label><input type="radio" name="ai-tr-translate-engine" value="ai" checked>' +
-    '<span>AI 模型</span></label>' +
-    '<label><input type="radio" name="ai-tr-translate-engine" value="google">' +
-    '<span>Google 翻譯</span></label>' +
-    '<label><input type="radio" name="ai-tr-translate-engine" value="bing">' +
-    '<span>Microsoft Bing 翻譯</span></label></div>' +
-    '<p class="hint" id="ai-tr-google-note" hidden>Google 翻譯是免費線上服務、免金鑰；要翻譯的文字會送到 Google，機密文件請改用 AI 模型（本機）。</p>' +
-    '<p class="hint" id="ai-tr-bing-note" hidden>Microsoft Bing 翻譯是免費線上服務；要翻譯的文字會送到 Microsoft，機密文件請改用 AI 模型（本機）。免金鑰走 Bing 網頁端點（非官方，可能限流或失效）；填 Azure 金鑰則走官方 API。</p>' +
-    '<div class="ai-bing-box" hidden>' +
-    '<div class="row"><label>Azure 金鑰（可選）</label>' +
-    '<input type="password" class="bing-key-input" id="ai-tr-bing-key" style="flex:1;min-width:0" ' +
-    'placeholder="留空用免金鑰網頁端點（非官方）" autocomplete="off"></div>' +
-    '<div class="row"><label>Azure region（可選）</label>' +
-    '<input type="text" class="bing-region-input" id="ai-tr-bing-region" style="flex:1;min-width:0" ' +
-    'placeholder="如 eastasia，全球資源可留空" autocomplete="off"></div></div>' +
+    /* #506 翻譯一顆按鈕：方式收進「翻譯」按鈕的 ▾ 下拉（見下方動作列）。 */
     '<div class="ai-tr-controls">' +
     '<label class="ai-tr-field"><span>範圍</span><select id="ai-tr-scope">' +
     '<option value="selection">選取文字</option>' +
@@ -59,9 +43,21 @@ if (trHost) {
       '>' + esc(label) + '</option>').join('') +
     '</select></label></div></div>' +
     '<div class="ai-tr-actions">' +
-    '<button id="ai-tr-plan">產生翻譯預覽</button>' +
+    (window.V10UI && window.V10UI.translateSplitHtml
+      ? window.V10UI.translateSplitHtml('ai-tr-plan',
+          'ai-tr-translate-engine-btn', '產生翻譯預覽')
+      : '<button id="ai-tr-plan">翻譯</button>') +
     '<button id="ai-tr-cancel" disabled>取消</button>' +
     '<button id="ai-tr-run" disabled>執行勾選取代</button></div>' +
+    '<p class="hint" id="ai-tr-google-note" hidden>文字會送到 Google（免費線上、免金鑰），機密文件請用 AI 模型（本機）。</p>' +
+    '<p class="hint" id="ai-tr-bing-note" hidden>文字會送到 Microsoft（免費線上）；免金鑰為非官方端點，可能限流或失效，機密文件請用 AI 模型（本機）。</p>' +
+    '<div class="ai-bing-box" hidden>' +
+    '<div class="row"><label>Azure 金鑰（可選）</label>' +
+    '<input type="password" class="bing-key-input" id="ai-tr-bing-key" style="flex:1;min-width:0" ' +
+    'placeholder="留空用免金鑰網頁端點（非官方）" autocomplete="off"></div>' +
+    '<div class="row"><label>Azure region（可選）</label>' +
+    '<input type="text" class="bing-region-input" id="ai-tr-bing-region" style="flex:1;min-width:0" ' +
+    'placeholder="如 eastasia，全球資源可留空" autocomplete="off"></div></div>' +
     '<div id="ai-tr-progress" hidden><div style="height:8px;background:#ddd;border-radius:4px">' +
     '<div id="ai-tr-bar" style="height:8px;width:0;background:#1976d2;border-radius:4px"></div></div></div>' +
     '<p class="hint" id="ai-tr-status"></p></div>' +
@@ -801,7 +797,7 @@ async function retryFailedSegments() {
     ? window.V10UI.translateEngine() : 'ai';
   if (engine === 'ai') {
     trStatus('重試失敗段請先選 Google 翻譯或 Microsoft Bing 翻譯' +
-      '（AI 模型請按「產生翻譯預覽」整批重跑）');
+      '（AI 模型請按「翻譯」整批重跑）');
     return;
   }
   const label = engine === 'bing' ? 'Microsoft Bing 翻譯' : 'Google 翻譯';
@@ -1091,7 +1087,7 @@ if (trHost) {
       trItems = null; renderTrPreview();
       trStatus('已切換譯成' +
         window.LlmCore.languageLabel(e.target.value) +
-        '，請重新按「產生翻譯預覽」（段落會依新語言重新篩選）。');
+        '，請重新按「翻譯」（段落會依新語言重新篩選）。');
     }
   });
   /* wang 2026-12-31：雙向 ⇄ 直接交換原始/譯成語言（同文字翻譯）；
@@ -1118,11 +1114,8 @@ if (trHost) {
       trStatus('已交換語言：' + window.LlmCore.languageLabel(src.value) +
         ' → 譯成' + window.LlmCore.languageLabel(tgt.value));
   });
-  document.querySelectorAll('input[name="ai-tr-translate-engine"]')
-    .forEach(r => r.addEventListener('change', () => {
-      if (r.checked && window.V10UI && window.V10UI.setTranslateEngine)
-        window.V10UI.setTranslateEngine(r.value);
-    }));
+  if (window.V10UI && window.V10UI.bindTranslateSplitButtons)
+    window.V10UI.bindTranslateSplitButtons();
   if (window.V10UI && window.V10UI.bindBingCredentialInputs)
     window.V10UI.bindBingCredentialInputs();
   if (window.V10UI && window.V10UI.syncTranslateEngineUI)

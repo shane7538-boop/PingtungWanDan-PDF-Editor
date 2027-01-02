@@ -34,33 +34,33 @@ const OLLAMA_DEFAULT_URL = 'http://localhost:11434';
    取得/驗證腳本 scripts/fetch-llama-server.js（下載官方 zip、驗
    SHA-256、只留 llama-server.exe + import 相依 DLL + ggml-cpu-*
    CPU backend + ggml-vulkan.dll GPU backend + 授權檔，共 24 檔
-   60,215,581 bytes；NOTICE-llama.cpp.txt 含 MIT 全文，
+   60,454,685 bytes；NOTICE-llama.cpp.txt 含 MIT 全文，
    LICENSE-LLVM-OpenMP 隨附）。Vulkan 包與 CPU 包核心檔案逐檔相同，
    只多 ggml-vulkan.dll（zip 內約 2.5 MB），單包 CPU+GPU 都內建。
    v11.1 的一鍵下載保留為內建檔缺失時的備援（解到
    <模型資料夾>/runtime/llama.cpp-<版本>/）。
-   版本/URL/雜湊於 2026-12-23 實際下載核實：大小與 SHA-256 相符，
+   版本/URL/雜湊於 2027-01-02 實際下載核實：大小與 SHA-256 相符，
    逐檔 PE x86-64 檢查通過（真實 Windows 執行仍待實機驗證）。
    偵測順序：使用者指定 > 內建 > 一鍵下載 runtime > PATH。 */
 const LLAMA_RUNTIME = {
-  version: 'b13642', variant: 'cpu+vulkan',
-  assetName: 'llama-b13642-bin-win-vulkan-x64.zip',
-  url: 'https://github.com/ggml-org/llama.cpp/releases/download/b13642/llama-b13642-bin-win-vulkan-x64.zip',
-  sha256: 'bc28e0f0d391e16449a807cea6ff3ab49b036aaab85c621f5e629d81a30db3b8',
-  sizeBytes: 31158122,
+  version: 'b13865', variant: 'cpu+vulkan',
+  assetName: 'llama-b13865-bin-win-vulkan-x64.zip',
+  url: 'https://github.com/ggml-org/llama.cpp/releases/download/b13865/llama-b13865-bin-win-vulkan-x64.zip',
+  sha256: 'de6308c8e95f087e4cd9189b1e26eb731738677f6e312f9fbd008eed10121305',
+  sizeBytes: 31264196,
   license: 'MIT',
   source: 'https://github.com/ggml-org/llama.cpp'
 };
 /* GPU 版：官方 Vulkan x64 包（NVIDIA/AMD/Intel 通用；CUDA 包需另配
    cudart DLL，故選 Vulkan）。#98 起內建包就是此包（CPU+GPU），
    此常數保留供內建檔缺失時一鍵下載備援（runtime/...-vulkan/）。
-   大小/SHA-256 於 2026-12-24 實際下載核實。 */
+   大小/SHA-256 於 2027-01-02 實際下載核實。 */
 const LLAMA_RUNTIME_VULKAN = {
-  version: 'b13642', variant: 'vulkan',
-  assetName: 'llama-b13642-bin-win-vulkan-x64.zip',
-  url: 'https://github.com/ggml-org/llama.cpp/releases/download/b13642/llama-b13642-bin-win-vulkan-x64.zip',
-  sha256: 'bc28e0f0d391e16449a807cea6ff3ab49b036aaab85c621f5e629d81a30db3b8',
-  sizeBytes: 31158122, license: 'MIT',
+  version: 'b13865', variant: 'vulkan',
+  assetName: 'llama-b13865-bin-win-vulkan-x64.zip',
+  url: 'https://github.com/ggml-org/llama.cpp/releases/download/b13865/llama-b13865-bin-win-vulkan-x64.zip',
+  sha256: 'de6308c8e95f087e4cd9189b1e26eb731738677f6e312f9fbd008eed10121305',
+  sizeBytes: 31264196, license: 'MIT',
   source: 'https://github.com/ggml-org/llama.cpp'
 };
 function runtimeSpec(variant) {
@@ -73,7 +73,7 @@ function llamaRuntimeDir(modelDir, variant) {
 function llamaRuntimeServerPath(modelDir, variant) {
   return path.join(llamaRuntimeDir(modelDir, variant), 'llama-server.exe');
 }
-/* llama-server 相依檔案齊全性（b13642 官方包 import 表核對：
+/* llama-server 相依檔案齊全性（b13865 官方包 import 表核對：
    exe -> llama-server-impl -> llama-common/mtmd/llama/ggml/ggml-base，
    ggml-cpu-* backend 執行期載入，libomp 為 OpenMP runtime）。
    啟動前自我檢查，缺檔明確報哪個檔，不要等載入器丟 0xC0000135。 */

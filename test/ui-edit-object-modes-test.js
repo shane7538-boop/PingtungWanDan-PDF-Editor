@@ -98,8 +98,21 @@ app.whenReady().then(async () => {
   await js(`document.querySelector('[data-tool="editobjects"]').click()`);
   await sleep(250);
   await clickPdf('#overlay', 80, 808, false);
+  ok(await js(`(window.AppBridge.selectedTexts||[]).length===1 && !document.querySelector('.te-editor')`),
+    '單頁 editobjects 點文字選取文字物件（#500）');
+  // 雙擊同一文字才開啟原地編輯器
+  const dblR = await rectOf('#overlay');
+  const dblX = Math.round(dblR.l + (80 / 595) * dblR.w);
+  const dblY = Math.round(dblR.t + ((842 - 808) / 842) * dblR.h);
+  for (let i = 0; i < 2; i++) {
+    win.webContents.sendInputEvent({ type: 'mouseDown', x: dblX, y: dblY, button: 'left', clickCount: i + 1 });
+    await sleep(120);
+    win.webContents.sendInputEvent({ type: 'mouseUp', x: dblX, y: dblY, button: 'left', clickCount: i + 1 });
+    await sleep(350);
+  }
+  await sleep(700);
   ok(await js(`!!document.querySelector('.te-editor')`),
-    '單頁 editobjects 點文字開啟原地編輯器');
+    '單頁 editobjects 雙擊文字開啟原地編輯器（#500）');
   await js(`document.querySelector('.te-editor')?.blur(); document.body.click()`);
   await sleep(500);
   await js(`document.querySelector('[data-tool="editobjects"]').click()`);

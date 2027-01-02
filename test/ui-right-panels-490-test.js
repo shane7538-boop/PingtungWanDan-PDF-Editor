@@ -43,7 +43,8 @@ app.whenReady().then(async () => { const errors = []; try {
   /* 清掉先前測試留在 localStorage 的面板釘選/視窗位置，回到預設狀態 */
   await js(`localStorage.removeItem('aiDockPinned');
     localStorage.removeItem('aiDockWindow');
-    localStorage.removeItem('panePinned'); location.reload()`);
+    localStorage.removeItem('panePinned');
+    localStorage.removeItem('propsWindow499'); location.reload()`);
   await sleep(1800);
   const mouse = async (type, x, y, button) => {
     win.webContents.sendInputEvent({ type, x: Math.round(x), y: Math.round(y),
@@ -138,8 +139,8 @@ app.whenReady().then(async () => { const errors = []; try {
   st = await state(); bothBeside(st, '重開屬性');
   await clickSel('#ai-dock-close');
   st = await state();
-  ok(st.ai.hidden && !st.props.hidden && Math.abs(st.props.right - st.main.right) <= 1,
-    '關 AI 後屬性還原貼右緣 right=' + st.props.right + ' main.right=' + st.main.right);
+  ok(st.ai.hidden && !st.props.hidden && Math.abs(st.props.right - (st.main.right - 18)) <= 1,
+    '關 AI 後屬性還原靠右緣（浮動間距 18） right=' + st.props.right + ' main.right=' + st.main.right);
 
   /* 順序二：屬性開著，再開 AI */
   await clickSel('button[data-side="ai"]');
@@ -176,7 +177,7 @@ app.whenReady().then(async () => { const errors = []; try {
   ok(!st.props.hidden && st.props.display !== 'none' && st.ai.yielded &&
     st.ai.display === 'none' && !st.ai.hidden && st.overlap === 0,
     '窄視窗點物件切回屬性、AI 暫藏');
-  ok(Math.abs(st.props.right - st.main.right) <= 1, '窄視窗屬性貼右緣完整顯示');
+  ok(Math.abs(st.props.right - (st.main.right - 18)) <= 1, '窄視窗屬性靠右緣完整顯示（浮動間距 18）');
 
   /* 窄視窗點 AI 圖示→切回 AI（不是關閉）；點屬性圖示→切回屬性 */
   await clickSel('button[data-side="ai"]');

@@ -30,26 +30,26 @@ pub const OLLAMA_DEFAULT_URL: &str = "http://localhost:11434";
 /// 使用者下載 GGUF 後一鍵啟動，不需安裝 Ollama/llama.cpp。
 /// 取得/驗證：scripts/fetch-llama-server.js（官方 zip 驗 SHA-256，
 /// 只留 llama-server.exe + 相依 DLL + ggml-cpu-* + ggml-vulkan.dll + 授權，
-/// 24 檔 60,215,581 bytes；NOTICE 含 MIT 全文）。
+/// 24 檔 60,454,685 bytes；NOTICE 含 MIT 全文）。
 /// v11.1 一鍵下載保留為內建檔缺失備援（<模型資料夾>/runtime/）。
 /// 偵測順序：使用者指定 > 內建 > 一鍵下載 runtime > PATH。
-/// 版本/URL/雜湊於 2026-12-23 實際下載核實（大小/SHA-256/PE）。
-pub const LLAMA_RUNTIME_VERSION: &str = "b13642";
-pub const LLAMA_RUNTIME_ASSET: &str = "llama-b13642-bin-win-vulkan-x64.zip";
-pub const LLAMA_RUNTIME_URL: &str = "https://github.com/ggml-org/llama.cpp/releases/download/b13642/llama-b13642-bin-win-vulkan-x64.zip";
+/// 版本/URL/雜湊於 2027-01-02 實際下載核實（大小/SHA-256/PE）。
+pub const LLAMA_RUNTIME_VERSION: &str = "b13865";
+pub const LLAMA_RUNTIME_ASSET: &str = "llama-b13865-bin-win-vulkan-x64.zip";
+pub const LLAMA_RUNTIME_URL: &str = "https://github.com/ggml-org/llama.cpp/releases/download/b13865/llama-b13865-bin-win-vulkan-x64.zip";
 pub const LLAMA_RUNTIME_SHA256: &str =
-    "bc28e0f0d391e16449a807cea6ff3ab49b036aaab85c621f5e629d81a30db3b8";
-pub const LLAMA_RUNTIME_SIZE: u64 = 31_158_122;
+    "de6308c8e95f087e4cd9189b1e26eb731738677f6e312f9fbd008eed10121305";
+pub const LLAMA_RUNTIME_SIZE: u64 = 31_264_196;
 pub const LLAMA_RUNTIME_SOURCE: &str = "https://github.com/ggml-org/llama.cpp";
 /// GPU 版：官方 Vulkan x64 包（與 JS LLAMA_RUNTIME_VULKAN 同規格；
-/// 2026-12-24 實際下載核實大小/SHA-256）。
-pub const LLAMA_VULKAN_ASSET: &str = "llama-b13642-bin-win-vulkan-x64.zip";
-pub const LLAMA_VULKAN_URL: &str = "https://github.com/ggml-org/llama.cpp/releases/download/b13642/llama-b13642-bin-win-vulkan-x64.zip";
+/// 2027-01-02 實際下載核實大小/SHA-256）。
+pub const LLAMA_VULKAN_ASSET: &str = "llama-b13865-bin-win-vulkan-x64.zip";
+pub const LLAMA_VULKAN_URL: &str = "https://github.com/ggml-org/llama.cpp/releases/download/b13865/llama-b13865-bin-win-vulkan-x64.zip";
 pub const LLAMA_VULKAN_SHA256: &str =
-    "bc28e0f0d391e16449a807cea6ff3ab49b036aaab85c621f5e629d81a30db3b8";
-pub const LLAMA_VULKAN_SIZE: u64 = 31_158_122;
+    "de6308c8e95f087e4cd9189b1e26eb731738677f6e312f9fbd008eed10121305";
+pub const LLAMA_VULKAN_SIZE: u64 = 31_264_196;
 pub const VC_REDIST_URL: &str = "https://aka.ms/vs/17/release/vc_redist.x64.exe";
-/// llama-server 相依 DLL（b13642 官方包 import 表核對，與 JS 同清單）。
+/// llama-server 相依 DLL（b13865 官方包 import 表核對，與 JS 同清單）。
 pub const LLAMA_CORE_FILES: &[&str] = &[
     "llama-server-impl.dll", "llama-common.dll", "llama.dll", "mtmd.dll",
     "ggml.dll", "ggml-base.dll", "libomp.dll",
@@ -4300,7 +4300,7 @@ mod tests {
         // 缺失偵測
         assert_eq!(detect_llama_server("", &dir_s, Some(""))["found"], false);
         assert_eq!(llama_runtime_info(&dir_s, Some(""))["installed"], false);
-        assert_eq!(llama_runtime_info(&dir_s, Some(""))["version"], "b13642");
+        assert_eq!(llama_runtime_info(&dir_s, Some(""))["version"], "b13865");
         assert_eq!(llama_runtime_info(&dir_s, Some(""))["license"], "MIT");
 
         // SHA 不符 → 中文錯誤、不留半套
@@ -4790,7 +4790,7 @@ HTTPServer(('127.0.0.1', port), H).serve_forever()
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 手動驗證：LLAMA_RUNTIME_ZIP=/tmp/llama-b13642-bin-win-vulkan-x64.zip
+    /// 手動驗證：LLAMA_RUNTIME_ZIP=/tmp/llama-b13865-bin-win-vulkan-x64.zip
     /// cargo test -- --ignored real_official_zip_extract
     #[test]
     #[ignore]

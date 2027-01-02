@@ -322,13 +322,22 @@ function bindScrollPageEdit(holder, idx) {
     const move = (ev) => {
       if (drag !== d) return;
       const { px, py } = pos(ev);
+      if (d.kind === 'callout-leader') {
+        const ldx = px - d.last[0], ldy = py - d.last[1];
+        d.last = [px, py];
+        if (ldx || ldy) {
+          window.CalloutCore.moveTip(d.ann, ldx, ldy);
+          d.moved = true; refreshScrollAnns(idx);
+        }
+        return;
+      }
       const [dx, dy] = B.dragLockDeltaFor(d, px, py, ev.shiftKey); d.last = [px, py];
       if (dx || dy) {
         if (!d.moved && d.ownsHistory === false) {
           B.pushHistory(); d.ownsHistory = true;
         }
         /* #465/#461 整合：document 追蹤也要整組移動（註解＋已多選線條）。 */
-        if (B.moveSelectionGroup) B.moveSelectionGroup(idx, dx, dy, d.ann);
+        if (B.moveSelectionGroup) B.moveSelectionGroup(idx, dx, dy, d.ann, d.part);
         else B.translateAnn(d.ann, dx, dy);
         d.last = [px, py]; d.moved = true;
         refreshScrollAnns(idx);
@@ -529,6 +538,14 @@ function bindScrollPageEdit(holder, idx) {
           ownsHistory: !res.created,
           grab: [px - B.annAnchor(res.ann)[0], py - B.annAnchor(res.ann)[1]] };
         startMoveDoc(drag);
+      } else if (res && res.kind === 'text' && !res.additive &&
+          tool === 'editobjects' && down &&
+          !(drag && drag.kind === 'marquee' &&
+            Math.hypot(drag.last[0] - px, drag.last[1] - py) >= 4)) {
+        /* #500 連續模式點文字按住拖移整組 */
+        drag = { kind: 'move', ann: null, last: [px, py], moved: false,
+          ownsHistory: false };
+        startMoveDoc(drag);
       }
       return;
     }
@@ -539,6 +556,19 @@ function bindScrollPageEdit(holder, idx) {
         onCommit: () => refreshScrollAnns(idx) }); // #71 原地編輯
       refreshScrollAnns(idx);
       return;
+    }
+    if ((tool === 'select' || tool === 'editannot') && B.hitCalloutTip) {
+      const tipHit = B.hitCalloutTip(idx, px, py);
+      if (tipHit) {
+        B.selectedId = tipHit.id;
+        if (B.multiSel) B.multiSel.clear();
+        B.pushHistory();
+        drag = { kind: 'callout-leader', ann: tipHit, moved: false };
+        refreshScrollAnns(idx); B.updateProps();
+        B.status(B.isSpeechAnn && B.isSpeechAnn(tipHit)
+          ? '拖曳尖尾拉伸縮短、換方向方位' : '拖曳標註目標改指向');
+        return;
+      }
     }
     if (tool === 'textsel' || tool === 'select') {
       // 與主頁一致：選擇工具點到註解=選註解，沒點到=拖曳選文字。
@@ -570,20 +600,28 @@ function bindScrollPageEdit(holder, idx) {
         }
         const additive = !hit && !!(e.shiftKey || e.ctrlKey || e.metaKey);
         const keepGroup = hit && B.multiSel && B.multiSel.has(hit.id) &&
-          (B.multiSel.size + (B.selectedVectors || []).length > 1);
+          (B.selectionObjectTotal ? B.selectionObjectTotal() > 1
+            : B.multiSel.size + (B.selectedVectors || []).length > 1);
         if (!additive && !keepGroup) {
           B.selectedId = hit ? hit.id : null;
           if (B.multiSel) B.multiSel.clear();
           if (B.selectVector) B.selectVector(idx, null);
+          if (B.setSelectedTextObjects) B.setSelectedTextObjects([]);
         } else if (keepGroup) B.selectedId = hit.id;
         if (hit) {
           B.pushHistory();
-          drag = { kind: 'move', ann: hit, last: [px, py], moved: false, ownsHistory: true,
-            grab: [px - B.annAnchor(hit)[0], py - B.annAnchor(hit)[1]] };
+          const part = hit.type === 'callout' && B.calloutHitPart
+            ? B.calloutHitPart(hit, px, py) : null;
+          drag = (part === 'tip' || part === 'leader')
+            ? { kind: 'callout-leader', ann: hit, last: [px, py], moved: false, ownsHistory: true }
+            : { kind: 'move', ann: hit, last: [px, py], moved: false, ownsHistory: true, part,
+                grab: [px - B.annAnchor(hit)[0], py - B.annAnchor(hit)[1]] };
           startMoveDoc(drag);
           refreshScrollAnns(idx);
           B.updateProps();
-          B.status('已選取第 ' + (idx + 1) + ' 頁註解，可拖曳移動、右側改屬性');
+          B.status(part === 'tip' || part === 'leader'
+            ? '拖曳移動箭頭端點（文字框不動，引線保持連接）'
+            : '已選取第 ' + (idx + 1) + ' 頁註解，可拖曳移動、右側改屬性');
           return;
         }
         refreshScrollAnns(idx);
@@ -640,8 +678,16 @@ function bindScrollPageEdit(holder, idx) {
           : null);
       B.selectedId = hit ? hit.id : null;
       if (B.multiSel) B.multiSel.clear();
-      if (hit) { B.pushHistory(); drag = { kind: 'move', ann: hit, last: [px, py], moved: false, ownsHistory: true,
-            grab: [px - B.annAnchor(hit)[0], py - B.annAnchor(hit)[1]] }; startMoveDoc(drag); }
+      if (hit) {
+        B.pushHistory();
+        const part = hit.type === 'callout' && B.calloutHitPart
+          ? B.calloutHitPart(hit, px, py) : null;
+        drag = (part === 'tip' || part === 'leader')
+          ? { kind: 'callout-leader', ann: hit, last: [px, py], moved: false, ownsHistory: true }
+          : { kind: 'move', ann: hit, last: [px, py], moved: false, ownsHistory: true, part,
+              grab: [px - B.annAnchor(hit)[0], py - B.annAnchor(hit)[1]] };
+        startMoveDoc(drag);
+      }
       refreshScrollAnns(idx);
       B.updateProps();
       B.status(hit ? '已選取第 ' + (idx + 1) + ' 頁註解，可拖曳移動、右側改屬性'
@@ -675,7 +721,19 @@ function bindScrollPageEdit(holder, idx) {
   ov.addEventListener('dblclick', async (e) => {
     if (B.polyPoints && B.polyPoints.pageIdx === idx && B.finishPoly) {
       e.preventDefault(); e.stopPropagation();
-      await B.finishPoly();
+      await B.finishPoly(); return;
+    }
+    const tool = B.tool;
+    if (!['select', 'editannot', 'callout'].includes(tool) || !B.hitCalloutBox) return;
+    const { px, py } = pos(e);
+    const hit = B.hitCalloutBox(idx, px, py);
+    if (hit) {
+      B.selectedId = hit.id;
+      if (B.multiSel) B.multiSel.clear();
+      refreshScrollAnns(idx); B.updateProps();
+      B.inlineEditAnn(idx, hit, { holder, scaleVal: scrollScale,
+        clientX: e.clientX, clientY: e.clientY,
+        onCommit: () => refreshScrollAnns(idx) });
     }
   });
   ov.addEventListener('pointermove', (e) => {
@@ -696,12 +754,22 @@ function bindScrollPageEdit(holder, idx) {
       return;
     }
     if (drag.kind === 'textsel') return; // document 層級處理（跨頁）
+    if (drag.kind === 'callout-leader') return; // document 追蹤處理
     const { px, py } = pos(e);
     if (drag.kind === 'marquee') {
       drag.last = [px, py];
       const r = rectFrom(drag.start, [px, py]);
       refreshScrollAnns(idx,
         (r.w > 2 || r.h > 2) && B.marqueeDraftAnn ? B.marqueeDraftAnn(r) : null);
+      return;
+    }
+    if (drag.kind === 'callout-leader') {
+      drag.ann.points[0] = (B.isSpeechAnn && B.isSpeechAnn(drag.ann) &&
+          window.CalloutCore && window.CalloutCore.clampSpeechTip)
+        ? window.CalloutCore.clampSpeechTip(drag.ann.x, drag.ann.y,
+            drag.ann.w, drag.ann.h, [px, py])
+        : [px, py];
+      drag.moved = true; refreshScrollAnns(idx);
       return;
     }
     if (drag.kind === 'move') {
@@ -714,7 +782,7 @@ function bindScrollPageEdit(holder, idx) {
         if (!drag.moved && drag.ownsHistory === false) {
           B.pushHistory(); drag.ownsHistory = true;
         }
-        if (B.moveSelectionGroup) B.moveSelectionGroup(idx, dx, dy, drag.ann);
+        if (B.moveSelectionGroup) B.moveSelectionGroup(idx, dx, dy, drag.ann, drag.part);
         else B.translateAnn(drag.ann, dx, dy);
         drag.last = [px, py]; drag.moved = true;
         refreshScrollAnns(idx);
@@ -769,6 +837,11 @@ function bindScrollPageEdit(holder, idx) {
     if (!drag || drag.kind === 'textsel') return; // textsel 由 document 處理（跨頁）
     const d = drag; drag = null;
     const { px, py } = pos(e);
+    if (d.kind === 'callout-leader') {
+      if (d.docBound) { drag = d; return; } // 交 document up 處理
+      refreshScrollAnns(idx); B.updateProps();
+      return;
+    }
     if (d.kind === 'move') {
       if (d.docBound) { drag = d; return; } // 交 document up 處理跨頁落點
       if (!d.moved && d.ownsHistory && B.undoStack) B.undoStack.pop();
@@ -793,6 +866,10 @@ function bindScrollPageEdit(holder, idx) {
       refreshScrollAnns(idx);
       B.updateProps();
       return;
+    }
+    if (d.kind === 'callout-leader') {
+      if (!d.moved && B.undoStack) B.undoStack.pop();
+      refreshScrollAnns(idx); B.updateProps(); return;
     }
     if (d.kind === 'pan') return;
     if (d.kind === 'marquee') {

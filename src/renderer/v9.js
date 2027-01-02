@@ -109,7 +109,7 @@ function overlayPdfPos(e) {
 function toolOpts() {
   return {
     color: $('#opt-color').value,
-    size: parseInt($('#opt-size').value, 10) || 14,
+    size: Math.max(1, Math.min(500, parseFloat($('#opt-size').value) || 14)), /* #508 小數不截斷 */
     lineWidth: window.CalloutCore ? window.CalloutCore.clampLineWidth($('#opt-linewidth').value)
       : (parseFloat($('#opt-linewidth').value) || 2),
     opacity: (parseInt($('#opt-opacity').value, 10) || 100) / 100

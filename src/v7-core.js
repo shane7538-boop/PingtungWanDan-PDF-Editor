@@ -171,7 +171,7 @@ function estimateSkew(g){
     if(g.gray[y*g.w+x]<=thr)pts.push([x-g.w/2,y-g.h/2]);
   if(pts.length<200)return 0;
   var best=0,bestScore=-1;
-  for(var deg=-5;deg<=5;deg+=0.5){
+  for(var deg=-5;deg<=5.001;deg+=0.25){
     var rad=deg*Math.PI/180,sin=Math.sin(rad),cos=Math.cos(rad);
     var rows={};
     for(var i=0;i<pts.length;i++){var ry=Math.round(pts[i][0]*sin+pts[i][1]*cos);rows[ry]=(rows[ry]||0)+1;}
@@ -197,12 +197,20 @@ function grayToRgba(g){
 /* 完整前處理管線。opts {deskew,contrast,binarize,upscale} 回傳 {image,angle,threshold} */
 function preprocessOcr(img,opts){
   opts=opts||{};
-  var g=toGray(img),angle=0,thr=null;
-  if(opts.deskew!==false){angle=estimateSkew(g);if(Math.abs(angle)>=0.5)g=rotateGray(g,-angle);else angle=0;}
+  var g=toGray(img),angle=0,thr=null,meta={};
+  var OC=(typeof OcrCore!=='undefined')?OcrCore:
+    (typeof require!=='undefined'?require('./ocr-core.js'):null);
+  if(OC)meta.stats=OC.analyzeGray(g,otsuThreshold(g));
+  if(opts.perspective&&OC){var pc=OC.perspectiveCorrect(g,otsuThreshold(g));
+    g=pc.gray;meta.perspective=pc.applied;}
+  if(opts.shadow&&OC)g=OC.removeShadow(g);
+  if(opts.deskew!==false){angle=estimateSkew(g);if(Math.abs(angle)>=0.25)g=rotateGray(g,-angle);else angle=0;}
   if(opts.contrast!==false)g=contrastStretch(g);
+  if(opts.gridRemove&&OC){var gr=OC.removeGridLines(g,otsuThreshold(g));
+    g=gr.gray;meta.gridRemoved=gr.removed;}
   if(opts.upscale&&opts.upscale>1)g=upscaleGray(g,opts.upscale);
   if(opts.binarize){thr=otsuThreshold(g);g=binarize(g,thr);}
-  return {image:grayToRgba(g),angle:angle,threshold:thr};
+  return {image:grayToRgba(g),angle:angle,threshold:thr,meta:meta};
 }
 function lowConfidenceWords(words,limit){
   return (words||[]).filter(function(w){return w.confidence!=null&&w.confidence<(limit==null?60:limit)&&String(w.text||'').trim();})

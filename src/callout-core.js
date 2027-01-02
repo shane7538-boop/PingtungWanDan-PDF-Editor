@@ -73,8 +73,88 @@
     edge(x, y + h, x, y, -1, 0);
     return pts;
   }
-  /* 形狀取樣點：rect/rounded/pill/oval/cloud，畫面與匯出共用 */
-  function shapePoints(x, y, w, h, shape) {
+  /* #510 漫畫對話框：本體與突出尖尾同一條封閉路徑，尖尾就是指示，
+     不再另外畫獨立引線/箭頭。tip 為尖端（標註 points[0]，即使用者
+     先點的目標/之後拖曳的把手），可位在任意方向、任意距離：
+     尾巴基部落在最靠近尖端的那條本體邊上，拉長/縮短/換邊都連著。
+     尖端被拖進本體或太靠近時，往外推到最短尾巴長度，尖尾不消失、
+     路徑不自交。座標 y 向上（PDF）或向下（圖片編輯器）皆可。 */
+  function isSpeechShape(shape) { return shape === 'speech'; }
+  var SPEECH_MIN_TAIL = 16;
+  function speechBodyVertices(x, y, w, h) {
+    var c = Math.max(0, Math.min(18, w / 4, h / 4));
+    return [[x + c, y], [x + w - c, y], [x + w, y + c], [x + w, y + h - c],
+      [x + w - c, y + h], [x + c, y + h], [x, y + h - c], [x, y + c]];
+  }
+  function clampSpeechTip(x, y, w, h, tip) {
+    var cx = x + w / 2, cy = y + h / 2;
+    var tx = tip && isFinite(tip[0]) ? tip[0] : x + w * 0.3;
+    var ty = tip && isFinite(tip[1]) ? tip[1] : y + h + 30;
+    var inside = tx > x && tx < x + w && ty > y && ty < y + h;
+    if (inside) {
+      var dx = tx - cx, dy = ty - cy;
+      if (!dx && !dy) dy = 1;
+      var t = Math.min(dx ? (w / 2) / Math.abs(dx) : Infinity,
+        dy ? (h / 2) / Math.abs(dy) : Infinity);
+      var bx = cx + dx * t, by = cy + dy * t;
+      var bl = Math.hypot(dx, dy) || 1;
+      return [bx + dx / bl * SPEECH_MIN_TAIL, by + dy / bl * SPEECH_MIN_TAIL];
+    }
+    /* 本體外但離邊太近：沿「最近邊點 -> 尖端」推到最短長度 */
+    var nx = Math.max(x, Math.min(x + w, tx));
+    var ny = Math.max(y, Math.min(y + h, ty));
+    var d = Math.hypot(tx - nx, ty - ny);
+    if (d >= SPEECH_MIN_TAIL) return [tx, ty];
+    if (d > 0.01) return [nx + (tx - nx) / d * SPEECH_MIN_TAIL,
+      ny + (ty - ny) / d * SPEECH_MIN_TAIL];
+    var ex = tx - cx, ey = ty - cy, el = Math.hypot(ex, ey) || 1;
+    return [tx + ex / el * SPEECH_MIN_TAIL, ty + ey / el * SPEECH_MIN_TAIL];
+  }
+  function speechPoints(x, y, w, h, tip) {
+    var V = speechBodyVertices(x, y, w, h);
+    var T = clampSpeechTip(x, y, w, h, tip);
+    /* 四條主邊（切角之間）：下、右、上、左，索引對應 V 的起點 */
+    var mainEdges = [0, 2, 4, 6];
+    var best = null;
+    mainEdges.forEach(function (i) {
+      var p = V[i], q = V[(i + 1) % V.length];
+      var dx = q[0] - p[0], dy = q[1] - p[1];
+      var len2 = dx * dx + dy * dy || 1;
+      var s = Math.max(0, Math.min(1,
+        ((T[0] - p[0]) * dx + (T[1] - p[1]) * dy) / len2));
+      var px = p[0] + dx * s, py = p[1] + dy * s;
+      var d = Math.hypot(T[0] - px, T[1] - py);
+      if (!best || d < best.d)
+        best = { i: i, s: s, d: d, len: Math.sqrt(len2), ux: dx / Math.sqrt(len2),
+          uy: dy / Math.sqrt(len2), px: px, py: py };
+    });
+    var half = Math.max(7, Math.min(20, Math.min(w, h) * 0.14,
+      best.len / 2 - 1));
+    var center = best.s * best.len;
+    center = Math.max(half, Math.min(best.len - half, center));
+    var b1 = [V[best.i][0] + best.ux * (center - half),
+              V[best.i][1] + best.uy * (center - half)];
+    var b2 = [V[best.i][0] + best.ux * (center + half),
+              V[best.i][1] + best.uy * (center + half)];
+    var out = [];
+    V.forEach(function (v, i) {
+      out.push(v);
+      if (i === best.i) { out.push(b1); out.push(T); out.push(b2); }
+    });
+    return out.filter(function (p, i) {
+      var q = out[(i + 1) % out.length];
+      return Math.hypot(p[0] - q[0], p[1] - q[1]) > 0.01;
+    });
+  }
+  /* 漫畫框文字區：本體內縮，置中排版不貼邊、不進尖尾 */
+  function speechTextBox(x, y, w, h) {
+    var ix = Math.min(16, w * 0.12), iy = Math.min(12, h * 0.16);
+    return { x: x + ix, y: y + iy, w: Math.max(10, w - ix * 2),
+      h: Math.max(10, h - iy * 2) };
+  }
+  /* 形狀取樣點：rect/rounded/pill/oval/cloud，畫面與匯出共用。
+     speech 另帶 tip（尖尾尖端）；沒給 tip 時尖尾預設朝上。 */
+  function shapePoints(x, y, w, h, shape, tip) {
     if (shape === 'cloud') return cloudPoints(x, y, w, h, 7);
     if (shape === 'oval') {
       var pts = [], cx = x + w / 2, cy = y + h / 2;
@@ -82,12 +162,7 @@
         pts.push([cx + Math.cos(t) * w / 2, cy + Math.sin(t) * h / 2]); }
       return pts;
     }
-    if (shape === 'speech') {
-      var bh = h * 0.82, r2 = Math.min(16, w / 4, bh / 3);
-      return [[x + r2, y], [x + w - r2, y], [x + w, y + r2], [x + w, y + bh - r2],
-        [x + w - r2, y + bh], [x + w * 0.42, y + bh], [x + w * 0.28, y + h],
-        [x + w * 0.34, y + bh], [x + r2, y + bh], [x, y + bh - r2], [x, y + r2]];
-    }
+    if (shape === 'speech') return speechPoints(x, y, w, h, tip);
     if (shape === 'thought') {
       var tp = [], tcx = x + w / 2, tcy = y + h * 0.44;
       for (var ti = 0; ti < 72; ti++) { var ta = ti / 72 * Math.PI * 2;
@@ -117,6 +192,124 @@
     }
     return [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
   }
+  /* #509 橢圓/圓形內文字排版：文字排在橢圓內接矩形（寬高各
+     1/√2 倍、與橢圓同心，四角落在曲線上）再內縮一點留邊，
+     依該寬換行、水平置中、垂直置中；文字太多或框太小時
+     自動縮小有效字級（不改 ann.size），保證每行都在曲線內。
+     畫面/匯出/編輯器共用，避免各算一份。measure(text,size)
+     回傳該字級下文字寬（pt）。非橢圓回 null，維持原排版。 */
+  function shapeTextRect(shape, x, y, w, h) {
+    if (shape !== 'oval' && shape !== 'circle') return null;
+    if (!(w > 0) || !(h > 0)) return null;
+    var k = 1 / Math.SQRT2, tw = w * k, th = h * k;
+    return { x: x + (w - tw) / 2, y: y + (h - th) / 2, w: tw, h: th };
+  }
+  function wrapShapeLines(text, size, maxWidth, measure) {
+    var lines = [];
+    String(text || '').split('\n').forEach(function (para) {
+      if (!para) { lines.push(''); return; }
+      var tokens = para.match(/(?:(?![\u2e80-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af])[\p{L}\p{N}])(?:(?![\u2e80-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af])[\p{L}\p{N}._%+\/-])*|\s+|./gu) || [];
+      var line = '';
+      var push = function () { lines.push(line.replace(/\s+$/, '')); line = ''; };
+      tokens.forEach(function (tok) {
+        if (/^\s+$/.test(tok)) {
+          if (line && measure(line + ' ', size) <= maxWidth) line += ' ';
+          return;
+        }
+        if (measure(line + tok, size) <= maxWidth) line += tok;
+        else {
+          /* 前方已有文字（「備註：」等）時，後面長中文/長詞也要
+             逐字斷行；舊版整串塞進新行，layout 只能把字縮到
+             6pt 才塞得下（Egg W 複驗 #509） */
+          if (line) push();
+          if (measure(tok, size) > maxWidth) {
+            for (var ch of tok) {
+              if (measure(line + ch, size) > maxWidth && line) push();
+              line += ch;
+            }
+          } else line = tok;
+        }
+      });
+      if (line || !lines.length) lines.push(line.replace(/\s+$/, ''));
+    });
+    return lines;
+  }
+  function shapeTextLayout(shape, box, text, size, lineSpacing, measure) {
+    var rect = shapeTextRect(shape, box.x, box.y, box.w, box.h);
+    if (!rect || typeof measure !== 'function') return null;
+    var pad = Math.min(6, rect.w / 10, rect.h / 10);
+    var inner = { x: rect.x + pad, y: rect.y + pad,
+      w: Math.max(1, rect.w - pad * 2), h: Math.max(1, rect.h - pad * 2) };
+    var ls = lineSpacing || 1.35;
+    var eff = Math.max(1, parseFloat(size) || 12);
+    var lines = [''], lh = eff * ls;
+    for (var guard = 0; guard < 60; guard++) {
+      lines = wrapShapeLines(text, eff, inner.w, measure);
+      lh = eff * ls;
+      var widest = 0;
+      lines.forEach(function (ln) {
+        widest = Math.max(widest, measure(ln, eff));
+      });
+      if (lines.length * lh <= inner.h && widest <= inner.w) break;
+      if (eff <= 2) break;
+      eff = Math.max(2, eff * 0.92);
+    }
+    var totalH = lines.length * lh;
+    return { x: inner.x, y: inner.y, w: inner.w, h: inner.h,
+      rect: rect, align: 'center', size: eff, lines: lines,
+      lineHeight: lh, totalH: totalH,
+      yTop: box.y + box.h / 2 + totalH / 2 };
+  }
+  /* #514 樣式庫真縮圖：依實際形狀/顏色/線型/底色/文字色繪 SVG，
+     範例文字「標註文字」置中；自訂樣式傳同欄位物件即可相容。
+     漫畫尾巴在縮圖朝右上（設計圖），思考泡泡加小圓尾。 */
+  function thumbnailSvg(st, label) {
+    st = st || {};
+    /* 自訂樣式欄位可能來自使用者輸入：顏色只接受 hex/rgb/命名色，
+       範例文字跳脫，避免拼進 innerHTML 時注入標記（Egg W 複驗 #514） */
+    var safeColor = function (v, fb) {
+      v = String(v == null ? '' : v).trim();
+      return /^(#[0-9a-f]{3,8}|rgba?\([0-9.,\s%]+\)|[a-z]+)$/i.test(v) ? v : fb;
+    };
+    var escText = function (v) {
+      return String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    };
+    var shape = st.shape || 'rect';
+    var color = safeColor(st.color, '#212121');
+    var fill = safeColor(st.fill, '#ffffff');
+    var textColor = safeColor(st.textColor, st.fill ? '#ffffff' : color);
+    var sw = Math.max(1.4, Math.min(4.5, (st.lineWidthMul || 1) * 1.8));
+    var dash = st.borderStyle === 'dotted' ? ' stroke-dasharray="1 4" stroke-linecap="round"'
+      : (st.dashed || st.borderStyle === 'dashed') ? ' stroke-dasharray="6 4"' : '';
+    var pts;
+    if (shape === 'speech') {
+      pts = [[16,26],[74,26],[98,8],[86,26],[104,26],[112,36],[112,50],[104,58],[16,58],[8,50],[8,36]];
+    } else if (shape === 'thought') {
+      pts = shapePoints(10, 18, 100, 40, 'thought');
+    } else if (shape === 'cloud') {
+      pts = cloudPoints(12, 16, 96, 36, 5);
+    } else if (shape === 'shout') {
+      pts = shapePoints(8, 8, 104, 52, 'shout');
+    } else {
+      pts = shapePoints(10, 14, 100, 40, shape);
+    }
+    var d = pts.map(function (q, i) {
+      return (i ? 'L' : 'M') + q[0].toFixed(1) + ' ' + q[1].toFixed(1);
+    }).join('') + 'Z';
+    var extra = '';
+    if (st.borderStyle === 'double')
+      extra += '<rect x="15" y="19" width="90" height="30" fill="none" stroke="' + color + '" stroke-width="1.2"/>';
+    if (shape === 'thought')
+      extra += '<circle cx="34" cy="10" r="3" fill="' + fill + '" stroke="' + color + '" stroke-width="1.4"/>' +
+               '<circle cx="26" cy="5" r="1.8" fill="' + fill + '" stroke="' + color + '" stroke-width="1.2"/>';
+    var ty = shape === 'speech' ? 46 : 39;
+    return '<svg class="cs-thumb" data-no-i18n viewBox="0 0 120 64" aria-hidden="true" focusable="false">' +
+      '<path d="' + d + '" fill="' + fill + '" stroke="' + color +
+      '" stroke-width="' + sw.toFixed(1) + '" stroke-linejoin="round"' + dash + '/>' + extra +
+      '<text x="60" y="' + ty + '" text-anchor="middle" font-size="13" font-weight="700" fill="' +
+      textColor + '">' + escText(label || '標註文字') + '</text></svg>';
+  }
   /* 引線：目標點 -> 折點 -> 文字框靠目標側中點 */
   var LEADER_SHAPES = [
     { value: 'elbow', label: '折線' },
@@ -129,6 +322,48 @@
     if (normalizeLeaderShape(shape) === 'straight') return [target, [sideX, midY]];
     var elbowX = (target[0] + sideX) / 2;
     return [target, [elbowX, target[1]], [elbowX, midY], [sideX, midY]];
+  }
+  /* #511 文字框與箭頭各自移動：命中部位判定與分開平移。
+     拖文字框只移框（x/y），箭頭端點 points[0] 不動，引線由
+     leaderPoints 依新框位置重算、連線不斷；拖端點/引線只移
+     points[0]，文字框不動。包圍盒空白不命中，避免誤選整顆。 */
+  function distToSeg(px, py, x1, y1, x2, y2) {
+    var dx = x2 - x1, dy = y2 - y1;
+    var len2 = dx * dx + dy * dy;
+    if (!len2) return Math.hypot(px - x1, py - y1);
+    var t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / len2));
+    return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+  }
+  function bbox(a) {
+    var x0 = a.x, y0 = a.y, x1 = a.x + (a.w || 0), y1 = a.y + (a.h || 0);
+    if (a.points && a.points[0]) {
+      x0 = Math.min(x0, a.points[0][0]); y0 = Math.min(y0, a.points[0][1]);
+      x1 = Math.max(x1, a.points[0][0]); y1 = Math.max(y1, a.points[0][1]);
+    }
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  }
+  /* tol：PDF pt 容差（呼叫端依縮放換算）。回傳 'tip'|'box'|'leader'|null */
+  function hitPart(a, px, py, tol) {
+    if (!a || a.x == null || a.y == null) return null;
+    var t = Math.max(2, tol || 6);
+    var tip = a.points && a.points[0];
+    if (tip && Math.hypot(tip[0] - px, tip[1] - py) <= t + 4) return 'tip';
+    if (px >= a.x - 3 && px <= a.x + (a.w || 0) + 3 &&
+        py >= a.y - 3 && py <= a.y + (a.h || 0) + 3) return 'box';
+    if (tip) {
+      var lp = leaderPoints(tip, a, a.leaderShape);
+      for (var i = 1; i < lp.length; i++) {
+        if (distToSeg(px, py, lp[i - 1][0], lp[i - 1][1],
+            lp[i][0], lp[i][1]) <= t) return 'leader';
+      }
+    }
+    return null;
+  }
+  function moveBox(a, dx, dy) { a.x += dx; a.y += dy; return a; }
+  function moveTip(a, dx, dy) {
+    if (a.points && a.points[0])
+      a.points[0] = [a.points[0][0] + dx, a.points[0][1] + dy];
+    return a;
   }
   /* #94 箭頭樣式共用定義：箭頭工具、標註引線、圖片編輯器同一套，
      不要各寫一份造成不一致。value 存入註解 arrowStyle。 */
@@ -157,7 +392,25 @@
   }
   function clampArrowSize(v) {
     v = parseFloat(v);
-    return isFinite(v) ? Math.max(0.4, Math.min(3, v)) : 1;
+    /* #497 四捨五入到小數 2 位，避免步進浮點誤差（0.30000000004）
+       寫回欄位/設定顯示長小數 */
+    return isFinite(v) ? Math.round(Math.max(0.4, Math.min(3, v)) * 100) / 100 : 1;
+  }
+  /* #497 數值欄位顯示格式化：四捨五入到小數 2 位並去掉尾隨 0，
+     回傳字串（0.10000000000000001 → '0.1'、0.30000000004 → '0.3'、
+     14.5 → '14.5'、2 → '2'）。所有線寬/箭頭大小欄位寫入前都走
+     這裡，設定當下就不閃長小數；非數值回傳空字串。 */
+  function formatDecimal(v, places) {
+    v = parseFloat(v);
+    if (!isFinite(v)) return '';
+    var p = places == null ? 2 : places;
+    return String(Number(v.toFixed(p)));
+  }
+  /* #497 判斷欄位字串是不是浮點長小數雜訊（小數位超過 4 位），
+     輸入當下即收斂格式化，不等失焦；正常輸入（0.1/0.15/1.1）
+     不受影響。 */
+  function isLongDecimalNoise(s) {
+    return typeof s === 'string' && /^-?\d+\.\d{5,}$/.test(s.trim());
   }
   /* #489 線寬下限 0.1（滑桿/輸入 step 0.1）：所有入口共用夾限，
      不要各處 Math.max(0.5) 把 0.1–0.4 夾掉。max 預設 60pt，
@@ -218,14 +471,85 @@
        tip[1] - head * Math.sin(ang + Math.PI / 6)]
     ];
   }
+  /* 文字換行（與畫面 wrapCanvas / 匯出 wrapLines 同規則）：
+     Latin 詞整體換行、CJK 逐字可斷、超寬長詞逐字斷。
+     measure(text, size) 回傳寬度（pt）。 */
+  function wrapTextLines(text, size, maxWidth, measure) {
+    var lines = [];
+    String(text || '').split('\n').forEach(function (para) {
+      if (!para) { lines.push(''); return; }
+      var tokens = para.match(/(?:(?![\u2e80-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af])[\p{L}\p{N}])(?:(?![\u2e80-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af])[\p{L}\p{N}._%+\/-])*|\s+|./gu) || [];
+      var line = '';
+      var push = function () { lines.push(line.replace(/\s+$/, '')); line = ''; };
+      tokens.forEach(function (tok) {
+        if (/^\s+$/.test(tok)) {
+          if (line && measure(line + ' ', size) <= maxWidth) line += ' ';
+          return;
+        }
+        if (measure(line + tok, size) <= maxWidth) line += tok;
+        else {
+          if (line) push();
+          if (measure(tok, size) > maxWidth) {
+            for (var ch of tok) {
+              if (measure(line + ch, size) > maxWidth && line) push();
+              line += ch;
+            }
+          } else line = tok;
+        }
+      });
+      if (line || !lines.length) lines.push(line.replace(/\s+$/, ''));
+    });
+    return lines;
+  }
+  /* 標註/便籤文字跑出框線修復：文字換行後行數×行高超過框高時，
+     框高自動長到裝得下（頂邊不動、往下長，箭頭引線連接點不跳；
+     PDF 座標 y 為底邊，故 y 同步下移）。只長不縮，使用者拉大
+     的框不被改小。畫面繪製與匯出存檔都呼叫，舊檔溢出、縮窄
+     寬度、放大字級、改行距後都會自動修正。回傳是否長高。 */
+  function fitTextBox(ann, measure) {
+    if (!ann || (ann.type !== 'callout' && ann.type !== 'note')) return false;
+    if (!ann.text || !(ann.w > 0) || typeof measure !== 'function') return false;
+    var size = ann.size || 12;
+    var padX = ann.type === 'callout' ? 8 : 6;
+    var padTop = ann.type === 'callout' ? 6 : 4;
+    /* 非矩形形狀（橢圓/雲朵/泡泡/爆炸框）邊緣內縮，文字區再收一點 */
+    var shape = ann.shape || (ann.cloud ? 'cloud' : 'rect');
+    if (ann.type === 'callout' &&
+        ['oval', 'cloud', 'thought', 'shout', 'speech'].indexOf(shape) >= 0) {
+      padX += Math.min(18, ann.w * 0.08);
+      padTop += 4;
+    }
+    var innerW = Math.max(10, ann.w - padX * 2);
+    var lines = wrapTextLines(ann.text, size, innerW, measure);
+    var lh = size * (ann.lineSpacing || ann.lineHeight || 1.35);
+    var needed = padTop + lines.length * lh + 6;
+    if (shape === 'speech' && ann.type === 'callout') needed /= 0.82;
+    if ((ann.h || 0) >= needed - 0.01) return false;
+    var top = (ann.y || 0) + (ann.h || 0);
+    ann.h = needed;
+    ann.y = top - needed;
+    /* 框貼頁面底邊時往下長會跑出頁面（y<0，存檔文字被截斷）：
+       整框上移到底邊貼齊頁底，框高不變、文字完整留在頁內 */
+    if (ann.y < 0) ann.y = 0;
+    if (ann.yTop != null) ann.yTop = ann.y + ann.h;
+    return true;
+  }
   var api = { STYLES: STYLES, styleByName: styleByName,
+    wrapTextLines: wrapTextLines, fitTextBox: fitTextBox,
     cloudPoints: cloudPoints, shapePoints: shapePoints, leaderPoints: leaderPoints,
+    isSpeechShape: isSpeechShape, speechPoints: speechPoints,
+    clampSpeechTip: clampSpeechTip, speechTextBox: speechTextBox,
+    shapeTextRect: shapeTextRect, shapeTextLayout: shapeTextLayout,
+    bbox: bbox, hitPart: hitPart, moveBox: moveBox, moveTip: moveTip,
+    distToSeg: distToSeg,
+    cloudPoints: cloudPoints, shapePoints: shapePoints, thumbnailSvg: thumbnailSvg, leaderPoints: leaderPoints,
     ARROW_STYLES: ARROW_STYLES, LEADER_STYLES: LEADER_STYLES, LEADER_SHAPES: LEADER_SHAPES,
     normalizeLeaderShape: normalizeLeaderShape,
     normalizeArrowStyle: normalizeArrowStyle,
     normalizeLeaderStyle: normalizeLeaderStyle,
     clampArrowSize: clampArrowSize, arrowHeadPoints: arrowHeadPoints,
-    clampLineWidth: clampLineWidth, arrowShaftTrim: arrowShaftTrim,
+    clampLineWidth: clampLineWidth, formatDecimal: formatDecimal,
+    isLongDecimalNoise: isLongDecimalNoise, arrowShaftTrim: arrowShaftTrim,
     arrowShaftEnd: arrowShaftEnd, curvedShaftT: curvedShaftT,
     quadPoint: quadPoint };
   global.CalloutCore = api;

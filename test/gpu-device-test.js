@@ -53,23 +53,23 @@ ok('#98 GPU 版內建隨包（vendor 含 ggml-vulkan.dll）', () => {
   assert.strictEqual(info.vulkan.installed, true);
   assert.strictEqual(info.vulkan.bundled, true);
   assert.strictEqual(M.LLAMA_RUNTIME.assetName,
-    'llama-b13642-bin-win-vulkan-x64.zip');
+    'llama-b13865-bin-win-vulkan-x64.zip');
   const fetchScript = require('../scripts/fetch-llama-server.js');
   assert.ok(fetchScript.BUNDLED_FILES.includes('ggml-vulkan.dll'));
   assert.strictEqual(fetchScript.RUNTIME.assetName,
-    'llama-b13642-bin-win-vulkan-x64.zip');
+    'llama-b13865-bin-win-vulkan-x64.zip');
   const manifest = JSON.parse(fs.readFileSync(
     path.join(vendor, 'manifest.json'), 'utf8'));
   assert.ok(manifest.files['ggml-vulkan.dll']);
   assert.strictEqual(manifest.assetName,
-    'llama-b13642-bin-win-vulkan-x64.zip');
+    'llama-b13865-bin-win-vulkan-x64.zip');
 });
 ok('Vulkan runtime 規格（官方包已核實）', () => {
   assert.strictEqual(M.LLAMA_RUNTIME_VULKAN.assetName,
-    'llama-b13642-bin-win-vulkan-x64.zip');
+    'llama-b13865-bin-win-vulkan-x64.zip');
   assert.strictEqual(M.LLAMA_RUNTIME_VULKAN.sha256,
-    'bc28e0f0d391e16449a807cea6ff3ab49b036aaab85c621f5e629d81a30db3b8');
-  assert.ok(M.llamaRuntimeDir('/m', 'vulkan').endsWith('llama.cpp-b13642-vulkan'));
+    'de6308c8e95f087e4cd9189b1e26eb731738677f6e312f9fbd008eed10121305');
+  assert.ok(M.llamaRuntimeDir('/m', 'vulkan').endsWith('llama.cpp-b13865-vulkan'));
 });
 ok('systemSpecs 回 RAM/CPU/磁碟規格', () => {
   const s = M.systemSpecs(os.tmpdir());

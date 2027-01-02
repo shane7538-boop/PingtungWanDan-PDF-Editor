@@ -736,7 +736,8 @@
     c.lineWidth = lineWidthVal();
     c.globalAlpha = +el('ie-brush-opacity').value / 100;
     c.lineCap = 'round'; c.lineJoin = 'round';
-    if (CC) {
+    var isSpeech = st.shape === 'speech';
+    if (CC && !isSpeech) {
       var lp = CC.leaderPoints(target, box, el('ie-leader-shape') ? el('ie-leader-shape').value : 'elbow');
       var leaderStyle = el('ie-leader-style') ? el('ie-leader-style').value : 'solid';
       /* #489 引線線身回縮：目標端（雙向時框端也）停在箭頭頭內，平端點 */
@@ -785,7 +786,7 @@
         arrowHead(c, lp[lp.length-1][0], lp[lp.length-1][1], ang2, 'solid');
       }
     }
-    var pts = CC && CC.shapePoints ? CC.shapePoints(box.x, box.y, box.w, box.h, st.shape || (st.cloud ? 'cloud' : 'rect'))
+    var pts = CC && CC.shapePoints ? CC.shapePoints(box.x, box.y, box.w, box.h, st.shape || (st.cloud ? 'cloud' : 'rect'), target)
       : [[box.x, box.y], [box.x + box.w, box.y], [box.x + box.w, box.y + box.h], [box.x, box.y + box.h]];
     c.beginPath();
     pts.forEach(function (q, i) { i ? c.lineTo(q[0], q[1]) : c.moveTo(q[0], q[1]); });
@@ -811,7 +812,15 @@
       (el('ie-text-bold').checked ? 'bold ' : '') + size + 'px ' + el('ie-text-font').value;
     c.fillStyle = st.textColor || (st.fill ? '#ffffff' : col);
     c.textBaseline = 'top';
-    text.split('\n').forEach(function (line, i) {
+    var lines = text.split('\n');
+    if (isSpeech) {
+      c.textAlign = 'center';
+      var ty = box.y + Math.max(6, (box.h - lines.length * size * 1.3) / 2);
+      lines.forEach(function (line, i) {
+        c.fillText(line, box.x + box.w / 2, ty + i * size * 1.3, Math.max(10, box.w - 28));
+      });
+      c.textAlign = 'left';
+    } else lines.forEach(function (line, i) {
       c.fillText(line, box.x + 10, box.y + 8 + i * size * 1.3, Math.max(10, box.w - 20));
     });
     c.restore();
@@ -1017,16 +1026,24 @@
   function bindEvents() {
     if (window.CalloutCore && el('ie-callout-styles')) {
       el('ie-callout-styles').innerHTML = window.CalloutCore.STYLES.map(function (st) {
-        return '<button type="button" class="callout-style-btn" data-style="' + st.name + '">' +
-          '<span class="cs-box cs-' + (st.shape || 'rect') + (st.borderStyle === 'dotted' ? ' cs-dotted' : st.dashed ? ' cs-dashed' : '') + (st.borderStyle === 'double' ? ' cs-double' : '') +
-          '" style="border-color:' + st.color + ';background:' + (st.fill || '#fff') +
-          ';color:' + (st.textColor || (st.fill ? '#fff' : st.color)) + ';border-width:' + (st.lineWidthMul > 1.5 ? 4 : 2) + 'px">T</span>' +
+        var on = S.calloutStyle === st.name;
+        return '<button type="button" class="callout-style-btn' + (on ? ' active' : '') +
+          '" data-style="' + st.name + '" aria-pressed="' + (on ? 'true' : 'false') + '">' +
+          (on ? '<span class="cs-check" aria-hidden="true">✓</span>' : '') +
+          window.CalloutCore.thumbnailSvg(st, window.I18nCore && window.I18n ? window.I18nCore.t(window.I18n.get(), '標註文字') : undefined) +
           '<span class="cs-name">' + st.name + '</span></button>';
       }).join('');
       Array.prototype.forEach.call(el('ie-callout-styles').querySelectorAll('.callout-style-btn'),
         function (btn) {
           btn.addEventListener('click', function () {
             S.calloutStyle = btn.dataset.style;
+            Array.prototype.forEach.call(el('ie-callout-styles').querySelectorAll('.callout-style-btn'),
+              function (b) { var on2 = b === btn;
+                b.classList.toggle('active', on2);
+                b.setAttribute('aria-pressed', on2 ? 'true' : 'false');
+                var ck = b.querySelector('.cs-check');
+                if (on2 && !ck) b.insertAdjacentHTML('afterbegin', '<span class="cs-check" aria-hidden="true">✓</span>');
+                if (!on2 && ck) ck.remove(); });
             var st = window.CalloutCore.styleByName(S.calloutStyle);
             el('ie-color').value = st.color;
             setHint('標註樣式：' + st.name + '，先點目標、再拖出文字框');
@@ -1114,10 +1131,15 @@
       previewAdjust();
     });
     el('ie-brush-size').addEventListener('input', function () {
-      el('ie-brush-size-num').value = el('ie-brush-size').value;
+      /* #497 滑桿值格式化後再寫入數值欄位，不閃長小數 */
+      el('ie-brush-size-num').value = window.CalloutCore
+        ? window.CalloutCore.formatDecimal(el('ie-brush-size').value)
+        : el('ie-brush-size').value;
     });
     el('ie-brush-size-num').addEventListener('input', function () {
-      el('ie-brush-size').value = Math.min(120, lineWidthVal());
+      el('ie-brush-size').value = window.CalloutCore
+        ? window.CalloutCore.formatDecimal(Math.min(120, lineWidthVal()))
+        : Math.min(120, lineWidthVal());
     });
     el('ie-fill-opacity').addEventListener('input', function () {
       el('ie-fill-opacity-num').value = el('ie-fill-opacity').value;
