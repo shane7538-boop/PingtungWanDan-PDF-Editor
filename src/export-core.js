@@ -63,6 +63,58 @@
     return !!(a.text || a.dataUrl);
   }
 
+  /* #511 標註物件往返：比照圖章，標註資料存 PieceInfo，
+     重開還原成 callout 註解，文字框與箭頭端點位置保持、
+     仍可各自移動；未修改不重畫，已修改/刪除真擦舊文字與
+     舊引線/框向量（同色且落在舊包圍盒內才擦，不誤刪底圖）。 */
+  var CALLOUT_FIELDS = ['text', 'x', 'y', 'w', 'h', 'points', 'size',
+    'color', 'borderColor', 'fill', 'bg', 'cloud', 'dashed', 'shape',
+    'borderStyle', 'lineWidthMul', 'textColor', 'styleName', 'lineWidth',
+    'arrowStyle', 'arrowSize', 'leaderStyle', 'leaderShape', 'opacity',
+    'bold', 'italic', 'underline', 'align', 'lineSpacing', 'lineHeight',
+    'fontFamily', 'blendMode'];
+  function serializeCallout(ann) {
+    var out = { type: 'callout' };
+    CALLOUT_FIELDS.forEach(function (k) {
+      if (ann && ann[k] !== undefined)
+        out[k] = k === 'points'
+          ? JSON.parse(JSON.stringify(ann[k])) : ann[k];
+    });
+    return out;
+  }
+  function calloutDataEquals(ann, data) {
+    if (!ann || !data) return false;
+    return JSON.stringify(serializeCallout(ann)) ===
+      JSON.stringify(serializeCallout(data));
+  }
+  function validCalloutData(a) {
+    if (!a || a.type !== 'callout') return false;
+    if (![a.x, a.y, a.w, a.h].every(function (v) {
+      return typeof v === 'number' && isFinite(v);
+    })) return false;
+    if (!(a.w > 0 && a.h > 0 && a.w < 10000 && a.h < 10000)) return false;
+    if (!Array.isArray(a.points) || !a.points[0] ||
+        !isFinite(a.points[0][0]) || !isFinite(a.points[0][1])) return false;
+    if (a.text != null && typeof a.text !== 'string') return false;
+    return true;
+  }
+  function calloutUnionRect(a) {
+    var tip = (a.points && a.points[0]) || [a.x, a.y];
+    var x0 = Math.min(a.x, tip[0]), y0 = Math.min(a.y, tip[1]);
+    var x1 = Math.max(a.x + a.w, tip[0]), y1 = Math.max(a.y + a.h, tip[1]);
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  }
+  /* 舊引線/框向量擦除色：箭頭/引線/框同色＋填色＋白底 */
+  function calloutEraseColors(a) {
+    var cols = [];
+    [a && a.color, a && a.borderColor, a && a.fill, a && a.bg, '#ffffff']
+      .forEach(function (c) {
+        if (/^#[0-9a-f]{6}$/i.test(c || '') &&
+            cols.indexOf(c.toLowerCase()) < 0) cols.push(c.toLowerCase());
+      });
+    return cols;
+  }
+
   function hexToRgb(PDFLib, hex) {
     if (!/^#?[0-9a-f]{3}([0-9a-f]{3})?$/i.test(String(hex || ''))) return PDFLib.rgb(1, 1, 1);
     var h = String(hex || '#000000').replace('#', '');
@@ -629,6 +681,16 @@
         break;
       }
       case 'callout': {
+        /* #511 重開還原未修改：來源頁已有同一顆標註，不重畫
+           避免疊字/引線變粗；已修改真擦不到才白底遮舊包圍盒。 */
+        if (ann._restoredData && calloutDataEquals(ann, ann._restoredData))
+          break;
+        if (ann._restoredRect && !ctx.erased) {
+          var crr = ann._restoredRect;
+          page.drawRectangle({ x: crr.x - 1, y: crr.y - 1,
+            width: crr.w + 2, height: crr.h + 2,
+            color: PDFLib.rgb(1, 1, 1), opacity: op });
+        }
         // #60 標註：引線折線+箭頭、雲朵/填滿/虛線樣式，存入 PDF 內容
         var CC = windowCalloutCore();
         var tp = ann.points && ann.points[0];
@@ -1936,6 +1998,10 @@
          邊框向量在下方一併真刪，不只白底遮蓋。 */
       if (a.type === 'stamp' && a._restoredRect && a._restoredData)
         return !stampDataEquals(a, a._restoredData);
+      /* #511 重開還原且已修改/移動的標註：舊文字真移除，
+         舊引線/箭頭/框向量在下方同色真刪。 */
+      if (a.type === 'callout' && a._restoredRect && a._restoredData)
+        return !calloutDataEquals(a, a._restoredData);
       return false;
     });
     /* #415 未編輯不底層替換 */
@@ -1964,8 +2030,18 @@
         if (a.type === 'stamp') vectorEraseRects.push(a._restoredRect);
         return;
       }
+      if (a.type === 'callout') {
+        /* 舊文字在舊文字框內；舊向量在舊包圍盒內且同色才擦 */
+        var old = a._restoredData || a;
+        eraseRects.push({ x: old.x, y: old.y, w: old.w, h: old.h });
+        eraseRectAnn.push(ai);
+        vectorEraseRects.push(Object.assign({}, a._restoredRect,
+          { _colors: calloutEraseColors(old) }));
+        return;
+      }
       if (a._eraseRestored)
-        vectorEraseRects.push({ x: a.x, y: a.y, w: a.w, h: a.h });
+        vectorEraseRects.push({ x: a.x, y: a.y, w: a.w, h: a.h,
+          _colors: a._eraseColors || null });
       if (a.eraseRect) { eraseRects.push(a.eraseRect); eraseRectAnn.push(ai); }
       eraseRects.push({ x: a.x, y: a.y, w: a.w, h: a.h }); eraseRectAnn.push(ai);
     });
@@ -2017,9 +2093,20 @@
           pageShapes.forEach(function (sh) {
             if (haveEdit[sh.index] || sh.hasClip || !sh.bbox) return;
             var inside = vectorEraseRects.some(function (r) {
-              return sh.bbox[0] >= r.x - 2 && sh.bbox[1] >= r.y - 2 &&
+              if (!(sh.bbox[0] >= r.x - 2 && sh.bbox[1] >= r.y - 2 &&
                 sh.bbox[0] + sh.bbox[2] <= r.x + r.w + 2 &&
-                sh.bbox[1] + sh.bbox[3] <= r.y + r.h + 2;
+                sh.bbox[1] + sh.bbox[3] <= r.y + r.h + 2)) return false;
+              /* #511 標註舊向量只擦同色（引線/箭頭/框/填色），
+                 包圍盒內底圖的異色線條不誤刪。 */
+              if (!r._colors || !r._colors.length) return true;
+              var hexOf = function (c) {
+                return c ? '#' + c.map(function (v) {
+                  return Math.round(Math.max(0, Math.min(1, v)) * 255)
+                    .toString(16).padStart(2, '0');
+                }).join('') : null;
+              };
+              return r._colors.indexOf(hexOf(sh.stroke)) >= 0 ||
+                r._colors.indexOf(hexOf(sh.fill)) >= 0;
             });
             if (inside) localEdits.push({ index: sh.index, delete: true });
           });
@@ -2143,7 +2230,7 @@
   function embedTables(out, PDFLib, opts, indices) {
     if (opts.flattenAll || opts.sanitize) return 0;
     var TC = tableCore();
-    var tables = [], stamps = [];
+    var tables = [], stamps = [], callouts = [];
     indices.forEach(function (idx, k) {
       var pg = opts.pages[idx];
       (pg.anns || []).forEach(function (a) {
@@ -2154,9 +2241,12 @@
         if (a.type === 'stamp' && validStampData(a) &&
             (!a.dataUrl || a.dataUrl.length <= 4000000))
           stamps.push({ page: k, ann: serializeStamp(a) });
+        /* #511 標註物件往返：文字框＋箭頭端點位置重開保持 */
+        if (a.type === 'callout' && validCalloutData(a))
+          callouts.push({ page: k, ann: serializeCallout(a) });
       });
     });
-    if (!tables.length && !stamps.length) return 0;
+    if (!tables.length && !stamps.length && !callouts.length) return 0;
     var piece = out.context.obj({});
     var put = function (name, kind, key, list) {
       if (!list.length) return;
@@ -2171,8 +2261,35 @@
     };
     put('PWDTable', 'tables', 'tables', tables);
     put('PWDStamp', 'stamps', 'stamps', stamps);
+    put('PWDCallout', 'callouts', 'callouts', callouts);
     out.catalog.set(PDFLib.PDFName.of('PieceInfo'), piece);
-    return tables.length + stamps.length;
+    return tables.length + stamps.length + callouts.length;
+  }
+  async function readCallouts(PDFLib, bytes) {
+    try {
+      var doc = await PDFLib.PDFDocument.load(bytes,
+        { ignoreEncryption: true });
+      var piece = doc.catalog.lookup(PDFLib.PDFName.of('PieceInfo'));
+      if (!piece || !piece.lookup) return [];
+      var entry = piece.lookup(PDFLib.PDFName.of('PWDCallout'));
+      if (!entry || !entry.lookup) return [];
+      var data = entry.lookup(PDFLib.PDFName.of('Data'));
+      if (!data || !data.decodeText) return [];
+      var parsed = JSON.parse(data.decodeText());
+      if (!parsed || parsed.kind !== 'callouts' ||
+          !Array.isArray(parsed.callouts)) return [];
+      return parsed.callouts.filter(function (it) {
+        return it && typeof it.page === 'number' &&
+          validCalloutData(it.ann);
+      }).map(function (it) {
+        var ann = serializeCallout(
+          JSON.parse(JSON.stringify(it.ann)));
+        ann._restoredRect = calloutUnionRect(ann);
+        ann._restoredData = serializeCallout(ann);
+        ann._eraseColors = calloutEraseColors(ann);
+        return { page: it.page, ann: ann };
+      });
+    } catch (e) { return []; }
   }
   async function readStamps(PDFLib, bytes) {
     try {
@@ -2625,6 +2742,8 @@
     batchTransform: batchTransform, imposePdf: imposePdf, bookletOrder: bookletOrder,
     readTables: readTables, readStamps: readStamps,
     serializeStamp: serializeStamp, stampDataEquals: stampDataEquals,
+    readCallouts: readCallouts, serializeCallout: serializeCallout,
+    calloutDataEquals: calloutDataEquals,
     createFormFields: createFormFields, formatPageText: formatPageText, flattenSourceAnnots: flattenSourceAnnots,
     drawHeaderFooter: drawHeaderFooter, stripHeaderFooterFromPage: stripHeaderFooterFromPage,
     removeHeaderFooterFromBytes: removeHeaderFooterFromBytes,

@@ -130,6 +130,48 @@
     var elbowX = (target[0] + sideX) / 2;
     return [target, [elbowX, target[1]], [elbowX, midY], [sideX, midY]];
   }
+  /* #511 文字框與箭頭各自移動：命中部位判定與分開平移。
+     拖文字框只移框（x/y），箭頭端點 points[0] 不動，引線由
+     leaderPoints 依新框位置重算、連線不斷；拖端點/引線只移
+     points[0]，文字框不動。包圍盒空白不命中，避免誤選整顆。 */
+  function distToSeg(px, py, x1, y1, x2, y2) {
+    var dx = x2 - x1, dy = y2 - y1;
+    var len2 = dx * dx + dy * dy;
+    if (!len2) return Math.hypot(px - x1, py - y1);
+    var t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / len2));
+    return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+  }
+  function bbox(a) {
+    var x0 = a.x, y0 = a.y, x1 = a.x + (a.w || 0), y1 = a.y + (a.h || 0);
+    if (a.points && a.points[0]) {
+      x0 = Math.min(x0, a.points[0][0]); y0 = Math.min(y0, a.points[0][1]);
+      x1 = Math.max(x1, a.points[0][0]); y1 = Math.max(y1, a.points[0][1]);
+    }
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  }
+  /* tol：PDF pt 容差（呼叫端依縮放換算）。回傳 'tip'|'box'|'leader'|null */
+  function hitPart(a, px, py, tol) {
+    if (!a || a.x == null || a.y == null) return null;
+    var t = Math.max(2, tol || 6);
+    var tip = a.points && a.points[0];
+    if (tip && Math.hypot(tip[0] - px, tip[1] - py) <= t + 4) return 'tip';
+    if (px >= a.x - 3 && px <= a.x + (a.w || 0) + 3 &&
+        py >= a.y - 3 && py <= a.y + (a.h || 0) + 3) return 'box';
+    if (tip) {
+      var lp = leaderPoints(tip, a, a.leaderShape);
+      for (var i = 1; i < lp.length; i++) {
+        if (distToSeg(px, py, lp[i - 1][0], lp[i - 1][1],
+            lp[i][0], lp[i][1]) <= t) return 'leader';
+      }
+    }
+    return null;
+  }
+  function moveBox(a, dx, dy) { a.x += dx; a.y += dy; return a; }
+  function moveTip(a, dx, dy) {
+    if (a.points && a.points[0])
+      a.points[0] = [a.points[0][0] + dx, a.points[0][1] + dy];
+    return a;
+  }
   /* #94 箭頭樣式共用定義：箭頭工具、標註引線、圖片編輯器同一套，
      不要各寫一份造成不一致。value 存入註解 arrowStyle。 */
   var ARROW_STYLES = [
@@ -220,6 +262,8 @@
   }
   var api = { STYLES: STYLES, styleByName: styleByName,
     cloudPoints: cloudPoints, shapePoints: shapePoints, leaderPoints: leaderPoints,
+    bbox: bbox, hitPart: hitPart, moveBox: moveBox, moveTip: moveTip,
+    distToSeg: distToSeg,
     ARROW_STYLES: ARROW_STYLES, LEADER_STYLES: LEADER_STYLES, LEADER_SHAPES: LEADER_SHAPES,
     normalizeLeaderShape: normalizeLeaderShape,
     normalizeArrowStyle: normalizeArrowStyle,

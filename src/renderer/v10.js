@@ -1599,8 +1599,32 @@ window.addEventListener('pdf-doc-changed', (e) => {
     ((e.detail && e.detail.name) || '（未開啟）') + '（歷史依文件分開）';
 });
 setTimeout(refreshEngineLabel, 600);
+/* #511 標註「翻譯」按鈕：翻一段純文字並回傳譯文，沿用文字翻譯
+   的方式（AI/Google/Bing）與原始/目標語言設定。AI 模型未啟動
+   時比照 #488 停止並跳「我的模型」，回傳 null（呼叫端保留原文）。 */
+async function translatePlainText(text) {
+  const cfg = llmConfig();
+  const langSel = $('#ai-lang');
+  if (langSel && langSel.value) cfg.targetLang = langSel.value;
+  const srcSel = $('#ai-source-lang');
+  if (srcSel && srcSel.value) cfg.sourceLang = srcSel.value;
+  const eng = translateEngine();
+  if (eng !== 'ai') {
+    const r = await onlineTranslateText(eng, text, cfg.sourceLang,
+      cfg.targetLang, null);
+    return r.text;
+  }
+  const ready = await ensureAiTranslateModelReady(
+    (m) => B.status(m));
+  if (!ready) return null;
+  const invalid = Llm.validateConfig(cfg);
+  if (invalid) throw new Error(invalid);
+  const r = await Llm.translate(text, cfg,
+    (messages, opts) => chatFn(cfg, messages, opts), null, null);
+  return r.text;
+}
 window.V10UI = { openAiPane, runAi, llmConfig, chatFn, refreshEngineLabel, sendChat, showAiTab,
-  ensureAiTranslateModelReady,
+  ensureAiTranslateModelReady, translatePlainText,
   translateEngine, setTranslateEngine, syncTranslateEngineUI, googleTranslateText,
   bingTranslateText, onlineTranslateText, bingCredentials,
   bindBingCredentialInputs,

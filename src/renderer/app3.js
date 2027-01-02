@@ -322,13 +322,22 @@ function bindScrollPageEdit(holder, idx) {
     const move = (ev) => {
       if (drag !== d) return;
       const { px, py } = pos(ev);
+      if (d.kind === 'callout-leader') {
+        const ldx = px - d.last[0], ldy = py - d.last[1];
+        d.last = [px, py];
+        if (ldx || ldy) {
+          window.CalloutCore.moveTip(d.ann, ldx, ldy);
+          d.moved = true; refreshScrollAnns(idx);
+        }
+        return;
+      }
       const [dx, dy] = B.dragLockDeltaFor(d, px, py, ev.shiftKey); d.last = [px, py];
       if (dx || dy) {
         if (!d.moved && d.ownsHistory === false) {
           B.pushHistory(); d.ownsHistory = true;
         }
         /* #465/#461 整合：document 追蹤也要整組移動（註解＋已多選線條）。 */
-        if (B.moveSelectionGroup) B.moveSelectionGroup(idx, dx, dy, d.ann);
+        if (B.moveSelectionGroup) B.moveSelectionGroup(idx, dx, dy, d.ann, d.part);
         else B.translateAnn(d.ann, dx, dy);
         d.last = [px, py]; d.moved = true;
         refreshScrollAnns(idx);
@@ -578,12 +587,18 @@ function bindScrollPageEdit(holder, idx) {
         } else if (keepGroup) B.selectedId = hit.id;
         if (hit) {
           B.pushHistory();
-          drag = { kind: 'move', ann: hit, last: [px, py], moved: false, ownsHistory: true,
-            grab: [px - B.annAnchor(hit)[0], py - B.annAnchor(hit)[1]] };
+          const part = hit.type === 'callout' && B.calloutHitPart
+            ? B.calloutHitPart(hit, px, py) : null;
+          drag = (part === 'tip' || part === 'leader')
+            ? { kind: 'callout-leader', ann: hit, last: [px, py], moved: false, ownsHistory: true }
+            : { kind: 'move', ann: hit, last: [px, py], moved: false, ownsHistory: true, part,
+                grab: [px - B.annAnchor(hit)[0], py - B.annAnchor(hit)[1]] };
           startMoveDoc(drag);
           refreshScrollAnns(idx);
           B.updateProps();
-          B.status('已選取第 ' + (idx + 1) + ' 頁註解，可拖曳移動、右側改屬性');
+          B.status(part === 'tip' || part === 'leader'
+            ? '拖曳移動箭頭端點（文字框不動，引線保持連接）'
+            : '已選取第 ' + (idx + 1) + ' 頁註解，可拖曳移動、右側改屬性');
           return;
         }
         refreshScrollAnns(idx);
@@ -640,8 +655,16 @@ function bindScrollPageEdit(holder, idx) {
           : null);
       B.selectedId = hit ? hit.id : null;
       if (B.multiSel) B.multiSel.clear();
-      if (hit) { B.pushHistory(); drag = { kind: 'move', ann: hit, last: [px, py], moved: false, ownsHistory: true,
-            grab: [px - B.annAnchor(hit)[0], py - B.annAnchor(hit)[1]] }; startMoveDoc(drag); }
+      if (hit) {
+        B.pushHistory();
+        const part = hit.type === 'callout' && B.calloutHitPart
+          ? B.calloutHitPart(hit, px, py) : null;
+        drag = (part === 'tip' || part === 'leader')
+          ? { kind: 'callout-leader', ann: hit, last: [px, py], moved: false, ownsHistory: true }
+          : { kind: 'move', ann: hit, last: [px, py], moved: false, ownsHistory: true, part,
+              grab: [px - B.annAnchor(hit)[0], py - B.annAnchor(hit)[1]] };
+        startMoveDoc(drag);
+      }
       refreshScrollAnns(idx);
       B.updateProps();
       B.status(hit ? '已選取第 ' + (idx + 1) + ' 頁註解，可拖曳移動、右側改屬性'
@@ -696,6 +719,7 @@ function bindScrollPageEdit(holder, idx) {
       return;
     }
     if (drag.kind === 'textsel') return; // document 層級處理（跨頁）
+    if (drag.kind === 'callout-leader') return; // document 追蹤處理
     const { px, py } = pos(e);
     if (drag.kind === 'marquee') {
       drag.last = [px, py];
@@ -714,7 +738,7 @@ function bindScrollPageEdit(holder, idx) {
         if (!drag.moved && drag.ownsHistory === false) {
           B.pushHistory(); drag.ownsHistory = true;
         }
-        if (B.moveSelectionGroup) B.moveSelectionGroup(idx, dx, dy, drag.ann);
+        if (B.moveSelectionGroup) B.moveSelectionGroup(idx, dx, dy, drag.ann, drag.part);
         else B.translateAnn(drag.ann, dx, dy);
         drag.last = [px, py]; drag.moved = true;
         refreshScrollAnns(idx);
@@ -769,6 +793,11 @@ function bindScrollPageEdit(holder, idx) {
     if (!drag || drag.kind === 'textsel') return; // textsel 由 document 處理（跨頁）
     const d = drag; drag = null;
     const { px, py } = pos(e);
+    if (d.kind === 'callout-leader') {
+      if (d.docBound) { drag = d; return; } // 交 document up 處理
+      refreshScrollAnns(idx); B.updateProps();
+      return;
+    }
     if (d.kind === 'move') {
       if (d.docBound) { drag = d; return; } // 交 document up 處理跨頁落點
       if (!d.moved && d.ownsHistory && B.undoStack) B.undoStack.pop();

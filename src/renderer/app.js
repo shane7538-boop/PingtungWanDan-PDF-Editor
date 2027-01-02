@@ -520,7 +520,9 @@ async function loadSource(name, bytes, path) {
   try { tables = await window.ExportCore.readTables(PDFLib, bytes); } catch (e) { /* 無表格物件 */ }
   let stamps = [];
   try { stamps = await window.ExportCore.readStamps(PDFLib, bytes); } catch (e) { /* 無圖章物件 */ }
-  return { name, bytes, path: path || null, doc, pageCount: doc.numPages, fields, dims, tables, stamps, textCache: new Map(), decryptNote, wasEncrypted };
+  let callouts = [];
+  try { callouts = await window.ExportCore.readCallouts(PDFLib, bytes); } catch (e) { /* 無標註物件 */ }
+  return { name, bytes, path: path || null, doc, pageCount: doc.numPages, fields, dims, tables, stamps, callouts, textCache: new Map(), decryptNote, wasEncrypted };
 }
 
 
@@ -809,6 +811,11 @@ async function openDocument(name, bytes, path, newTab) {
       if (d.pages[it.page]) d.pages[it.page].anns.push(
         Object.assign({}, it.ann, { id: uid++ }));
     });
+    /* #511 重開還原標註物件：文字框/箭頭端點位置保持、仍可各自移動 */
+    (src.callouts || []).forEach(it => {
+      if (d.pages[it.page]) d.pages[it.page].anns.push(
+        Object.assign({}, it.ann, { id: uid++ }));
+    });
     try {
       const md = await src.doc.getMetadata();
       d.metadata.title = (md.info && md.info.Title) ||
@@ -914,6 +921,10 @@ async function mergeDocuments(files, insertAt) {
         Object.assign({}, it.ann, { id: uid++ }));
     });
     (src.stamps || []).forEach(it => {
+      if (newPages[it.page]) newPages[it.page].anns.push(
+        Object.assign({}, it.ann, { id: uid++ }));
+    });
+    (src.callouts || []).forEach(it => {
       if (newPages[it.page]) newPages[it.page].anns.push(
         Object.assign({}, it.ann, { id: uid++ }));
     });
@@ -1279,10 +1290,20 @@ function inlineEditAnn(pageIdx, ann, ctx) {
     toPdf: (vx, vy) => viewToPdfAlt(vx, vy, pg, sv),
     clientX: ctx.clientX, clientY: ctx.clientY, onCommit: ctx.onCommit });
 }
+/* #511 標註命中部位：'tip' 箭頭端點、'leader' 引線、'box' 文字框；
+   包圍盒空白回 null，不誤選整顆。容差依目前縮放換算。 */
+function calloutHitPart(a, px, py) {
+  if (!a || a.type !== 'callout' || !window.CalloutCore) return null;
+  return window.CalloutCore.hitPart(a, px, py, 8 / Math.max(scale, 0.5));
+}
 function hitTestPage(pageIdx, px, py) {
   const anns = pages[pageIdx].anns || [];
   for (let i = anns.length - 1; i >= 0; i--) {
     if (isEraseCoverAnn(anns[i])) continue; // #490 擦除遮蓋不可選
+    if (anns[i].type === 'callout') {
+      if (calloutHitPart(anns[i], px, py)) return anns[i];
+      continue;
+    }
     const b = annBBox(anns[i]);
     if (px >= b.x - 3 && px <= b.x + b.w + 3 && py >= b.y - 3 && py <= b.y + b.h + 3)
       return anns[i];
@@ -1889,15 +1910,22 @@ async function marqueeSelectObjects(idx, rect, opts) {
 }
 /* #465 整組移動：拖已多選註解時，已多選線條/箭頭同量移動；
    舊版主頁只移註解、右頁/連續只移單一註解，線條留在原處看似殘影。 */
-function moveSelectionGroup(pageIdx, dx, dy, primaryAnn) {
+function moveSelectionGroup(pageIdx, dx, dy, primaryAnn, part) {
   const pg = pages[pageIdx]; if (!pg || (!dx && !dy)) return 0;
   /* primaryAnn 為 null＝拖已多選線條本身發起，整組（本頁線條＋
-     已多選註解）一起移動；拖未多選註解則只移該註解。 */
+     已多選註解）一起移動；拖未多選註解則只移該註解。
+     #511 單獨拖標註文字框（part='box'）只移文字框，箭頭端點
+     不動、引線跟隨；多選整組移動時標註整顆一起移。 */
   const groupMove = !primaryAnn || multiSel.has(primaryAnn.id);
   const anns = groupMove && multiSel.size
     ? (pg.anns || []).filter(a => multiSel.has(a.id))
     : (primaryAnn ? [primaryAnn] : []);
-  anns.forEach(a => translateAnn(a, dx, dy));
+  anns.forEach(a => {
+    if (part === 'box' && a === primaryAnn && a.type === 'callout' &&
+        !(groupMove && multiSel.size > 1) && window.CalloutCore)
+      window.CalloutCore.moveBox(a, dx, dy);
+    else translateAnn(a, dx, dy);
+  });
   let moved = anns.length;
   if (groupMove) {
     selectedVectors.filter(x => x.pageIdx === pageIdx).forEach(x => {
@@ -2353,6 +2381,15 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
     const move = (ev) => {
       if (drag !== d) return;
       const [px, py] = posFor(ev);
+      if (d.kind === 'callout-leader') {
+        const ldx = px - d.last[0], ldy = py - d.last[1];
+        d.last = [px, py];
+        if (ldx || ldy) {
+          window.CalloutCore.moveTip(d.ann, ldx, ldy);
+          d.moved = true; redrawFn();
+        }
+        return;
+      }
       const [dx, dy] = dragLockDeltaFor(d, px, py, ev.shiftKey); d.last = [px, py];
       if (dx || dy) {
         if (!d.moved && d.ownsHistory === false) {
@@ -2360,7 +2397,7 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
         }
         /* #465/#461 整合：document 追蹤也要整組移動（註解＋已多選線條），
            只移註解會把線條留在原處。 */
-        moveSelectionGroup(d.idx, dx, dy, d.ann);
+        moveSelectionGroup(d.idx, dx, dy, d.ann, d.part);
         d.last = [px, py]; d.moved = true;
         redrawFn();
       }
@@ -2486,11 +2523,16 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
         } else if (keepGroup) selectedId = hit.id;
         if (hit) {
           pushHistory();
-          drag = { kind: 'move', ann: hit, last: [px, py], moved: false, idx, ownsHistory: true,
-            grab: [px - annAnchor(hit)[0], py - annAnchor(hit)[1]] };
+          const part = hit.type === 'callout' ? calloutHitPart(hit, px, py) : null;
+          drag = (part === 'tip' || part === 'leader')
+            ? { kind: 'callout-leader', ann: hit, last: [px, py], moved: false, idx, ownsHistory: true }
+            : { kind: 'move', ann: hit, last: [px, py], moved: false, idx, ownsHistory: true, part,
+                grab: [px - annAnchor(hit)[0], py - annAnchor(hit)[1]] };
           startAltMoveDoc(drag);
           redrawFn(); updateProps();
-          status('已選取第 ' + (idx + 1) + ' 頁註解，可拖曳移動、右側改屬性');
+          status(part === 'tip' || part === 'leader'
+            ? '拖曳移動箭頭端點（文字框不動，引線保持連接）'
+            : '已選取第 ' + (idx + 1) + ' 頁註解，可拖曳移動、右側改屬性');
           return;
         }
         redrawFn(); updateProps();
@@ -2541,8 +2583,15 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
         await detectLegacyStampAt(idx, px, py).catch(() => null);
       selectedId = hit ? hit.id : null;
       multiSel.clear();
-      if (hit) { pushHistory(); drag = { kind: 'move', ann: hit, last: [px, py], moved: false, idx, ownsHistory: true,
-            grab: [px - annAnchor(hit)[0], py - annAnchor(hit)[1]] }; startAltMoveDoc(drag); }
+      if (hit) {
+        pushHistory();
+        const part = hit.type === 'callout' ? calloutHitPart(hit, px, py) : null;
+        drag = (part === 'tip' || part === 'leader')
+          ? { kind: 'callout-leader', ann: hit, last: [px, py], moved: false, idx, ownsHistory: true }
+          : { kind: 'move', ann: hit, last: [px, py], moved: false, idx, ownsHistory: true, part,
+              grab: [px - annAnchor(hit)[0], py - annAnchor(hit)[1]] };
+        startAltMoveDoc(drag);
+      }
       redrawFn(); updateProps();
       if (hit) status('已選取第 ' + (idx + 1) + ' 頁註解，可拖曳移動、右側改屬性');
       return;
@@ -2612,7 +2661,13 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
       return;
     }
     if (drag.kind === 'callout-leader') {
-      drag.ann.points[0] = [px, py]; drag.moved = true; drawOverlay();
+      if (drag.docBound) return;
+      const ldx = px - drag.last[0], ldy = py - drag.last[1];
+      drag.last = [px, py];
+      if (ldx || ldy) {
+        window.CalloutCore.moveTip(drag.ann, ldx, ldy);
+        drag.moved = true; redrawFn();
+      }
     } else if (drag.kind === 'move') {
       if (drag.docBound) return;
       /* 點一下已多選線（未拖動）要在放開時收合單選，
@@ -2625,7 +2680,7 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
         if (!drag.moved && drag.ownsHistory === false) {
           pushHistory(); drag.ownsHistory = true;
         }
-        moveSelectionGroup(drag.idx, dx, dy, drag.ann);
+        moveSelectionGroup(drag.idx, dx, dy, drag.ann, drag.part);
         drag.last = [px, py]; drag.moved = true;
         redrawFn();
       }
@@ -2765,6 +2820,7 @@ function drawSecondPageAnns(pg, vs, cssW, cssH, dpr) {
   const k = scale, H = vs.baseH;
   const X = x => (x - (vs.ox || 0)) * k, Y = y => (H - (y - (vs.oy || 0))) * k;
   (pg.anns || []).forEach(a => {
+    if (calloutUnchanged(a) || stampUnchanged(a)) return; // 來源頁已有，不重畫
     ctx.save();
     ctx.globalAlpha = a.opacity == null ? 0.9 : a.opacity;
     ctx.strokeStyle = a.color || '#d32f2f';
@@ -2967,14 +3023,15 @@ function detachImageEdit(a) {
    真刪不到才白底遮）；複製/貼上/跨頁的副本解除還原綁定，
    否則副本會被當未修改不畫、或擦到原頁位置。 */
 function isRestoredAnn(a) {
-  return !!(a && (a.type === 'table' || a.type === 'stamp') &&
-    a._restoredRect);
+  return !!(a && (a.type === 'table' || a.type === 'stamp' ||
+    a.type === 'callout') && a._restoredRect);
 }
 function restoredCoverAnn(a) {
   if (!isRestoredAnn(a)) return null;
   const r = a._restoredRect;
   return { id: uid++, type: 'cover', text: '', size: 12,
     color: '#000000', bg: '#ffffff', _eraseRestored: true, _eraseCover: true,
+    _eraseColors: a._eraseColors || null,
     x: r.x - 1, y: r.y - 1, w: r.w + 2, h: r.h + 2 };
 }
 function leaveRestoredCover(page, a) {
@@ -2983,9 +3040,15 @@ function leaveRestoredCover(page, a) {
   return !!cover;
 }
 function detachRestored(a) {
-  if (a && (a.type === 'table' || a.type === 'stamp')) {
+  if (a && (a.type === 'table' || a.type === 'stamp' ||
+      a.type === 'callout')) {
     delete a._restoredRect; delete a._restoredData;
   }
+}
+function calloutUnchanged(a) {
+  return !!(a && a.type === 'callout' && a._restoredData &&
+    window.ExportCore && window.ExportCore.calloutDataEquals &&
+    window.ExportCore.calloutDataEquals(a, a._restoredData));
 }
 function stampUnchanged(a) {
   return !!(a && a.type === 'stamp' && a._restoredData &&
@@ -3100,14 +3163,19 @@ function drawGuides(ctx) {
   guides.h.forEach(y => { const vy = pdfToView(0, y)[1]; ctx.beginPath(); ctx.moveTo(0, vy); ctx.lineTo(w, vy); ctx.stroke(); });
   ctx.restore();
 }
-function snapToGuides(a) {
+function snapToGuides(a, part) {
   if (store.prefs.snapGuides === false) return;
   if (!guides.v.length && !guides.h.length) return;
-  const b = annBBox(a), tol = 6 / Math.max(scale, 0.2);
+  /* #511 拖文字框吸附只移框，不連箭頭端點一起吸 */
+  const boxOnly = part === 'box' && a.type === 'callout';
+  const b = boxOnly ? { x: a.x, y: a.y, w: a.w, h: a.h } : annBBox(a);
+  const tol = 6 / Math.max(scale, 0.2);
+  const shift = (dx, dy) => boxOnly && window.CalloutCore
+    ? window.CalloutCore.moveBox(a, dx, dy) : translateAnn(a, dx, dy);
   guides.v.forEach(x => { [b.x, b.x + b.w / 2, b.x + b.w].forEach(edge => {
-    if (Math.abs(edge - x) < tol) translateAnn(a, x - edge, 0); }); });
+    if (Math.abs(edge - x) < tol) shift(x - edge, 0); }); });
   guides.h.forEach(y => { [b.y, b.y + b.h / 2, b.y + b.h].forEach(edge => {
-    if (Math.abs(edge - y) < tol) translateAnn(a, 0, y - edge); }); });
+    if (Math.abs(edge - y) < tol) shift(0, y - edge); }); });
 }
 function drawRulers(ctx) {
   const w = $('#overlay').clientWidth, h = $('#overlay').clientHeight;
@@ -3532,6 +3600,26 @@ function drawAnn(ctx, a) {
         { bold: a.bold, italic: a.italic, underline: a.underline, align: a.align, fontFamily: a.fontFamily, lineSpacing: a.lineSpacing || a.lineHeight });
       break;
     case 'callout': {
+      /* #511 重開還原未修改：來源頁已有標註，不重畫避免疊字；
+         已修改先白遮舊引線/舊框再畫新（存檔真刪舊處）。 */
+      if (calloutUnchanged(a)) break;
+      if (a._restoredData && window.CalloutCore) {
+        const old = a._restoredData;
+        ctx.save();
+        ctx.strokeStyle = '#ffffff'; ctx.fillStyle = '#ffffff';
+        ctx.lineWidth = ((old.lineWidth || 2) + 5) * scale;
+        const olp = window.CalloutCore.leaderPoints(
+          (old.points && old.points[0]) || [old.x, old.y], old,
+          old.leaderShape);
+        for (let i = 1; i < olp.length; i++) lineSeg(olp[i - 1], olp[i]);
+        const ov = pdfToView(olp[0][0], olp[0][1]);
+        ctx.beginPath();
+        ctx.arc(ov[0], ov[1], 14 * scale, 0, Math.PI * 2); ctx.fill();
+        poly([[old.x - 1, old.y - 1], [old.x + old.w + 1, old.y - 1],
+          [old.x + old.w + 1, old.y + old.h + 1],
+          [old.x - 1, old.y + old.h + 1]], true, 1);
+        ctx.restore();
+      }
       const st = window.CalloutCore ? window.CalloutCore.styleByName(a.styleName) : null;
       const col = a.color || (st && st.color) || '#d32f2f';
       ctx.strokeStyle = col; ctx.fillStyle = col;
@@ -5053,6 +5141,11 @@ function updateProps() {
   const contentRows =
     (a.text != null || ['text', 'typewriter', 'note', 'callout', 'cover', 'stamp', 'placeholder'].includes(a.type)
       ? prow('文字', '<textarea id="prop-text" rows="3">' + esc(a.text || '') + '</textarea>') : '') +
+    /* #511 紫框說明：只需要一顆按鈕，名稱「翻譯」，翻文字框內文字 */
+    (a.type === 'callout'
+      ? prow('', '<button id="prop-callout-translate" type="button" ' +
+          'title="翻譯文字框內的文字並寫回（沿用文字翻譯的方式與語言設定）">翻譯</button>')
+      : '') +
     (a.type === 'link'
       ? prow('網址', '<input id="prop-url" type="text" value="' + escapeAttr(a.url || '') + '">') +
         prow('或跳到頁碼', '<input id="prop-targetpage" type="number" min="1" value="' + ((a.targetPage || 0) + 1) + '" title="改此欄會清除網址，改為頁面連結">')
@@ -5300,7 +5393,10 @@ function updateProps() {
       const sx = bb.w ? nw / bb.w : 1, sy = bb.h ? nh / bb.h : 1;
       const mapX = v => (isFinite(nx) ? nx : bb.x) + (v - bb.x) * sx;
       const mapY = v => (isFinite(ny) ? ny : bb.y) + (v - bb.y) * sy;
-      if (a.points) a.points = a.points.map(q => [mapX(q[0]), mapY(q[1])]);
+      /* #511 標註位置/尺寸是文字框的：改數值只移/縮文字框，
+         箭頭端點不動、引線跟隨。 */
+      if (a.points && a.type !== 'callout')
+        a.points = a.points.map(q => [mapX(q[0]), mapY(q[1])]);
       if (a.rects) a.rects = a.rects.map(r => ({ x: mapX(r.x), y: mapY(r.y),
         w: r.w * sx, h: r.h * sy }));
       if (a.x != null && !(a.points && !['callout','cloud'].includes(a.type))) a.x = mapX(a.x);
@@ -5397,6 +5493,35 @@ function updateProps() {
   /* #472 統一走 deleteSelected：編輯中草稿/還原圖章/舊圖章
      邊框/向量多選同一套刪除語意，不再各走各的。 */
   $('#prop-delete').addEventListener('click', () => deleteSelected());
+  if ($('#prop-callout-translate')) {
+    $('#prop-callout-translate').addEventListener('click', async () => {
+      const text = ($('#prop-text') ? $('#prop-text').value : a.text || '').trim();
+      if (!text) { status('文字框是空的，沒有可翻譯的文字'); return; }
+      if (!window.V10UI || !window.V10UI.translatePlainText) {
+        status('翻譯功能尚未載入，請稍後再試');
+        return;
+      }
+      const btn = $('#prop-callout-translate');
+      btn.disabled = true;
+      status('翻譯標註文字中…');
+      try {
+        const out = await window.V10UI.translatePlainText(text);
+        if (out == null) return; // AI 未啟動已跳「我的模型」，原文保留
+        if (!String(out).trim()) throw new Error('翻譯沒有回傳譯文');
+        pushHistory();
+        a.text = String(out).trim();
+        drawOverlay(); buildAnnotList();
+        if (viewMode !== 'single') renderSecondPage();
+        updateProps();
+        status('標註文字已翻譯並寫回文字框（Ctrl+Z 可復原）');
+      } catch (err) {
+        status('翻譯失敗，原文保留：' + errText(err));
+      } finally {
+        const b2 = $('#prop-callout-translate');
+        if (b2) b2.disabled = false;
+      }
+    });
+  }
 }
 function calcToJs(expr) {
   if (!expr) return '';
@@ -5750,6 +5875,10 @@ function hitTest(px, py) {
   const anns = curPage().anns;
   for (let i = anns.length - 1; i >= 0; i--) {
     if (isEraseCoverAnn(anns[i])) continue; // #490 擦除遮蓋不可選
+    if (anns[i].type === 'callout') {
+      if (calloutHitPart(anns[i], px, py)) return anns[i];
+      continue;
+    }
     const b = annBBox(anns[i]);
     if (px >= b.x - 3 && px <= b.x + b.w + 3 && py >= b.y - 3 && py <= b.y + b.h + 3) return anns[i];
   }
@@ -6458,7 +6587,7 @@ function bindOverlay() {
           pushHistory(); d.ownsHistory = true;
         }
         /* #465/#461 整合：整組移動含已多選線條，不只註解。 */
-        moveSelectionGroup(fromIdx, dx, dy, d.ann);
+        moveSelectionGroup(fromIdx, dx, dy, d.ann, d.part);
         d.last = [px, py]; d.moved = true; drawOverlay();
       }
     };
@@ -6477,7 +6606,7 @@ function bindOverlay() {
           ? pages[fromIdx].anns.filter(a => multiSel.has(a.id)) : [d.ann];
         if (!t || !moveAnnsToPage(targets, fromIdx, t.idx, t.px, t.py,
             d.grab[0], d.grab[1]))
-          snapToGuides(d.ann);
+          snapToGuides(d.ann, d.part);
         else if (viewMode !== 'single') renderSecondPage();
       }
       drawOverlay(); updateProps();
@@ -6589,18 +6718,21 @@ function bindOverlay() {
           multiSel.clear();
           selectedId = hit ? hit.id : null;
         } else if (keepGroup) selectedId = hit.id;
-        // #60 引線目標點可拖：點在 callout 箭頭端附近時拖引線
-        const leaderAnn = curPage().anns.find(a => a.type === 'callout' && a.points && a.points[0] &&
-          Math.hypot(a.points[0][0] - px, a.points[0][1] - py) < 12 / Math.max(scale, 0.5));
-        if (leaderAnn) {
-          selectedId = leaderAnn.id; pushHistory();
-          drag = { kind: 'callout-leader', ann: leaderAnn, moved: false };
+        /* #511 標註各自移動：拖箭頭端點/引線只移端點，
+           拖文字框只移框（引線跟隨、連線不斷）。 */
+        const hitPart = hit && hit.type === 'callout'
+          ? calloutHitPart(hit, px, py) : null;
+        if (hit && (hitPart === 'tip' || hitPart === 'leader')) {
+          selectedId = hit.id; pushHistory();
+          drag = { kind: 'callout-leader', ann: hit, moved: false,
+            last: [px, py] };
+          status('拖曳移動箭頭端點（文字框不動，引線保持連接）');
         } else if (hit) {
           /* #415 點選未編輯既有圖片不寫歷史不標 dirty，真的拖動才寫 */
           const pristine = window.ImageCore && window.ImageCore.isUneditedImageEdit(hit);
           if (!pristine) pushHistory();
           drag = { kind: 'move', ann: hit, last: [px, py], moved: false,
-            ownsHistory: !pristine,
+            ownsHistory: !pristine, part: hitPart,
             grab: [px - annAnchor(hit)[0], py - annAnchor(hit)[1]] };
           startMainMoveDoc(drag);
         }
@@ -6746,7 +6878,13 @@ function bindOverlay() {
     if (!drag) return;
     const o = opts();
     if (drag.kind === 'callout-leader') {
-      drag.ann.points[0] = [px, py]; drag.moved = true; drawOverlay();
+      /* 端點跟著滑鼠位移（抓引線中段也不跳位），文字框不動 */
+      const ldx = px - drag.last[0], ldy = py - drag.last[1];
+      drag.last = [px, py];
+      if (ldx || ldy) {
+        window.CalloutCore.moveTip(drag.ann, ldx, ldy);
+        drag.moved = true; drawOverlay();
+      }
     } else if (drag.kind === 'move') {
       if (drag.docBound) return; // document 追蹤處理，避免重複移動
       const [dx, dy] = dragLockDeltaFor(drag, px, py, e.shiftKey); drag.last = [px, py];
@@ -6754,7 +6892,7 @@ function bindOverlay() {
         if (!drag.moved && drag.ownsHistory === false) {
           pushHistory(); drag.ownsHistory = true;
         }
-        moveSelectionGroup(current, dx, dy, drag.ann);
+        moveSelectionGroup(current, dx, dy, drag.ann, drag.part);
         drag.last = [px, py]; drag.moved = true; drawOverlay();
       }
     } else if (drag.kind === 'rect') {
@@ -6849,7 +6987,7 @@ function bindOverlay() {
           ? curPage().anns.filter(a => multiSel.has(a.id)) : [d.ann];
         if (!t || !moveAnnsToPage(targets, current, t.idx, t.px, t.py,
             d.grab[0], d.grab[1]))
-          snapToGuides(d.ann);
+          snapToGuides(d.ann, d.part);
         else if (viewMode !== 'single') renderSecondPage();
       }
       drawOverlay();
@@ -13150,7 +13288,7 @@ window.AppBridge = {
   vectorEditOf, vectorBBox, applyVectorEdit, pickVectorAt, pickVectorNear, selectVector, vectorDragHit, vectorHandles, vectorDisplayPoint, translateAnn, editedVectorShape, editedShapeHitDistance,
   marqueeSelectObjects, marqueeDraftAnn, loadVectorShapes, hitTestPage, annBBox,
   recognizeFlattenedTableAt, detectFlattenedTableAt, createRecognizedTable,
-  moveSelectionGroup, vectorDragHitItem,
+  moveSelectionGroup, vectorDragHitItem, calloutHitPart,
   setMarqueeDraft: (rect) => { draftAnn = rect ? marqueeDraftAnn(rect) : null; drawOverlay(); },
   set selectedId(v) { selectedId = v; },
   get multiSel() { return multiSel; },
