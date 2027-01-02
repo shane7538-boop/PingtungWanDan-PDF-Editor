@@ -13250,19 +13250,27 @@ Object.assign(actions, {
         const pg = pages[pi];
         let shapes = [], texts = [], pageImages = 0, pageClips = 0, truncated = false;
         if (pg && !pg.blank && !pg.imageDataUrl && window.V8Layer && window.V8Core) {
-          const content = await window.V8Layer.pageContentString(pg);
-          const limit = (prefs.contentStreamLimitMB || 4) * 1024 * 1024;
+          /* #543：展開 Form XObject（整頁包在 Form 時不再誤判掃描頁）、
+             不再以 4MB 截斷大型圖面（上限放寬到 64MB 安全閥，超過才彙報）。 */
+          const content = window.V8Layer.pageCadContentString
+            ? await window.V8Layer.pageCadContentString(pg)
+            : await window.V8Layer.pageContentString(pg);
+          const limit = Math.max(prefs.contentStreamLimitMB || 0, 64) * 1024 * 1024;
           truncated = content.length > limit;
           const tree = window.V8Core.buildContentTree(content.slice(0, limit));
           shapes = tree.shapes || [];
           pageImages = (tree.images || []).length;
           pageClips = tree.clips || 0;
+          const textColors = window.V8Core.extractTextColors
+            ? window.V8Core.extractTextColors(content.slice(0, limit)) : [];
           const { items } = await pageText(pg);
-          texts = items.filter(it => it.str && it.str.trim()).map(it => ({
+          texts = items.filter(it => it.str && it.str.trim()).map(it => {
+            const hit = textColors.find(tc => tc.text === it.str);
+            return {
             text: it.str, x: it.transform[4], y: it.transform[5],
-            fontName: it.fontName || '',
+            fontName: it.fontName || '', color: hit ? hit.color : null,
             rotation: Math.atan2(it.transform[1], it.transform[0]) * 180 / Math.PI,
-            height: Math.abs(it.transform[3]) || it.height || 10 }));
+            height: Math.abs(it.transform[3]) || it.height || 10 }; });
         }
         /* 註解與表單文字：內容文字不含註解外觀/表單值，另外收集。
            編輯器註解在空白/圖片頁也算；來源註解讀不到時計入遺失
@@ -13291,7 +13299,8 @@ Object.assign(actions, {
         }
         if (!shapes.length && !texts.length) { skipped.push(pi + 1); continue; }
         totalShapes += shapes.length; totalTexts += texts.length;
-        const r = window.CadCore.pdfVectorToDxf(shapes, texts, { unit });
+        const r = window.CadCore.pdfVectorToDxf(shapes, texts, { unit,
+          pageRectPt: pg.w && pg.h ? [0, 0, pg.w, pg.h] : null });
         const baseName = (sources[0] ? sources[0].name.replace(/\.[^.]+$/, '') : 'drawing') +
           '-p' + (pi + 1);
         let saved = null;
@@ -13316,8 +13325,8 @@ Object.assign(actions, {
             'PDF 頁面內的圖片（XObject）不轉成 CAD 圖元；需要時請用圖片轉 CAD 圖塊。',
             { count: pageImages });
         if (pageClips)
-          diag.add('approx', 'page-clips', '頁面裁切範圍未保留',
-            '頁面裁切路徑不寫入 DXF，被裁掉的部分可能完整出現。', { count: pageClips });
+          diag.add('approx', 'page-clips', '頁面裁切已夾取',
+            '裁切路徑以矩形夾取套用到 DXF 圖元，圖元不超出頁面；非矩形裁切以邊界框近似。', { count: pageClips });
         if (truncated)
           diag.add('skipped', 'content-truncated', '內容串流過大，後段未讀取',
             '內容串流超過讀取上限，超過部分的形狀與文字沒有轉換；可在偏好設定調高上限後重轉。');

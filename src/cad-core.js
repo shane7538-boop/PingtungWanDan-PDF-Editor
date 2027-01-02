@@ -1674,6 +1674,42 @@
     function Y(y) { return (pageH ? pageH - y : y) * perPt; }
     var entities = [];
     var diag = createDiagnostics();
+    /* #543 裁切夾取：clipRect（W 路徑）∩ 頁面範圍（opts.pageRectPt
+       [x,y,w,h] pt），圖元不得外溢頁面（Zoom Extents 縮成一小塊）。 */
+    function intersectRect(a, b) {
+      if (!a) return b; if (!b) return a;
+      var x = Math.max(a[0], b[0]), y = Math.max(a[1], b[1]);
+      return [x, y, Math.max(0, Math.min(a[0] + a[2], b[0] + b[2]) - x),
+        Math.max(0, Math.min(a[1] + a[3], b[1] + b[3]) - y)];
+    }
+    function clipSeg(p, q, r) { // Liang-Barsky，回傳裁後 [p,q] 或 null（pt 座標）
+      var dx = q[0] - p[0], dy = q[1] - p[1], t0 = 0, t1 = 1;
+      var edges = [[-dx, p[0] - r[0]], [dx, r[0] + r[2] - p[0]],
+        [-dy, p[1] - r[1]], [dy, r[1] + r[3] - p[1]]];
+      for (var i = 0; i < 4; i++) {
+        if (edges[i][0] === 0) { if (edges[i][1] < 0) return null; }
+        else { var t = edges[i][1] / edges[i][0];
+          if (edges[i][0] < 0) t0 = Math.max(t0, t); else t1 = Math.min(t1, t);
+          if (t0 > t1) return null; }
+      }
+      return [[p[0] + dx * t0, p[1] + dy * t0], [p[0] + dx * t1, p[1] + dy * t1]];
+    }
+    function clipRuns(pts, r) { // pt 折線 → 裁後多段 pt 折線
+      if (!r) return [pts];
+      var runs = [], cur = null;
+      for (var i = 0; i + 1 < pts.length; i++) {
+        var seg = clipSeg(pts[i], pts[i + 1], r);
+        if (!seg) { cur = null; continue; }
+        if (cur && Math.abs(cur[cur.length - 1][0] - seg[0][0]) < 1e-9 &&
+            Math.abs(cur[cur.length - 1][1] - seg[0][1]) < 1e-9) cur.push(seg[1]);
+        else { cur = [seg[0], seg[1]]; runs.push(cur); }
+      }
+      return runs.filter(function (run) { return run.length >= 2; });
+    }
+    function clampPt(p, r) {
+      return r ? [Math.max(r[0], Math.min(r[0] + r[2], p[0])),
+        Math.max(r[1], Math.min(r[1] + r[3], p[1]))] : p;
+    }
     (shapes || []).forEach(function (sh) {
       var pts = sh.points || [];
       if (pts.length < 2 && sh.segments) {
@@ -1703,19 +1739,23 @@
         lineweight: sh.lineWidth ? Math.max(0, Math.round(sh.lineWidth * 25.4 / 72 * 100)) : null,
         linetype: dashPat ? 'PDF-DASH-' + dashPat.map(function (d) { return Math.round(Math.abs(d) * 100); }).join('-') : null,
         dashPattern: dashPat };
-      if (sh.clipRect && sh.bbox) {
-        var cr = sh.clipRect, bb = sh.bbox;
+      var clip = intersectRect(sh.clipRect || null, opts.pageRectPt || null);
+      if (clip && sh.bbox) {
+        var cr = clip, bb = sh.bbox;
         if (bb[0] + bb[2] < cr[0] || bb[1] + bb[3] < cr[1] || bb[0] > cr[0] + cr[2] || bb[1] > cr[1] + cr[3]) {
           diag.add('skipped', 'clipped-out', '裁切範圍外形狀已跳過',
             '形狀完全在 PDF 裁切範圍外，不寫入 DXF。', { layer: layer }); return;
         }
         if (bb[0] < cr[0] || bb[1] < cr[1] || bb[0] + bb[2] > cr[0] + cr[2] || bb[1] + bb[3] > cr[1] + cr[3])
-          diag.add('approx', 'clip-partial', '裁切邊界未精確套用',
-            '形狀跨越裁切邊界，DXF 保留完整形狀，邊界外部分可能出現。', { layer: layer });
+          diag.add('approx', 'clip-partial', '裁切邊界已夾取',
+            '形狀跨越裁切或頁面邊界，DXF 已夾取到邊界內，曲線以控制點夾取近似。', { layer: layer });
       } else if (sh.hasClip && !sh.clipRect)
         diag.add('approx', 'clip-lost', '裁切範圍未保留',
           'PDF 裁切路徑不寫入 DXF，被裁掉的部分可能完整出現。', { layer: layer });
       var circle = sh.closed ? fitCircle(pts) : null;
+      if (circle && clip && (circle.cx - circle.r < clip[0] || circle.cy - circle.r < clip[1] ||
+          circle.cx + circle.r > clip[0] + clip[2] || circle.cy + circle.r > clip[1] + clip[3]))
+        circle = null; // 跨邊界圓改走折線夾取，不外溢
       if (circle && !isFill) {
         diag.add('normalized', 'circle-fitted', '近圓形狀擬合為真圓',
           '封閉形狀圓度達標，改以真正的 CIRCLE 圖元輸出。', { layer: layer });
@@ -1727,16 +1767,19 @@
       var segs = sh.segments || [];
       var emitted = false;
       if (segs.length) {
-        var cur = null, run = [];
+        var cur = null, run = []; // run 為 pt 座標，flush 時裁切再換算
         var flushRun = function () {
-          if (run.length >= 2) { entities.push(Object.assign({}, baseStyle,
-            { type: 'polyline', closed: false, points: run })); emitted = true; }
+          clipRuns(run, clip).forEach(function (r) {
+            entities.push(Object.assign({}, baseStyle, { type: 'polyline', closed: false,
+              points: r.map(function (pt) { return [X(pt[0]), Y(pt[1])]; }) }));
+            emitted = true;
+          });
           run = [];
         };
         segs.forEach(function (sg) {
-          if (sg.op === 'm') { flushRun(); cur = sg.pts[0]; run = [[X(cur[0]), Y(cur[1])]]; }
+          if (sg.op === 'm') { flushRun(); cur = sg.pts[0]; run = [cur]; }
           else if (sg.op === 'l' || sg.op === 're') {
-            (sg.pts || []).forEach(function (pt) { run.push([X(pt[0]), Y(pt[1])]); cur = pt; });
+            (sg.pts || []).forEach(function (pt) { run.push(pt); cur = pt; });
           } else if (sg.op === 'c' || sg.op === 'v' || sg.op === 'y') {
             flushRun();
             if (!cur) return;
@@ -1744,16 +1787,20 @@
             var c2 = sg.op === 'y' ? sg.pts[1] : sg.pts[1];
             var end = sg.pts[sg.pts.length - 1];
             entities.push(Object.assign({}, baseStyle, { type: 'spline',
-              controlPoints: [cur, c1, c2, end].map(function (pt) { return [X(pt[0]), Y(pt[1])]; }) }));
-            emitted = true; cur = end; run = [[X(cur[0]), Y(cur[1])]];
+              controlPoints: [cur, c1, c2, end].map(function (pt) {
+                var cp = clampPt(pt, clip); return [X(cp[0]), Y(cp[1])]; }) }));
+            emitted = true; cur = end; run = [cur];
           } else if (sg.op === 'h') { /* 封閉由 hatch/closed 處理 */ }
         });
         flushRun();
       }
       if (!emitted)
-        entities.push(Object.assign({}, baseStyle, { type: 'polyline', closed: !!sh.closed,
-          points: pts.map(function (pt) { return [X(pt[0]), Y(pt[1])]; }),
-          bulges: sh.bulges || [] }));
+        clipRuns(pts, clip).forEach(function (r) {
+          entities.push(Object.assign({}, baseStyle, { type: 'polyline',
+            closed: !!sh.closed && !clip,
+            points: r.map(function (pt) { return [X(pt[0]), Y(pt[1])]; }),
+            bulges: sh.bulges || [] }));
+        });
       else if (sh.closed && isStroke && segs.length && !segs.some(function (sg) {
           return sg.op === 'c' || sg.op === 'v' || sg.op === 'y'; })) {
         // 純直線封閉形狀：最後一條 polyline 標封閉
@@ -1762,7 +1809,8 @@
       }
       if (isFill && sh.closed && pts.length >= 3) {
         entities.push(Object.assign({}, baseStyle, { type: 'hatch',
-          color: sh.fill, points: pts.map(function (pt) { return [X(pt[0]), Y(pt[1])]; }) }));
+          color: sh.fill, points: pts.map(function (pt) {
+            var cp = clampPt(pt, clip); return [X(cp[0]), Y(cp[1])]; }) }));
         if (segs.some(function (sg) { return sg.op === 'c' || sg.op === 'v' || sg.op === 'y'; }))
           diag.add('approx', 'hatch-boundary', '填色邊界以折線近似',
             '填色本身以 SOLID HATCH 保留，曲線邊界在 HATCH 內以折線表示。', { layer: layer });

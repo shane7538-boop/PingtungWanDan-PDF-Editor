@@ -1012,4 +1012,4 @@ injectV8Buttons();
 
 window.V8Layer = { actions: v8actions, applyPrefs, buildContentTreePane, openPrefs,
   openActionWizard, runActionBatch, transformBytes,
-  pageContentString, renderShapeEditor };
+  pageContentString, pageCadContentString, renderShapeEditor };
