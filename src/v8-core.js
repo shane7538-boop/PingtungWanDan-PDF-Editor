@@ -629,7 +629,24 @@
     var shapes = [], operands = [];
     var ctm = IDENT.slice(), stack = [];
     var stroke = [0, 0, 0], fill = [0, 0, 0], lineWidth = 1, dash = null, cap = 0, join = 0, opacity = 1;
+    /* #543：CS/cs + SC/SCN/sc/scn 顏色（CAD 匯出 PDF 常用，過去未支援
+       全部落回預設黑）；W/W* 裁切矩形（過去只計數不保留，圖元外溢）。 */
+    var strokeCS = '', fillCS = '', clipRect = null;
     var path = null; // {segments:[], start:Number, hasClip, ctm}
+    var colorFrom = function (cs, nums) {
+      if (!nums.length) return null;
+      if (/gray/i.test(cs) || (!cs && nums.length === 1)) { var g = nums[nums.length - 1]; return [g, g, g]; }
+      if (/cmyk/i.test(cs) || (!cs && nums.length >= 4)) { var k = nums.slice(-4);
+        return [1 - Math.min(1, k[0] + k[3]), 1 - Math.min(1, k[1] + k[3]), 1 - Math.min(1, k[2] + k[3])]; }
+      if (nums.length >= 3) return nums.slice(-3);
+      return null;
+    };
+    var intersectClip = function (a, b) {
+      if (!a) return b; if (!b) return a;
+      var x = Math.max(a[0], b[0]), y = Math.max(a[1], b[1]);
+      var x2 = Math.min(a[0] + a[2], b[0] + b[2]), y2 = Math.min(a[1] + a[3], b[1] + b[3]);
+      return [x, y, Math.max(0, x2 - x), Math.max(0, y2 - y)];
+    };
     var xf = function (x, y) {
       return [ctm[0] * x + ctm[2] * y + ctm[4], ctm[1] * x + ctm[3] * y + ctm[5]];
     };
@@ -643,8 +660,12 @@
       var nums = numsOf();
       var last = function (k) { return nums.slice(nums.length - k); };
       switch (t.value) {
-        case 'q': stack.push([ctm.slice(), stroke.slice(), fill.slice(), lineWidth, dash, cap, join, opacity]); break;
-        case 'Q': { var st = stack.pop(); if (st) { ctm = st[0]; stroke = st[1]; fill = st[2]; lineWidth = st[3]; dash = st[4]; cap = st[5]; join = st[6]; opacity = st[7] == null ? 1 : st[7]; } break; }
+        case 'q': stack.push([ctm.slice(), stroke.slice(), fill.slice(), lineWidth, dash, cap, join, opacity, strokeCS, fillCS, clipRect && clipRect.slice()]); break;
+        case 'Q': { var st = stack.pop(); if (st) { ctm = st[0]; stroke = st[1]; fill = st[2]; lineWidth = st[3]; dash = st[4]; cap = st[5]; join = st[6]; opacity = st[7] == null ? 1 : st[7]; strokeCS = st[8] || ''; fillCS = st[9] || ''; clipRect = st[10] || null; } break; }
+        case 'CS': { var cn = operands.filter(function (o) { return o.type === 'name'; })[0]; if (cn) strokeCS = cn.value; break; }
+        case 'cs': { var cn2 = operands.filter(function (o) { return o.type === 'name'; })[0]; if (cn2) fillCS = cn2.value; break; }
+        case 'SC': case 'SCN': { var sc = colorFrom(strokeCS, nums); if (sc) stroke = sc; break; }
+        case 'sc': case 'scn': { var fc = colorFrom(fillCS, nums); if (fc) fill = fc; break; }
         case 'gs': { var nm = operands.filter(function (o) { return o.type === 'name'; })[0];
           var mm = nm && /^PWDV(\d{1,3})$/.exec(nm.value);
           if (mm) opacity = Math.max(0, Math.min(100, parseInt(mm[1], 10))) / 100; break; }
@@ -680,7 +701,13 @@
             path.segments.push({ op: 're', pts: [xf(r[0], r[1]), xf(r[0] + r[2], r[1]),
               xf(r[0] + r[2], r[1] + r[3]), xf(r[0], r[1] + r[3])] }); }
           break; }
-        case 'W': case 'W*': if (path) path.hasClip = true; break;
+        case 'W': case 'W*': if (path) { path.hasClip = true;
+          var cpts = []; path.segments.forEach(function (seg) { seg.pts.forEach(function (p) { cpts.push(p); }); });
+          if (cpts.length) { var cxs = cpts.map(function (p) { return p[0]; }), cys = cpts.map(function (p) { return p[1]; });
+            clipRect = intersectClip(clipRect, [Math.min.apply(null, cxs), Math.min.apply(null, cys),
+              Math.max.apply(null, cxs) - Math.min.apply(null, cxs),
+              Math.max.apply(null, cys) - Math.min.apply(null, cys)]); }
+        } break;
         case 'S': case 's': case 'f': case 'F': case 'f*': case 'B': case 'B*':
         case 'b': case 'b*': case 'n': {
           if (path && path.segments.length && t.value !== 'n') {
@@ -694,7 +721,8 @@
             var lwScale = ctmScaleFactor(ctm);
             shapes.push({
               index: shapes.length, kind: kind, segments: path.segments,
-              points: pts, closed: closed, hasClip: !!path.hasClip,
+              points: pts, closed: closed, hasClip: !!path.hasClip || !!clipRect,
+              clipRect: clipRect ? clipRect.slice() : null,
               bbox: [minx, miny, Math.max.apply(null, xs) - minx, Math.max.apply(null, ys) - miny],
               stroke: stroke.slice(), fill: fill.slice(),
               lineWidth: lineWidth * lwScale, rawLineWidth: lineWidth,
@@ -852,6 +880,44 @@
   }
 
 
+  /* #543：擷取文字填色（Tj/TJ 當下 fill），供 PDF→DXF MTEXT 保留顏色。
+     回傳 [{text, color:[r,g,b]}]，literal 字串解跳脫；hex/編碼字型
+     文字比對不到時呼叫端不套色（誠實，不猜）。 */
+  function extractTextColors(content) {
+    var toks = tokenizeContent(String(content || ''));
+    var fill = [0, 0, 0], fillCS = '', operands = [], out = [], stack = [];
+    var unescape = function (raw) {
+      return raw.slice(1, -1).replace(/\\([nrtbf()\\])/g, function (m, c) {
+        return { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', '(': '(', ')': ')', '\\': '\\' }[c];
+      }).replace(/\\\r?\n/g, '');
+    };
+    toks.forEach(function (t) {
+      if (t.type !== 'op') { operands.push(t); return; }
+      var nums = operands.filter(function (o) { return o.type === 'number'; }).map(function (o) { return o.value; });
+      var name = operands.filter(function (o) { return o.type === 'name'; })[0];
+      if (t.value === 'q') stack.push([fill.slice(), fillCS]);
+      else if (t.value === 'Q') { var st = stack.pop(); if (st) { fill = st[0]; fillCS = st[1]; } }
+      else if (t.value === 'cs' && name) fillCS = name.value;
+      else if (t.value === 'rg' && nums.length >= 3) fill = nums.slice(-3);
+      else if (t.value === 'g' && nums.length) { var g = nums[nums.length - 1]; fill = [g, g, g]; }
+      else if (t.value === 'k' && nums.length >= 4) { var k = nums.slice(-4);
+        fill = [1 - Math.min(1, k[0] + k[3]), 1 - Math.min(1, k[1] + k[3]), 1 - Math.min(1, k[2] + k[3])]; }
+      else if (t.value === 'sc' || t.value === 'scn') {
+        if (/gray/i.test(fillCS) || nums.length === 1) { var g2 = nums[nums.length - 1]; fill = [g2, g2, g2]; }
+        else if (/cmyk/i.test(fillCS) || nums.length >= 4) { var k2 = nums.slice(-4);
+          fill = [1 - Math.min(1, k2[0] + k2[3]), 1 - Math.min(1, k2[1] + k2[3]), 1 - Math.min(1, k2[2] + k2[3])]; }
+        else if (nums.length >= 3) fill = nums.slice(-3);
+      } else if (['Tj', 'TJ', "'", '"'].indexOf(t.value) >= 0) {
+        operands.filter(function (o) { return o.type === 'string'; }).forEach(function (o) {
+          var text = unescape(o.value);
+          if (text) out.push({ text: text, color: fill.slice() });
+        });
+      }
+      operands = [];
+    });
+    return out;
+  }
+
   /* ================= 受限運算式/文件腳本（CSP 無 unsafe-eval） =================
      取代 new Function：只支援數字/字串/括號/四則運算與 doc.* 唯讀欄位，
      以及 console.log(...) / app.alert(...) 陳述句。 */
@@ -974,7 +1040,7 @@
     searchInPages: searchInPages,
     tokenizeContent: tokenizeContent, parseVectorPaths: parseVectorPaths,
     rewriteVectorShapes: rewriteVectorShapes, regenerateShape: regenerateShape,
-    buildContentTree: buildContentTree,
+    buildContentTree: buildContentTree, extractTextColors: extractTextColors,
     hexToRgbArr: hexToRgbArr, rgbArrToHex: rgbArrToHex,
     evalArithmetic: evalArithmetic, evalDocScript: evalDocScript,
     formatStampDate: formatStampDate, measureConvert: measureConvert,

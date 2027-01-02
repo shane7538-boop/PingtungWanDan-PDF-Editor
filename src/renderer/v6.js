@@ -956,6 +956,61 @@ async function pageContentString(pg) {
   collect(contents);
   return streams.join('\n');
 }
+/* #543 PDF→CAD 專用：展開 Form XObject（Do）內部向量。CAD 匯出的 PDF
+   常把整頁包在 Form 裡，頁面串流只有 /Fm Do，過去形狀與文字全漏、
+   整頁被誤判掃描頁跳過。遞迴上限 8 層、防循環；圖片 XObject 不展開
+   （保留 Do 供計數彙報）。編輯路徑不用此函式（偏移量會變）。 */
+async function pageCadContentString(pg) {
+  const src = B.sources[pg.src];
+  if (!src || !src.bytes) return '';
+  const doc = await PDFLib.PDFDocument.load(src.bytes, { ignoreEncryption: true });
+  const page = doc.getPage(pg.srcIndex);
+  const decode = (stream) => {
+    const bytes = PDFLib.decodePDFRawStream(stream).decode();
+    let str = '';
+    for (let i = 0; i < bytes.length; i += 8192)
+      str += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+    return str;
+  };
+  const expand = (content, resources, depth, seen) => {
+    if (depth > 8 || !resources) return content;
+    return content.replace(/\/([^\s\/\[\]<>(){}%]+)\s+Do\b/g, (whole, name) => {
+      try {
+        const xobjDict = doc.context.lookup(resources.get(PDFLib.PDFName.of('XObject')));
+        if (!xobjDict) return whole;
+        const ref = xobjDict.get(PDFLib.PDFName.of(name));
+        const stream = doc.context.lookup(ref);
+        if (!stream || !(stream instanceof PDFLib.PDFRawStream)) return whole;
+        const subtype = stream.dict.get(PDFLib.PDFName.of('Subtype'));
+        if (!subtype || subtype.toString() !== '/Form') return whole;
+        const key = String(ref);
+        if (seen.has(key)) return '';
+        const matrix = doc.context.lookup(stream.dict.get(PDFLib.PDFName.of('Matrix')));
+        const m = matrix ? matrix.asArray().map(v => v.asNumber()) : [1, 0, 0, 1, 0, 0];
+        const innerRes = doc.context.lookup(stream.dict.get(PDFLib.PDFName.of('Resources'))) || resources;
+        const next = new Set(seen); next.add(key);
+        return 'q ' + m.join(' ') + ' cm\n' +
+          expand(decode(stream), innerRes, depth + 1, next) + '\nQ';
+      } catch (e) { return whole; }
+    });
+  };
+  const contents = page.node.Contents();
+  if (!contents) return '';
+  const streams = [];
+  const collect = (obj) => {
+    const looked = doc.context.lookup(obj);
+    if (!looked) return;
+    if (looked instanceof PDFLib.PDFArray) {
+      for (let i = 0; i < looked.size(); i++) collect(looked.get(i));
+    } else if (looked instanceof PDFLib.PDFRawStream) {
+      try { streams.push(decode(looked)); } catch (e) { /* ignore */ }
+    }
+  };
+  collect(contents);
+  let resources = null;
+  try { resources = doc.context.lookup(page.node.Resources()); } catch (e) { /* ignore */ }
+  return expand(streams.join('\n'), resources, 0, new Set());
+}
 async function buildContentPane() {
   const box = $('#content-pane-body');
   if (!box) return;
