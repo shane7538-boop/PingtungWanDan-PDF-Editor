@@ -118,8 +118,10 @@
     size = Math.max(6, Math.min(200, size || 14));
     var lines = maxWidth ? wrapLines(font, text, size, maxWidth) : String(text || '').split('\n');
     var lh = size * (rich.lineSpacing || 1.35);
-    // 溢出頁面底部：先縮字，仍放不下則截斷並加提示，避免內容靜默消失
-    var avail = yTop - 30;
+    // 溢出頁面底部：先縮字，仍放不下則截斷並加提示，避免內容靜默消失。
+    // 可用高以文字底邊不低於頁底為準（舊版 yTop-30 過度保守：
+    // 框已長高貼齊頁底的標註文字明明放得下，仍被縮字截斷）
+    var avail = yTop - 2;
     while (lines.length * lh > avail && size > 7) {
       size = Math.max(7, size * 0.85);
       lh = size * (rich.lineSpacing || 1.35);
@@ -129,7 +131,13 @@
       var maxLines = Math.max(1, Math.floor(avail / lh));
       if (lines.length > maxLines) {
         lines = lines.slice(0, maxLines);
-        lines[maxLines - 1] = lines[maxLines - 1].slice(0, 40) + '…（內容過長已截斷）';
+        var tail = '…（內容過長已截斷）';
+        var last = lines[maxLines - 1].slice(0, 40);
+        /* 截斷行本身不得寬於框寬（舊版固定 40 字，中文行寬可達框寬 1.4 倍） */
+        while (last && maxWidth &&
+            font.widthOfTextAtSize(last + tail, size) > maxWidth)
+          last = last.slice(0, -1);
+        lines[maxLines - 1] = last + tail;
       }
     }
     // 打字機無固定寬度也要畫背景/邊框：以最長行寬為準；透明背景不畫

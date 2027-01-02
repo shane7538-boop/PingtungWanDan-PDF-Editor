@@ -48,6 +48,11 @@ if (CC.fitTextBox) {
     '長中文串逐字斷行不溢寬 ' + JSON.stringify(cjk));
   ok(CC.wrapTextLines(text, 12, 154, measure)
     .every(ln => measure(ln, 12) <= 154 + 0.01), '截圖文字每行寬度都在框內');
+  // Egg W 複驗：框貼頁底（頂邊 48、需高約 61）往下長不得跑出頁面，
+  // 整框上移貼齊頁底，框高不變
+  const bot = { type: 'callout', x: 360, y: 20, w: 170, h: 28, size: 12, text };
+  ok(CC.fitTextBox(bot, measure) === true && bot.y >= 0 && bot.h >= 60,
+    '頁底框長高不上溢頁面 y=' + bot.y.toFixed(1) + ' h=' + bot.h.toFixed(1));
 }
 /* 存檔匯出：溢出標註 buildPdf 後框高已長高（內容流畫的是長高後框） */
 (async () => {
@@ -72,6 +77,23 @@ if (CC.fitTextBox) {
   ok(out.length > 1000, '匯出 PDF 產生 ' + out.length);
   ok(ann.h >= 6 + 3 * 12 * 1.35, '存檔時框高自動長高 h=' + ann.h.toFixed(1));
   ok(Math.abs(ann.y + ann.h - 458) < 0.01, '存檔頂邊不動');
+  /* Egg W 複驗：頁底標註存檔文字完整不截斷、不溢框寬、留在頁內 */
+  const annB = { type: 'callout', text, x: 360, y: 20, w: 170, h: 28,
+    size: 12, color: '#8e24aa', borderColor: '#8e24aa', lineWidth: 2,
+    points: [[270, 120]] };
+  const outB = await ExportCore.buildPdf({ PDFLib, fontkit, fontBytes,
+    sources: [src], sourceFields: [[]],
+    pages: [{ src: 0, srcIndex: 0, blank: false, rot: 0, anns: [annB] }],
+    formValues: {}, metadata: {} });
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const rdoc = await pdfjs.getDocument({ data: outB.slice() }).promise;
+  const tc = await (await rdoc.getPage(1)).getTextContent();
+  const items = tc.items.filter(i => i.str && i.str.trim());
+  ok(annB.y >= 0 && items.length >= 3 &&
+    items.every(i => !i.str.includes('截斷') && i.width <= annB.w &&
+      i.transform[5] >= 0 && i.transform[5] + i.height <= annB.y + annB.h + 1),
+    '頁底存檔文字完整在框內 ' +
+    items.map(i => i.str.slice(0, 6) + '@' + i.transform[5].toFixed(0)).join(' '));
   console.log(`callout-text-overflow: ${pass} pass, ${fail} fail`);
   process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(1); });

@@ -275,7 +275,10 @@
     var top = (ann.y || 0) + (ann.h || 0);
     ann.h = needed;
     ann.y = top - needed;
-    if (ann.yTop != null) ann.yTop = top;
+    /* 框貼頁面底邊時往下長會跑出頁面（y<0，存檔文字被截斷）：
+       整框上移到底邊貼齊頁底，框高不變、文字完整留在頁內 */
+    if (ann.y < 0) ann.y = 0;
+    if (ann.yTop != null) ann.yTop = ann.y + ann.h;
     return true;
   }
   var api = { STYLES: STYLES, styleByName: styleByName,
