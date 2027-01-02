@@ -707,16 +707,24 @@
         var calloutFill = ann.bg === 'transparent' ? null : (ann.bg || ann.fill || null);
         var fillC = calloutFill ? hexToRgb(PDFLib, calloutFill) : PDFLib.rgb(1, 1, 1);
         var calloutBorder = ann.borderColor === 'none' ? null : color; // #341 圖框與箭頭同色
-        var annShape = ann.shape || (ann.cloud ? 'cloud' : 'rect');
-        if (CC && CC.shapePoints && (annShape !== 'rect' || ann.borderStyle === 'double')) {
+        /* Egg W 複驗 #514：舊路徑建立的標註可能只有 styleName、缺
+           shape/borderStyle/lineWidthMul/textColor，畫面靠 styleName 回推
+           是爆炸框，存檔卻變矩形＋白字。匯出同樣以 styleName 回推。 */
+        var annStyle = (CC && ann.styleName && CC.STYLES)
+          ? CC.STYLES.filter(function (s) { return s.name === ann.styleName; })[0] : null;
+        var annShape = ann.shape || (annStyle && annStyle.shape) ||
+          (ann.cloud ? 'cloud' : 'rect');
+        var annBorderStyle = ann.borderStyle || (annStyle && annStyle.borderStyle);
+        var annLineWidthMul = ann.lineWidthMul || (annStyle && annStyle.lineWidthMul) || 1;
+        if (CC && CC.shapePoints && (annShape !== 'rect' || annBorderStyle === 'double')) {
           var pts = CC.shapePoints(ann.x, ann.y, ann.w, ann.h, annShape);
           var path = pts.map(function (q, i) {
             return (i ? 'L' : 'M') + ' ' + q[0].toFixed(1) + ' ' + (-q[1]).toFixed(1);
           }).join(' ') + ' Z';
-          var bs2 = ann.borderStyle || (ann.dashed ? 'dashed' : 'solid');
+          var bs2 = annBorderStyle || (ann.dashed ? 'dashed' : 'solid');
           page.drawSvgPath(path, { x: 0, y: 0, color: fillC,
             borderColor: (calloutBorder && bs2 === 'solid' || calloutBorder && bs2 === 'double') ? calloutBorder : undefined,
-            borderWidth: calloutBorder && (bs2 === 'solid' || bs2 === 'double') ? lw * (ann.lineWidthMul || 1) : 0,
+            borderWidth: calloutBorder && (bs2 === 'solid' || bs2 === 'double') ? lw * annLineWidthMul : 0,
             opacity: ann.bg === 'transparent' ? 0 : (calloutFill ? 0.85 * op : op), borderOpacity: op });
           if (calloutBorder && (bs2 === 'dashed' || bs2 === 'dotted')) {
             var segLen = bs2 === 'dotted' ? 2 : 7, gapLen = bs2 === 'dotted' ? 4 : 5;
@@ -727,7 +735,7 @@
                 var t1 = sd / sl, t2 = Math.min(sd + segLen, sl) / sl;
                 page.drawLine({ start: { x: p1[0] + (p2[0] - p1[0]) * t1, y: p1[1] + (p2[1] - p1[1]) * t1 },
                   end: { x: p1[0] + (p2[0] - p1[0]) * t2, y: p1[1] + (p2[1] - p1[1]) * t2 },
-                  thickness: lw * (ann.lineWidthMul || 1), color: calloutBorder, opacity: op });
+                  thickness: lw * annLineWidthMul, color: calloutBorder, opacity: op });
               }
             }
           }
@@ -762,7 +770,7 @@
             opacity: ann.bg === 'transparent' ? 0 : (calloutFill ? 0.85 * op : op), borderOpacity: op });
         }
         drawTextBlock(page, font, PDFLib, ann.text, ann.x + 8, ann.y + ann.h - 6,
-          ann.size || 12, ann.textColor || (calloutFill && !ann.shape ? '#ffffff' : (ann.color || '#000000')), ann.w - 16,
+          ann.size || 12, ann.textColor || (annStyle && annStyle.textColor) || (calloutFill && !ann.shape && !annStyle ? '#ffffff' : (ann.color || '#000000')), ann.w - 16,
           { bold: ann.bold, italic: ann.italic, align: ann.align, lineSpacing: ann.lineSpacing || ann.lineHeight, opacity: op });
         break;
       }

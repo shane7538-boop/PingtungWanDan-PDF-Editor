@@ -123,10 +123,20 @@
      漫畫尾巴在縮圖朝右上（設計圖），思考泡泡加小圓尾。 */
   function thumbnailSvg(st, label) {
     st = st || {};
+    /* 自訂樣式欄位可能來自使用者輸入：顏色只接受 hex/rgb/命名色，
+       範例文字跳脫，避免拼進 innerHTML 時注入標記（Egg W 複驗 #514） */
+    var safeColor = function (v, fb) {
+      v = String(v == null ? '' : v).trim();
+      return /^(#[0-9a-f]{3,8}|rgba?\([0-9.,\s%]+\)|[a-z]+)$/i.test(v) ? v : fb;
+    };
+    var escText = function (v) {
+      return String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    };
     var shape = st.shape || 'rect';
-    var color = st.color || '#212121';
-    var fill = st.fill || '#ffffff';
-    var textColor = st.textColor || (st.fill ? '#ffffff' : color);
+    var color = safeColor(st.color, '#212121');
+    var fill = safeColor(st.fill, '#ffffff');
+    var textColor = safeColor(st.textColor, st.fill ? '#ffffff' : color);
     var sw = Math.max(1.4, Math.min(4.5, (st.lineWidthMul || 1) * 1.8));
     var dash = st.borderStyle === 'dotted' ? ' stroke-dasharray="1 4" stroke-linecap="round"'
       : (st.dashed || st.borderStyle === 'dashed') ? ' stroke-dasharray="6 4"' : '';
@@ -156,7 +166,7 @@
       '<path d="' + d + '" fill="' + fill + '" stroke="' + color +
       '" stroke-width="' + sw.toFixed(1) + '" stroke-linejoin="round"' + dash + '/>' + extra +
       '<text x="60" y="' + ty + '" text-anchor="middle" font-size="13" font-weight="700" fill="' +
-      textColor + '">' + (label || '標註文字') + '</text></svg>';
+      textColor + '">' + escText(label || '標註文字') + '</text></svg>';
   }
   /* 引線：目標點 -> 折點 -> 文字框靠目標側中點 */
   var LEADER_SHAPES = [

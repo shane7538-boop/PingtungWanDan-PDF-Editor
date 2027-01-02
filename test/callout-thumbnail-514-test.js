@@ -21,8 +21,17 @@ check('自訂樣式相容', C.thumbnailSvg({ name: '我的', color: '#123456', s
 const app = fs.readFileSync(path.join(__dirname, '../src/renderer/app.js'), 'utf8');
 const ie = fs.readFileSync(path.join(__dirname, '../src/renderer/image-editor.js'), 'utf8');
 const css = fs.readFileSync(path.join(__dirname, '../src/renderer/styles.css'), 'utf8');
-check('樣式庫用真縮圖+打勾', app.includes('thumbnailSvg(st)') && app.includes('cs-check'));
-check('圖片編輯器同縮圖+選取切換', ie.includes('thumbnailSvg(st)') && ie.includes("classList.toggle('active'"));
+check('樣式庫用真縮圖+打勾', app.includes('thumbnailSvg(st,') && app.includes('cs-check'));
+check('圖片編輯器同縮圖+選取切換', ie.includes('thumbnailSvg(st,') && ie.includes("classList.toggle('active'"));
 check('選取藍框打勾樣式', css.includes('.cs-check{') && css.includes('.callout-style-btn.active{border:2px'));
+/* Egg W 複驗補：自訂樣式欄位注入跳脫、範例文字在地化、
+   建立標註草稿帶齊 shape 等欄位（否則存檔變矩形，與縮圖不一致） */
+const evil = C.thumbnailSvg({ color: 'red"/><script>alert(1)</script>', fill: '#fff' }, '<b>x</b>');
+check('縮圖跳脫顏色/標籤注入', !evil.includes('<script>') && !evil.includes('<b>x</b>') && evil.includes('&lt;b&gt;'));
+check('縮圖範例文字可傳在地化標籤', C.thumbnailSvg(C.styleByName('紅色'), 'Callout text').includes('>Callout text</text>'));
+const drafts = (app.match(/shape: cst\.shape, borderStyle: cst\.borderStyle, lineWidthMul: cst\.lineWidthMul, textColor: cst\.textColor/g) || []).length;
+check('標註建立路徑帶齊樣式欄位（>=3 處）', drafts >= 3, String(drafts));
+const exp = fs.readFileSync(path.join(__dirname, '../src/export-core.js'), 'utf8');
+check('匯出以 styleName 回推形狀', exp.includes('annStyle.shape') && exp.includes('annStyle.textColor'));
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

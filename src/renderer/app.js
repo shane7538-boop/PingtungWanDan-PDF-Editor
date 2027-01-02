@@ -2648,6 +2648,7 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
         const cst = window.CalloutCore.styleByName(calloutStyleName);
         altDraft = { type: 'callout', points: [drag.start], ...r, text: '標註文字',
           color: cst.color, borderColor: cst.color, fill: cst.fill, cloud: cst.cloud, dashed: cst.dashed,
+          shape: cst.shape, borderStyle: cst.borderStyle, lineWidthMul: cst.lineWidthMul, textColor: cst.textColor,
           styleName: cst.name, lineWidth: o.lineWidth, size: 12,
           arrowStyle: calloutArrowStyle, arrowSize: calloutArrowSize,
           leaderStyle: calloutLeaderStyle, leaderShape: calloutLeaderShape };
@@ -6782,6 +6783,7 @@ function bindOverlay() {
       const cst = window.CalloutCore.styleByName(calloutStyleName);
       draftAnn = { type: 'callout', points: [drag.target], ...r, text: '標註文字',
         color: cst.color, borderColor: cst.color, fill: cst.fill, cloud: cst.cloud, dashed: cst.dashed,
+        shape: cst.shape, borderStyle: cst.borderStyle, lineWidthMul: cst.lineWidthMul, textColor: cst.textColor,
         styleName: cst.name, lineWidth: o.lineWidth, size: 12,
         arrowStyle: calloutArrowStyle, arrowSize: calloutArrowSize,
         leaderStyle: calloutLeaderStyle, leaderShape: calloutLeaderShape };
@@ -9059,7 +9061,7 @@ async function calloutStylesFlow() {
   const grid = window.CalloutCore.STYLES.map(st =>
     '<button type="button" class="callout-style-btn' + (st.name === calloutStyleName ? ' active' : '') + '" data-style="' + st.name + '" title="' + st.name + '" aria-pressed="' + (st.name === calloutStyleName ? 'true' : 'false') + '">' +
     (st.name === calloutStyleName ? '<span class="cs-check" aria-hidden="true">✓</span>' : '') +
-    window.CalloutCore.thumbnailSvg(st) +
+    window.CalloutCore.thumbnailSvg(st, window.I18nCore && window.I18n ? window.I18nCore.t(window.I18n.get(), '標註文字') : undefined) +
     '<span class="cs-name">' + st.name + '</span></button>').join('');
   const arrowOpts = window.CalloutCore.ARROW_STYLES.map(st =>
     '<option value="' + st.value + '"' +

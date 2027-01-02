@@ -1021,7 +1021,7 @@
         return '<button type="button" class="callout-style-btn' + (on ? ' active' : '') +
           '" data-style="' + st.name + '" aria-pressed="' + (on ? 'true' : 'false') + '">' +
           (on ? '<span class="cs-check" aria-hidden="true">✓</span>' : '') +
-          window.CalloutCore.thumbnailSvg(st) +
+          window.CalloutCore.thumbnailSvg(st, window.I18nCore && window.I18n ? window.I18nCore.t(window.I18n.get(), '標註文字') : undefined) +
           '<span class="cs-name">' + st.name + '</span></button>';
       }).join('');
       Array.prototype.forEach.call(el('ie-callout-styles').querySelectorAll('.callout-style-btn'),
