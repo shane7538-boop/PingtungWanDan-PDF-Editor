@@ -157,7 +157,25 @@
   }
   function clampArrowSize(v) {
     v = parseFloat(v);
-    return isFinite(v) ? Math.max(0.4, Math.min(3, v)) : 1;
+    /* #497 四捨五入到小數 2 位，避免步進浮點誤差（0.30000000004）
+       寫回欄位/設定顯示長小數 */
+    return isFinite(v) ? Math.round(Math.max(0.4, Math.min(3, v)) * 100) / 100 : 1;
+  }
+  /* #497 數值欄位顯示格式化：四捨五入到小數 2 位並去掉尾隨 0，
+     回傳字串（0.10000000000000001 → '0.1'、0.30000000004 → '0.3'、
+     14.5 → '14.5'、2 → '2'）。所有線寬/箭頭大小欄位寫入前都走
+     這裡，設定當下就不閃長小數；非數值回傳空字串。 */
+  function formatDecimal(v, places) {
+    v = parseFloat(v);
+    if (!isFinite(v)) return '';
+    var p = places == null ? 2 : places;
+    return String(Number(v.toFixed(p)));
+  }
+  /* #497 判斷欄位字串是不是浮點長小數雜訊（小數位超過 4 位），
+     輸入當下即收斂格式化，不等失焦；正常輸入（0.1/0.15/1.1）
+     不受影響。 */
+  function isLongDecimalNoise(s) {
+    return typeof s === 'string' && /^-?\d+\.\d{5,}$/.test(s.trim());
   }
   /* #489 線寬下限 0.1（滑桿/輸入 step 0.1）：所有入口共用夾限，
      不要各處 Math.max(0.5) 把 0.1–0.4 夾掉。max 預設 60pt，
@@ -225,7 +243,8 @@
     normalizeArrowStyle: normalizeArrowStyle,
     normalizeLeaderStyle: normalizeLeaderStyle,
     clampArrowSize: clampArrowSize, arrowHeadPoints: arrowHeadPoints,
-    clampLineWidth: clampLineWidth, arrowShaftTrim: arrowShaftTrim,
+    clampLineWidth: clampLineWidth, formatDecimal: formatDecimal,
+    isLongDecimalNoise: isLongDecimalNoise, arrowShaftTrim: arrowShaftTrim,
     arrowShaftEnd: arrowShaftEnd, curvedShaftT: curvedShaftT,
     quadPoint: quadPoint };
   global.CalloutCore = api;

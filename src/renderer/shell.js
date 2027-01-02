@@ -1009,8 +1009,14 @@
     ['fmt-fill-color', 'opt-fill-color'], ['fmt-fill-opacity', 'opt-fill-opacity'],
     ['fmt-fill-opacity-num', 'opt-fill-opacity-num'],
     ['fmt-arrow-style', 'opt-arrow-style']];
+  /* #497 線寬欄位互相同步時先格式化，不把浮點長小數抄到另一欄 */
+  const LW_IDS = ['fmt-linewidth', 'opt-linewidth',
+    'fmt-linewidth-range', 'opt-linewidth-range'];
   const copyCtl = (from, to) => {
     if (from.type === 'checkbox') to.checked = from.checked;
+    else if (LW_IDS.includes(to.id) && window.CalloutCore &&
+        isFinite(parseFloat(from.value)))
+      to.value = window.CalloutCore.formatDecimal(from.value);
     else to.value = from.value;
   };
   const syncFmtFill = () => {
@@ -1038,8 +1044,25 @@
    ['fmt-fill-opacity', 'fmt-fill-opacity-num']].forEach(([r, n]) => {
     const re = document.getElementById(r), ne = document.getElementById(n);
     if (!re || !ne) return;
-    re.addEventListener('input', () => { ne.value = re.value; });
-    ne.addEventListener('input', () => { re.value = ne.value; });
+    /* #497 格式列線寬滑桿/數值同步時一併同步工具列兩欄（四欄一致） */
+    const syncOpt = v => {
+      if (r !== 'fmt-linewidth-range' || !window.CalloutCore) return;
+      ['opt-linewidth', 'opt-linewidth-range'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.value = window.CalloutCore.formatDecimal(v);
+      });
+    };
+    re.addEventListener('input', () => {
+      ne.value = window.CalloutCore && r === 'fmt-linewidth-range'
+        ? window.CalloutCore.formatDecimal(re.value) : re.value;
+      syncOpt(re.value);
+    });
+    ne.addEventListener('input', () => {
+      if (r === 'fmt-linewidth-range' && !isFinite(parseFloat(ne.value))) return;
+      re.value = window.CalloutCore && r === 'fmt-linewidth-range'
+        ? window.CalloutCore.formatDecimal(ne.value) : ne.value;
+      syncOpt(ne.value);
+    });
   });
   syncFmtFill();
   let ctxShown = false;

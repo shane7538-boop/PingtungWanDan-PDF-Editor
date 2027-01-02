@@ -1114,10 +1114,15 @@
       previewAdjust();
     });
     el('ie-brush-size').addEventListener('input', function () {
-      el('ie-brush-size-num').value = el('ie-brush-size').value;
+      /* #497 滑桿值格式化後再寫入數值欄位，不閃長小數 */
+      el('ie-brush-size-num').value = window.CalloutCore
+        ? window.CalloutCore.formatDecimal(el('ie-brush-size').value)
+        : el('ie-brush-size').value;
     });
     el('ie-brush-size-num').addEventListener('input', function () {
-      el('ie-brush-size').value = Math.min(120, lineWidthVal());
+      el('ie-brush-size').value = window.CalloutCore
+        ? window.CalloutCore.formatDecimal(Math.min(120, lineWidthVal()))
+        : Math.min(120, lineWidthVal());
     });
     el('ie-fill-opacity').addEventListener('input', function () {
       el('ie-fill-opacity-num').value = el('ie-fill-opacity').value;

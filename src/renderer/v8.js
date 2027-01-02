@@ -28,10 +28,13 @@ function applyPrefs(startup) {
   const setChk = (id, v) => { const el = $(id); if (el) el.checked = !!v; };
   setVal('#opt-color', p.defaultColor);
   setVal('#opt-size', p.defaultFontSize);
-  setVal('#opt-linewidth', p.defaultLineWidth);
-  setVal('#opt-linewidth-range', p.defaultLineWidth);
-  setVal('#fmt-linewidth', p.defaultLineWidth);
-  setVal('#fmt-linewidth-range', p.defaultLineWidth);
+  /* #497 記住的線寬寫回欄位前格式化（舊設定長小數也收斂） */
+  const dlwFmt = window.CalloutCore
+    ? window.CalloutCore.formatDecimal(p.defaultLineWidth) : p.defaultLineWidth;
+  setVal('#opt-linewidth', dlwFmt);
+  setVal('#opt-linewidth-range', dlwFmt);
+  setVal('#fmt-linewidth', dlwFmt);
+  setVal('#fmt-linewidth-range', dlwFmt);
   setVal('#opt-opacity', p.defaultOpacity);
   setChk('#search-case', p.searchCase);
   setChk('#search-word', p.searchWord);
@@ -80,8 +83,10 @@ function applyPrefs(startup) {
   };
   const map = { 'opt-color': ['defaultColor', v => v],
     'opt-size': ['defaultFontSize', v => parseInt(v, 10) || null],
-    'opt-linewidth': ['defaultLineWidth', v => parseFloat(v) || null],
-    'opt-linewidth-range': ['defaultLineWidth', v => parseFloat(v) || null],
+    'opt-linewidth': ['defaultLineWidth', v => isFinite(parseFloat(v)) && window.CalloutCore
+      ? window.CalloutCore.clampLineWidth(v) : (parseFloat(v) || null)],
+    'opt-linewidth-range': ['defaultLineWidth', v => isFinite(parseFloat(v)) && window.CalloutCore
+      ? window.CalloutCore.clampLineWidth(v) : (parseFloat(v) || null)],
     'opt-opacity': ['defaultOpacity', v => { const n = parseInt(v, 10); return isNaN(n) ? null : n; }],
     'prop-font': ['defaultFontFamily', v => V8.normalizeFontId(v)] };
   document.addEventListener('input', (e) => {
@@ -160,9 +165,11 @@ function prefInputHtml(s, val) {
     ? (s.min != null ? ' min="' + s.min + '"' : '') +
       (s.max != null ? ' max="' + s.max + '"' : '') +
       (s.step != null ? ' step="' + s.step + '"' : '') : '';
+  const shown = s.key === 'defaultLineWidth' && window.CalloutCore
+    ? window.CalloutCore.formatDecimal(val) : val;
   return '<div class="row"' + eng + '><label>' + esc(s.label) + '</label>' +
     '<input id="' + id + '" type="' + type + '"' + numAttrs +
-    ' value="' + B.escapeAttr(val == null ? '' : val) + '"></div>';
+    ' value="' + B.escapeAttr(shown == null ? '' : shown) + '"></div>';
 }
 function prefSettingsHtml(c, p) {
   if (!c.settings.length) return '<p class="hint">此類別目前沒有可調整的設定。</p>';
@@ -292,6 +299,8 @@ async function openPrefs(initialCat) {
       const el = $('#pref-' + s.key);
       if (!el) return;
       out[s.key] = s.type === 'checkbox' ? el.checked
+        : s.key === 'defaultLineWidth' && window.CalloutCore
+          ? window.CalloutCore.clampLineWidth(el.value)
         : s.type === 'number' ? (parseFloat(el.value) || 0) : el.value;
     }));
     return out;
@@ -698,7 +707,9 @@ function renderShapeEditor(pg, sh) {
     '<label>填色</label><input id="v8-sh-fill" type="color" value="' +
       esc(existing.fill || V8.rgbArrToHex(sh.fill)) + '"></div>' +
     '<div class="row"><label>粗細 pt</label><input id="v8-sh-lw" type="number" step="0.1" min="0.1" max="60" value="' +
-      Math.round((existing.lineWidth != null ? existing.lineWidth : sh.lineWidth) * 100) / 100 + '"></div>' +
+      (window.CalloutCore ? window.CalloutCore.formatDecimal(
+        existing.lineWidth != null ? existing.lineWidth : sh.lineWidth)
+        : Math.round((existing.lineWidth != null ? existing.lineWidth : sh.lineWidth) * 100) / 100) + '"></div>' +
     '<div class="row"><label>移動 dx</label><input id="v8-sh-dx" type="number" value="' +
       (existing.dx || 0) + '"><label>dy</label><input id="v8-sh-dy" type="number" value="' +
       (existing.dy || 0) + '"></div>' +

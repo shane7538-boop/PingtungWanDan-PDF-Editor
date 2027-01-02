@@ -88,6 +88,37 @@ function opts() {
     arrowSize: calloutArrowSize, leaderStyle: calloutLeaderStyle, leaderShape: calloutLeaderShape
   };
 }
+/* #497 線寬/箭頭大小欄位顯示格式化：所有寫入欄位的值先收斂到
+   小數 2 位（0.10000000000000001 → '0.1'），設定當下不閃長小數。 */
+function fmtDec(v) {
+  return window.CalloutCore ? window.CalloutCore.formatDecimal(v)
+    : String(Math.round((parseFloat(v) || 0) * 100) / 100);
+}
+/* #497 全域防線：任一線寬/箭頭大小欄位（工具列、格式列、屬性、
+   向量、內容樹、偏好設定、圖片編輯器、樣式庫）輸入當下若出現
+   浮點長小數雜訊，立刻收斂格式化（繪製前就改好，不閃現）；
+   change（失焦/Enter/步進完成）時一律格式化＋夾限。正常打字
+   （0.1、0.15、打到一半的 0.）不干擾。 */
+const LW_FIELD_MAX = { 'opt-linewidth': 60, 'fmt-linewidth': 60,
+  'prop-lw': 60, 'vprop-lw': 60, 'v8-sh-lw': 60,
+  'pref-defaultLineWidth': 60, 'ie-brush-size-num': 300 };
+const ARROW_SIZE_FIELDS = ['prop-arrow-size-num', 'callout-lib-arrow-size',
+  'ie-arrow-size'];
+['input', 'change'].forEach(evt => document.addEventListener(evt, e => {
+  const el = e.target;
+  if (!el || el.type !== 'number') return;
+  const isLw = el.id in LW_FIELD_MAX;
+  const isArrow = ARROW_SIZE_FIELDS.includes(el.id);
+  if (!isLw && !isArrow) return;
+  const noise = window.CalloutCore &&
+    window.CalloutCore.isLongDecimalNoise(el.value);
+  if (evt === 'input' && !noise) return;
+  const v = parseFloat(el.value);
+  if (!isFinite(v)) return;
+  el.value = fmtDec(isArrow
+    ? window.CalloutCore.clampArrowSize(v)
+    : window.CalloutCore.clampLineWidth(v, LW_FIELD_MAX[el.id]));
+}, true));
 function esc(s) { return Core2.esc(s); }
 /* Tauri invoke 失敗以字串 reject（不是 Error），只讀 err.message 會變
    undefined、錯誤視窗空白（#455 PDF 轉 DWG）。統一取訊息文字。 */
@@ -4916,9 +4947,9 @@ function updateVectorProps() {
     prow('邊框色彩', '<input id="vprop-stroke" type="color" value="' +
       (edit.stroke || rgbArrHex(sh.stroke)) + '">') +
     prow('邊框寬度', two(
-      '<input id="vprop-lw-range" type="range" min="0.1" max="20" step="0.1" value="' + lw + '">',
+      '<input id="vprop-lw-range" type="range" min="0.1" max="20" step="0.1" value="' + fmtDec(lw) + '">',
       '<input id="vprop-lw" type="number" min="0.1" max="60" step="0.1" value="' +
-      Math.round(lw * 100) / 100 + '" title="邊框寬度 pt">')) +
+      fmtDec(lw) + '" title="邊框寬度 pt">')) +
     sec('位置與尺寸') +
     prow('位置 X / Y', two(
       '<input id="vprop-geo-x" type="number" step="1" value="' + Math.round(b.x) + '">',
@@ -4936,7 +4967,7 @@ function updateVectorProps() {
     const set = (sel, v) => { const el = $(sel); if (el) el.value = v; };
     set('#v8-sh-stroke', cur.stroke || rgbArrHex(sh.stroke));
     set('#v8-sh-fill', cur.fill || rgbArrHex(sh.fill));
-    set('#v8-sh-lw', cur.lineWidth != null ? cur.lineWidth : (sh.lineWidth || 1));
+    set('#v8-sh-lw', fmtDec(cur.lineWidth != null ? cur.lineWidth : (sh.lineWidth || 1)));
     set('#v8-sh-dx', cur.dx || 0); set('#v8-sh-dy', cur.dy || 0);
   };
   const apply = (e) => {
@@ -4952,9 +4983,11 @@ function updateVectorProps() {
     } else if (id === 'vprop-stroke') patch.stroke = $('#vprop-stroke').value;
     else if (id === 'vprop-lw' || id === 'vprop-lw-range') {
       const src = id === 'vprop-lw-range' ? $('#vprop-lw-range') : $('#vprop-lw');
-      patch.lineWidth = Math.max(0.1, Math.min(60, parseFloat(src.value) || lw));
-      $('#vprop-lw').value = patch.lineWidth;
-      $('#vprop-lw-range').value = patch.lineWidth;
+      patch.lineWidth = window.CalloutCore
+        ? window.CalloutCore.clampLineWidth(src.value, 60, lw)
+        : Math.max(0.1, Math.min(60, parseFloat(src.value) || lw));
+      if (id === 'vprop-lw-range') $('#vprop-lw').value = fmtDec(patch.lineWidth);
+      $('#vprop-lw-range').value = fmtDec(patch.lineWidth);
     } else if (id === 'vprop-opacity' || id === 'vprop-opacity-num') {
       const src = id === 'vprop-opacity' ? $('#vprop-opacity') : $('#vprop-opacity-num');
       const v = Math.max(10, Math.min(100, parseInt(src.value, 10) || 100));
@@ -5098,8 +5131,8 @@ function updateProps() {
         (window.V9Core ? window.V9Core.BLEND_MODES : [['Normal','正常']]).map(([v,t]) => '<option value="' + v + '"' + ((a.blendMode || 'Normal') === v ? ' selected' : '') + '>' + t + '（' + v + '）</option>').join('') + '</select>') : '');
   const lineRows =
     (hasLw ? prow(isText ? '邊框線寬' : '線寬', two(
-        '<input id="prop-lw-range" type="range" min="0.1" max="40" step="0.1" value="' + (a.lineWidth || 2) + '">',
-        '<input id="prop-lw" type="number" min="0.1" max="60" step="0.1" value="' + (a.lineWidth || 2) + '" title="線寬數值（可自訂）">')) : '') +
+        '<input id="prop-lw-range" type="range" min="0.1" max="40" step="0.1" value="' + fmtDec(a.lineWidth || 2) + '">',
+        '<input id="prop-lw" type="number" min="0.1" max="60" step="0.1" value="' + fmtDec(a.lineWidth || 2) + '" title="線寬數值（可自訂）">')) : '') +
     (['rect','ellipse','polygon','polyline','cloud','line','arrow','freehand'].includes(a.type)
       ? prow('線型', chk('prop-dashed', '虛線', a.dashed)) : '') +
     (['rect', 'ellipse', 'polygon', 'cloud', 'arrow'].includes(a.type)
@@ -5120,8 +5153,8 @@ function updateProps() {
                 ? ' selected' : '') + '>' + st.label + '</option>').join('') +
           '</select>') +
         prow('箭頭大小', two(
-          '<input id="prop-arrow-size" type="range" min="0.4" max="3" step="0.1" value="' + window.CalloutCore.clampArrowSize(a.arrowSize) + '" title="箭頭大小（隨選即時生效）">',
-          '<input id="prop-arrow-size-num" type="number" min="0.4" max="3" step="0.1" value="' + window.CalloutCore.clampArrowSize(a.arrowSize) + '" title="箭頭大小倍率">')) +
+          '<input id="prop-arrow-size" type="range" min="0.4" max="3" step="0.1" value="' + fmtDec(window.CalloutCore.clampArrowSize(a.arrowSize)) + '" title="箭頭大小（隨選即時生效）">',
+          '<input id="prop-arrow-size-num" type="number" min="0.4" max="3" step="0.1" value="' + fmtDec(window.CalloutCore.clampArrowSize(a.arrowSize)) + '" title="箭頭大小倍率">')) +
         (a.type === 'callout'
           ? prow('引線線型', '<select id="prop-leader-style" title="引線線型（隨選即時生效）">' +
               window.CalloutCore.LEADER_STYLES
@@ -5241,8 +5274,13 @@ function updateProps() {
         ['opt-linewidth', 'opt-linewidth-range',
          'fmt-linewidth', 'fmt-linewidth-range'].forEach(id => {
           const el = document.getElementById(id);
-          if (el) el.value = a.lineWidth;
+          if (el) el.value = fmtDec(a.lineWidth);
         });
+        /* #497 滑桿驅動時屬性欄位本身也格式化（打字中不干擾） */
+        if (e.target.id === 'prop-lw-range') {
+          $('#prop-lw').value = fmtDec(a.lineWidth);
+          $('#prop-lw-range').value = fmtDec(a.lineWidth);
+        }
         if (window.__rememberStyle)
           window.__rememberStyle({ defaultLineWidth: a.lineWidth });
       }
@@ -5265,8 +5303,9 @@ function updateProps() {
         ? $('#prop-arrow-size') : $('#prop-arrow-size-num');
       a.arrowSize = window.CalloutCore.clampArrowSize(src.value);
       calloutArrowSize = a.arrowSize;
-      $('#prop-arrow-size').value = a.arrowSize;
-      $('#prop-arrow-size-num').value = a.arrowSize;
+      $('#prop-arrow-size').value = fmtDec(a.arrowSize);
+      if (e && e.target && e.target.id === 'prop-arrow-size')
+        $('#prop-arrow-size-num').value = fmtDec(a.arrowSize);
     }
     if ($('#prop-leader-style')) { a.leaderStyle = $('#prop-leader-style').value;
       calloutLeaderStyle = a.leaderStyle; }
@@ -5370,14 +5409,17 @@ function updateProps() {
     el.addEventListener('input', applyPropsNow);
     el.addEventListener('change', applyPropsNow);
   });
-  const syncPair = (rangeId, numId) => {
+  const syncPair = (rangeId, numId, fmt) => {
     const r = $(rangeId), n = $(numId);
     if (!r || !n) return;
-    r.addEventListener('input', () => { n.value = r.value; });
-    n.addEventListener('input', () => { r.value = n.value; });
+    r.addEventListener('input', () => { n.value = fmt ? fmtDec(r.value) : r.value; });
+    n.addEventListener('input', () => {
+      if (fmt && !isFinite(parseFloat(n.value))) return;
+      r.value = fmt ? fmtDec(n.value) : n.value;
+    });
   };
   syncPair('#prop-opacity', '#prop-opacity-num');
-  syncPair('#prop-lw-range', '#prop-lw');
+  syncPair('#prop-lw-range', '#prop-lw', true);
   syncPair('#prop-fill-opacity', '#prop-fill-opacity-num');
   if ($('#prop-bg')) $('#prop-bg').addEventListener('input', () => { a._bgTouched = true; });
   if ($('#prop-bg-clear')) $('#prop-bg-clear').addEventListener('click', () => { pushHistory(); a.bg = 'transparent'; if (a.type === 'callout') a.fill = null; a._bgTouched = false; drawOverlay(); if (viewMode !== 'single') renderSecondPage();
@@ -9072,7 +9114,7 @@ async function calloutStylesFlow() {
   await showModal('標註樣式庫', '<div class="callout-style-grid">' + grid + '</div>' +
     '<div class="callout-lib-controls">' +
     '<label class="clc-field"><span>箭頭樣式</span><select id="callout-lib-arrow">' + arrowOpts + '</select></label>' +
-    '<label class="clc-field"><span>箭頭大小</span><input id="callout-lib-arrow-size" type="number" min="0.4" max="3" step="0.1" value="' + calloutArrowSize + '"></label>' +
+    '<label class="clc-field"><span>箭頭大小</span><input id="callout-lib-arrow-size" type="number" min="0.4" max="3" step="0.1" value="' + fmtDec(calloutArrowSize) + '"></label>' +
      '<label class="clc-field"><span>引線線型</span><select id="callout-lib-leader">' + leaderOpts + '</select></label>' +
     '<label class="clc-field"><span>引線形狀</span><select id="callout-lib-leader-shape">' + leaderShapeOpts + '</select></label></div>' +
     '<p class="hint">點選樣式即用：之後在頁面上先點目標、再拖出文字框。已選取標註時直接套用到該標註；箭頭樣式/大小/引線隨選即時套用。</p>', '關閉', () => {
@@ -12897,13 +12939,27 @@ function bindUI() {
     if (b.id === 'btn-callout') calloutStylesFlow();
   }));
   /* v12 形狀樣式：粗細/填滿透明度滑桿與數值互相同步，填滿關閉時停用填滿色/透明度 */
-  const syncStylePair = (rangeSel, numSel) => {
+  const syncStylePair = (rangeSel, numSel, fmt) => {
     const r = $(rangeSel), n = $(numSel);
     if (!r || !n) return;
-    r.addEventListener('input', () => { n.value = r.value; });
-    n.addEventListener('input', () => { r.value = n.value; });
+    /* #497 滑桿值寫入數值欄位前先格式化，不閃長小數；
+       線寬再同步格式列滑桿/數值（程式寫入不觸發事件，四欄一致） */
+    const syncFmt = v => {
+      if (!fmt) return;
+      ['fmt-linewidth', 'fmt-linewidth-range'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.value = fmtDec(v);
+      });
+    };
+    r.addEventListener('input', () => {
+      n.value = fmt ? fmtDec(r.value) : r.value; syncFmt(r.value);
+    });
+    n.addEventListener('input', () => {
+      if (fmt && !isFinite(parseFloat(n.value))) return;
+      r.value = fmt ? fmtDec(n.value) : n.value; syncFmt(n.value);
+    });
   };
-  syncStylePair('#opt-linewidth-range', '#opt-linewidth');
+  syncStylePair('#opt-linewidth-range', '#opt-linewidth', true);
   syncStylePair('#opt-fill-opacity', '#opt-fill-opacity-num');
   const syncFillEnabled = () => {
     const on = $('#opt-fill-on') && $('#opt-fill-on').checked;
