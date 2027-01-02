@@ -249,5 +249,16 @@ check('擷取不到像素明說不產空檔',
 for (const k of ['轉成 CAD 圖塊…', '選取此圖片', '此圖片無法擷取像素，無法轉成 CAD 圖塊'])
   check('英俄同步 ' + k, !!i18n.DICT.en[k] && !!i18n.DICT.ru[k]);
 
+/* #464 圖塊 DXF 全黑同修：VPORT 對準範圍、EXTMIN/MAX、owner 非 0 */
+const farBlockDxf = C.blockToDxf({ name: 'TESTBLK', entities: [
+  { type: 'polyline', layer: 'WALL', closed: true,
+    points: [[5000,3000],[8000,3000],[8000,6000]] },
+  { type: 'circle', layer: 'MECH', cx: 6500, cy: 4500, r: 500 }] });
+check('#464 圖塊 DXF 含 VPORT/EXTMIN 且視埠中心對準',
+  farBlockDxf.includes('VPORT') && farBlockDxf.includes('$EXTMIN') &&
+  farBlockDxf.includes('12\n6500') && farBlockDxf.includes('22\n4500'));
+check('#464 圖塊 DXF 圖元 owner 非 0',
+  !farBlockDxf.includes('330\n0\n100\nAcDbEntity'));
+
 console.log(`\nimage-cad-block: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

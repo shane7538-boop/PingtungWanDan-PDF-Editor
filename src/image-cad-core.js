@@ -862,8 +862,22 @@
     function pair(c, v) { out.push(String(c), String(v)); }
     function section(name) { pair(0, 'SECTION'); pair(2, name); }
     function endsec() { pair(0, 'ENDSEC'); }
+    /* 圖元範圍：$EXTMIN/$EXTMAX 與 VPORT 視埠對準，缺視埠時檢視器
+       以中心 (0,0) 高寬 10 開啟，圖不在原點附近就全黑（#464）。 */
+    var minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
+    block.entities.forEach(function(e){
+      (e.points||[]).forEach(function(pt){minX=Math.min(minX,pt[0]);maxX=Math.max(maxX,pt[0]);minY=Math.min(minY,pt[1]);maxY=Math.max(maxY,pt[1]);});
+      if(e.cx!=null){var r=Math.max(e.r||0,e.rx||0,e.ry||0);minX=Math.min(minX,e.cx-r);maxX=Math.max(maxX,e.cx+r);minY=Math.min(minY,e.cy-r);maxY=Math.max(maxY,e.cy+r);}
+      if(e.x!=null){minX=Math.min(minX,e.x);maxX=Math.max(maxX,e.x);minY=Math.min(minY,e.y);maxY=Math.max(maxY,e.y);}
+    });
+    if(!isFinite(minX)){minX=0;minY=0;maxX=1;maxY=1;}
+    if(maxX<=minX)maxX=minX+1; if(maxY<=minY)maxY=minY+1;
     section('HEADER');
     pair(9, '$ACADVER'); pair(1, 'AC1021');
+    pair(9, '$EXTMIN'); pair(10, minX); pair(20, minY); pair(30, 0);
+    pair(9, '$EXTMAX'); pair(10, maxX); pair(20, maxY); pair(30, 0);
+    pair(9, '$LIMMIN'); pair(10, minX); pair(20, minY);
+    pair(9, '$LIMMAX'); pair(10, maxX); pair(20, maxY);
     pair(9, '$INSUNITS'); pair(70, 4); // 4 = mm
     pair(9, '$MEASUREMENT'); pair(70, 1);
     endsec();
@@ -873,10 +887,43 @@
         layerSet.push([e.layer, /VALVE|ROUND/.test(e.layer) ? 1 : /PIPE|LABEL/.test(e.layer) ? 5 : /CUP/.test(e.layer) ? 4 : /DETAIL|PART|BODY|BASE/.test(e.layer) ? 8 : 7]);
     });
     section('TABLES');
-    pair(0, 'TABLE'); pair(2, 'LAYER'); pair(5, H()); pair(330, 0);
+    var vportTable = H();
+    pair(0, 'TABLE'); pair(2, 'VPORT'); pair(5, vportTable); pair(330, 0);
+    pair(100, 'AcDbSymbolTable'); pair(70, 1);
+    pair(0, 'VPORT'); pair(5, H()); pair(330, vportTable);
+    pair(100, 'AcDbSymbolTableRecord'); pair(100, 'AcDbViewportTableRecord');
+    pair(2, '*Active'); pair(70, 0);
+    pair(10, 0); pair(20, 0); pair(11, 1); pair(21, 1);
+    pair(12, (minX+maxX)/2); pair(22, (minY+maxY)/2);
+    pair(13, 0); pair(23, 0); pair(14, 0.5); pair(24, 0.5);
+    pair(15, 0.5); pair(25, 0.5);
+    pair(16, 0); pair(26, 0); pair(36, 1);
+    pair(17, 0); pair(27, 0); pair(37, 0);
+    pair(40, Math.max(maxY-minY,(maxX-minX)/1.6,1)*1.1); pair(41, 1.6); pair(42, 50);
+    pair(43, 0); pair(44, 0); pair(50, 0); pair(51, 0);
+    pair(71, 0); pair(72, 100); pair(73, 1); pair(74, 3);
+    pair(75, 0); pair(76, 0); pair(77, 0); pair(78, 0);
+    pair(281, 0); pair(65, 1);
+    pair(110, 0); pair(120, 0); pair(130, 0);
+    pair(111, 1); pair(121, 0); pair(131, 0);
+    pair(112, 0); pair(122, 1); pair(132, 0);
+    pair(79, 0); pair(146, 0);
+    pair(0, 'ENDTAB');
+    var blockRecTable = H(); var blockRecHandle = {};
+    pair(0, 'TABLE'); pair(2, 'BLOCK_RECORD'); pair(5, blockRecTable); pair(330, 0);
+    pair(100, 'AcDbSymbolTable'); pair(70, 3);
+    ['*Model_Space','*Paper_Space',block.name].forEach(function(bn){
+      blockRecHandle[bn]=H();
+      pair(0, 'BLOCK_RECORD'); pair(5, blockRecHandle[bn]); pair(330, blockRecTable);
+      pair(100, 'AcDbSymbolTableRecord'); pair(100, 'AcDbBlockTableRecord');
+      pair(2, bn); pair(70, 0);
+    });
+    pair(0, 'ENDTAB');
+    var layerTable = H();
+    pair(0, 'TABLE'); pair(2, 'LAYER'); pair(5, layerTable); pair(330, 0);
     pair(100, 'AcDbSymbolTable'); pair(70, layerSet.length);
     layerSet.forEach(function (L) {
-      pair(0, 'LAYER'); pair(5, H()); pair(330, 0);
+      pair(0, 'LAYER'); pair(5, H()); pair(330, layerTable);
       pair(100, 'AcDbSymbolTableRecord'); pair(100, 'AcDbLayerTableRecord');
       pair(2, L[0]); pair(70, 0); pair(62, L[1]); pair(6, 'Continuous');
     });
@@ -885,20 +932,20 @@
     section('BLOCKS');
     // *Model_Space / *Paper_Space 空定義（CAD 相容慣例）
     ['*Model_Space', '*Paper_Space'].forEach(function (n) {
-      pair(0, 'BLOCK'); pair(5, H()); pair(330, 0);
+      pair(0, 'BLOCK'); pair(5, H()); pair(330, blockRecHandle[n]);
       pair(100, 'AcDbEntity'); pair(8, '0'); pair(100, 'AcDbBlockBegin');
       pair(2, n); pair(70, 0); pair(10, 0); pair(20, 0); pair(30, 0); pair(3, n); pair(1, '');
-      pair(0, 'ENDBLK'); pair(5, H()); pair(330, 0);
+      pair(0, 'ENDBLK'); pair(5, H()); pair(330, blockRecHandle[n]);
       pair(100, 'AcDbEntity'); pair(8, '0'); pair(100, 'AcDbBlockEnd');
     });
-    pair(0, 'BLOCK'); pair(5, H()); pair(330, 0);
+    pair(0, 'BLOCK'); pair(5, H()); pair(330, blockRecHandle[block.name]);
     pair(100, 'AcDbEntity'); pair(8, '0'); pair(100, 'AcDbBlockBegin');
     pair(2, block.name); pair(70, 0);
     pair(10, 0); pair(20, 0); pair(30, 0); // 圖塊原點＝左下角
     pair(3, block.name); pair(1, '');
     block.entities.forEach(function (e) {
       if (e.type === 'circle') {
-        pair(0, 'CIRCLE'); pair(5, H()); pair(330, 0);
+        pair(0, 'CIRCLE'); pair(5, H()); pair(330, blockRecHandle[block.name]);
         pair(100, 'AcDbEntity'); pair(8, e.layer); pair(100, 'AcDbCircle');
         pair(10, e.cx); pair(20, e.cy); pair(30, 0); pair(40, e.r); return;
       }
@@ -912,25 +959,25 @@
           major = Math.max(e.rx, e.ry); minor = Math.min(e.rx, e.ry);
           mx = e.rx >= e.ry ? major : 0; my = e.rx >= e.ry ? 0 : major;
         }
-        pair(0, 'ELLIPSE'); pair(5, H()); pair(330, 0);
+        pair(0, 'ELLIPSE'); pair(5, H()); pair(330, blockRecHandle[block.name]);
         pair(100, 'AcDbEntity'); pair(8, e.layer); pair(100, 'AcDbEllipse');
         pair(10, e.cx); pair(20, e.cy); pair(30, 0);
         pair(11, mx); pair(21, my); pair(31, 0);
         pair(40, major ? +(minor / major).toFixed(6) : 1); pair(41, 0); pair(42, 6.283185307179586); return;
       }
       if (e.type === 'text') {
-        pair(0, 'TEXT'); pair(5, H()); pair(330, 0);
+        pair(0, 'TEXT'); pair(5, H()); pair(330, blockRecHandle[block.name]);
         pair(100, 'AcDbEntity'); pair(8, e.layer); pair(100, 'AcDbText');
         pair(10, e.x); pair(20, e.y); pair(30, 0); pair(40, e.height || 10);
         pair(1, e.text); pair(50, 0); return;
       }
       if (e.type === 'line') {
-        pair(0, 'LINE'); pair(5, H()); pair(330, 0);
+        pair(0, 'LINE'); pair(5, H()); pair(330, blockRecHandle[block.name]);
         pair(100, 'AcDbEntity'); pair(8, e.layer); pair(100, 'AcDbLine');
         pair(10, e.points[0][0]); pair(20, e.points[0][1]); pair(30, 0);
         pair(11, e.points[1][0]); pair(21, e.points[1][1]); pair(31, 0); return;
       }
-      pair(0, 'LWPOLYLINE'); pair(5, H()); pair(330, 0);
+      pair(0, 'LWPOLYLINE'); pair(5, H()); pair(330, blockRecHandle[block.name]);
       pair(100, 'AcDbEntity'); pair(8, e.layer);
       pair(100, 'AcDbPolyline'); pair(90, e.points.length); pair(70, e.closed ? 1 : 0);
       e.points.forEach(function (pt, pi) {
@@ -938,11 +985,11 @@
         if (e.bulges && e.bulges[pi]) pair(42, e.bulges[pi]); // 圓弧段
       });
     });
-    pair(0, 'ENDBLK'); pair(5, H()); pair(330, 0);
+    pair(0, 'ENDBLK'); pair(5, H()); pair(330, blockRecHandle[block.name]);
     pair(100, 'AcDbEntity'); pair(8, '0'); pair(100, 'AcDbBlockEnd');
     endsec();
     section('ENTITIES');
-    pair(0, 'INSERT'); pair(5, H()); pair(330, 0);
+    pair(0, 'INSERT'); pair(5, H()); pair(330, blockRecHandle['*Model_Space']);
     pair(100, 'AcDbEntity'); pair(8, '0'); pair(100, 'AcDbBlockReference');
     pair(2, block.name);
     pair(10, 0); pair(20, 0); pair(30, 0);

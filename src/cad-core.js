@@ -1435,7 +1435,33 @@
       if (e.linetype) linetypes[e.linetype] = e.dashPattern || null;
       if (e.style || e.font) styles[e.style || e.font] = e.font || e.style;
     });
+    var ext = entitiesExtents(entities);
     section('TABLES');
+    /* VPORT *Active：缺視埠表時部分檢視器（如 Open CAD Studio）以
+       中心 (0,0)、高寬 10 的預設視圖開啟，圖元不在原點附近就整片
+       全黑看不到（wang exploded.dxf 實機）。視埠對準圖元範圍。 */
+    var vportTable = tableHead('VPORT', 1);
+    var vcX = (ext.minX + ext.maxX) / 2, vcY = (ext.minY + ext.maxY) / 2;
+    var vH = Math.max(ext.maxY - ext.minY, (ext.maxX - ext.minX) / 1.6, 1) * 1.1;
+    pair(0, 'VPORT'); pair(5, H()); pair(330, vportTable);
+    pair(100, 'AcDbSymbolTableRecord'); pair(100, 'AcDbViewportTableRecord');
+    pair(2, '*Active'); pair(70, 0);
+    pair(10, 0); pair(20, 0); pair(11, 1); pair(21, 1);
+    pair(12, vcX); pair(22, vcY);
+    pair(13, 0); pair(23, 0); pair(14, 0.5); pair(24, 0.5);
+    pair(15, 0.5); pair(25, 0.5);
+    pair(16, 0); pair(26, 0); pair(36, 1);
+    pair(17, 0); pair(27, 0); pair(37, 0);
+    pair(40, vH); pair(41, 1.6); pair(42, 50);
+    pair(43, 0); pair(44, 0); pair(50, 0); pair(51, 0);
+    pair(71, 0); pair(72, 100); pair(73, 1); pair(74, 3);
+    pair(75, 0); pair(76, 0); pair(77, 0); pair(78, 0);
+    pair(281, 0); pair(65, 1);
+    pair(110, 0); pair(120, 0); pair(130, 0);
+    pair(111, 1); pair(121, 0); pair(131, 0);
+    pair(112, 0); pair(122, 1); pair(132, 0);
+    pair(79, 0); pair(146, 0);
+    pair(0, 'ENDTAB');
     /* 表頭要有自己的 handle（5）與 AcDbSymbolTable，記錄的 330 指向表頭；
        缺表頭 handle 會被判定無效表格。 */
     function tableHead(name, count) {
@@ -1475,28 +1501,30 @@
     /* BLOCK_RECORD 表：嚴格讀取端（ODA 封裝 DWG）要求 *Model_Space/
        *Paper_Space 有對應記錄，缺了可能整檔拒絕轉換（#455）。 */
     var blockRecTable = tableHead('BLOCK_RECORD', 2);
+    var blockRecHandle = {};
     ['*Model_Space', '*Paper_Space'].forEach(function (bn) {
-      pair(0, 'BLOCK_RECORD'); pair(5, H()); pair(330, blockRecTable);
+      blockRecHandle[bn] = H();
+      pair(0, 'BLOCK_RECORD'); pair(5, blockRecHandle[bn]); pair(330, blockRecTable);
       pair(100, 'AcDbSymbolTableRecord'); pair(100, 'AcDbBlockTableRecord');
       pair(2, bn); pair(70, 0);
     });
     pair(0, 'ENDTAB');
     endsec();
     section('BLOCKS');
-    pair(0, 'BLOCK'); pair(5, H()); pair(330, 0);
+    pair(0, 'BLOCK'); pair(5, H()); pair(330, blockRecHandle['*Model_Space']);
     pair(100, 'AcDbEntity'); pair(8, '0'); pair(100, 'AcDbBlockBegin');
     pair(2, '*Model_Space'); pair(70, 0); pair(10, 0); pair(20, 0); pair(30, 0);
-    pair(0, 'ENDBLK'); pair(5, H()); pair(330, 0);
+    pair(0, 'ENDBLK'); pair(5, H()); pair(330, blockRecHandle['*Model_Space']);
     pair(100, 'AcDbEntity'); pair(8, '0'); pair(100, 'AcDbBlockEnd');
-    pair(0, 'BLOCK'); pair(5, H()); pair(330, 0);
+    pair(0, 'BLOCK'); pair(5, H()); pair(330, blockRecHandle['*Paper_Space']);
     pair(100, 'AcDbEntity'); pair(8, '0'); pair(100, 'AcDbBlockBegin');
     pair(2, '*Paper_Space'); pair(70, 0); pair(10, 0); pair(20, 0); pair(30, 0);
-    pair(0, 'ENDBLK'); pair(5, H()); pair(330, 0);
+    pair(0, 'ENDBLK'); pair(5, H()); pair(330, blockRecHandle['*Paper_Space']);
     pair(100, 'AcDbEntity'); pair(8, '0'); pair(100, 'AcDbBlockEnd');
     endsec();
     section('ENTITIES');
     entities.forEach(function (e) {
-      if (!writeEntity(pair, H, e) && opts.onDiagnostic)
+      if (!writeEntity(pair, H, e, blockRecHandle['*Model_Space']) && opts.onDiagnostic)
         opts.onDiagnostic('skipped', 'unknown-entity', '未知或不完整的圖元未寫入',
           '圖元型別不認識或點數不足，寫出 DXF 時已跳過，不中斷整批匯出。',
           { entityType: e.type || '', layer: e.layer || '' });
@@ -1508,7 +1536,6 @@
     pair(100, 'AcDbDictionary'); pair(281, 1);
     endsec();
     pair(0, 'EOF');
-    var ext = entitiesExtents(entities);
     var header = [];
     function hpair(c, v) {
       header.push(String(c));
@@ -1527,15 +1554,18 @@
     return header.concat(out).join('\n') + '\n';
   }
 
-  function writeEntity(pair, H, e) {
+  function writeEntity(pair, H, e, owner) {
     var layer = e.layer || '0';
+    /* owner 指向 *Model_Space BLOCK_RECORD；330=0 嚴格檢視器可能
+       把圖元當無主物件不顯示。 */
+    var own = owner || 0;
     if (e.type === 'circle') {
-      pair(0, 'CIRCLE'); pair(5, H()); pair(330, 0);
+      pair(0, 'CIRCLE'); pair(5, H()); pair(330, own);
       pair(100, 'AcDbEntity'); pair(8, layer); stylePairs(pair, e); pair(100, 'AcDbCircle');
       pair(10, e.cx); pair(20, e.cy); pair(30, 0); pair(40, e.r); return true;
     }
     if (e.type === 'arc') {
-      pair(0, 'ARC'); pair(5, H()); pair(330, 0);
+      pair(0, 'ARC'); pair(5, H()); pair(330, own);
       pair(100, 'AcDbEntity'); pair(8, layer); stylePairs(pair, e); pair(100, 'AcDbCircle');
       pair(10, e.cx); pair(20, e.cy); pair(30, 0); pair(40, e.r);
       pair(100, 'AcDbArc'); pair(50, e.startDeg || 0); pair(51, e.endDeg || 360); return true;
@@ -1560,7 +1590,7 @@
         major = Math.max(e.rx, e.ry); minor = Math.min(e.rx, e.ry);
         mx = e.rx >= e.ry ? major : 0; my = e.rx >= e.ry ? 0 : major;
       }
-      pair(0, 'ELLIPSE'); pair(5, H()); pair(330, 0);
+      pair(0, 'ELLIPSE'); pair(5, H()); pair(330, own);
       pair(100, 'AcDbEntity'); pair(8, layer); stylePairs(pair, e); pair(100, 'AcDbEllipse');
       pair(10, e.cx); pair(20, e.cy); pair(30, 0);
       pair(11, mx); pair(21, my); pair(31, 0);
@@ -1568,7 +1598,7 @@
       return true;
     }
     if (e.type === 'text') {
-      pair(0, 'MTEXT'); pair(5, H()); pair(330, 0);
+      pair(0, 'MTEXT'); pair(5, H()); pair(330, own);
       pair(100, 'AcDbEntity'); pair(8, layer); stylePairs(pair, e); pair(100, 'AcDbMText');
       pair(10, e.x); pair(20, e.y); pair(30, 0);
       pair(40, e.height || 2.5); pair(41, e.width || 0); pair(71, 1); pair(72, 1);
@@ -1583,18 +1613,18 @@
       return true;
     }
     if (e.type === 'line') {
-      pair(0, 'LINE'); pair(5, H()); pair(330, 0);
+      pair(0, 'LINE'); pair(5, H()); pair(330, own);
       pair(100, 'AcDbEntity'); pair(8, layer); stylePairs(pair, e); pair(100, 'AcDbLine');
       pair(10, e.points[0][0]); pair(20, e.points[0][1]); pair(30, 0);
       pair(11, e.points[1][0]); pair(21, e.points[1][1]); pair(31, 0); return true;
     }
     if (e.type === 'point') {
-      pair(0, 'POINT'); pair(5, H()); pair(330, 0);
+      pair(0, 'POINT'); pair(5, H()); pair(330, own);
       pair(100, 'AcDbEntity'); pair(8, layer); stylePairs(pair, e); pair(100, 'AcDbPoint');
       pair(10, e.x); pair(20, e.y); pair(30, 0); return true;
     }
     if (e.type === 'spline' && Array.isArray(e.controlPoints) && e.controlPoints.length >= 4) {
-      pair(0, 'SPLINE'); pair(5, H()); pair(330, 0);
+      pair(0, 'SPLINE'); pair(5, H()); pair(330, own);
       pair(100, 'AcDbEntity'); pair(8, layer); stylePairs(pair, e); pair(100, 'AcDbSpline');
       pair(210, 0); pair(220, 0); pair(230, 1);
       pair(70, e.closed ? 11 : 8); pair(71, 3);
@@ -1608,7 +1638,7 @@
       return true;
     }
     if (e.type === 'hatch' && Array.isArray(e.points) && e.points.length >= 3) {
-      pair(0, 'HATCH'); pair(5, H()); pair(330, 0);
+      pair(0, 'HATCH'); pair(5, H()); pair(330, own);
       pair(100, 'AcDbEntity'); pair(8, layer); stylePairs(pair, e); pair(100, 'AcDbHatch');
       pair(10, 0); pair(20, 0); pair(30, 0);
       pair(210, 0); pair(220, 0); pair(230, 1);
@@ -1620,7 +1650,7 @@
     }
     /* 未知型別或點數不足直接略過，不中斷整批匯出（遺失清單會列出） */
     if (!Array.isArray(e.points) || e.points.length < 2) return false;
-    pair(0, 'LWPOLYLINE'); pair(5, H()); pair(330, 0);
+    pair(0, 'LWPOLYLINE'); pair(5, H()); pair(330, own);
     pair(100, 'AcDbEntity'); pair(8, layer); stylePairs(pair, e); pair(100, 'AcDbPolyline');
     pair(90, e.points.length); pair(70, e.closed ? 1 : 0);
     e.points.forEach(function (pt, pi) {
