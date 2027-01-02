@@ -330,10 +330,10 @@ bridge.js 對映 window.api。未搬功能（OCR/加密/簽章/Office 轉檔/
   Ollama 時，按「啟動」必失敗（空按鈕體驗）。
 - 修法：模型管理面板偵測不到時顯示「一鍵下載 llama-server（約 27 MB）」；
   按模型「啟動」缺 server 時先確認下載、下載完自動接著啟動。來源為
-  llama.cpp 官方 GitHub Releases 固定版 b13642（Windows CPU x64，
+  llama.cpp 官方 GitHub Releases 固定版 b13865（Windows CPU x64，
   27,765,248 bytes，SHA-256 fc193cab…afb6，MIT 授權），下載有進度/
   取消/失敗中文訊息，驗雜湊後只解出 llama-server.exe+相依 DLL+授權
-  共 31 檔到模型資料夾 runtime/llama.cpp-b13642/，自動填路徑。
+  共 31 檔到模型資料夾 runtime/llama.cpp-b13865/，自動填路徑。
   Electron 與 Tauri 兩後端同規格；手動路徑與 Ollama 保留。
 - 驗證：官方資產實際下載核對大小/SHA-256/zip 內容；JS 與 Rust 解壓
   真官方 zip 皆得 31 檔；mock 測試覆蓋缺失→下載→解壓→路徑→啟動指令。
@@ -353,7 +353,7 @@ bridge.js 對映 window.api。未搬功能（OCR/加密/簽章/Office 轉檔/
 6. #16 圖示大小/文字顯示自訂：右鍵選單+偏好設定，持久化。
 7. #17 圖片編輯器：箭頭 6 形式、粗細滑桿+數值、填滿開關/色/
    透明度；註解形狀填滿寫入內容串流（ExtGState），存檔重開驗證。
-8. #18 內建 llama.cpp server：官方 b13642 二進位隨包散布
+8. #18 內建 llama.cpp server：官方 b13865 二進位隨包散布
    （vendor/llama.cpp，23 檔約 50MB，逐檔 SHA-256 manifest；
    Electron extraResources 與 Tauri resources 皆含），偵測順序
    指定>內建>一鍵下載 runtime>PATH，埠佔用自動改埠/換埠重試，

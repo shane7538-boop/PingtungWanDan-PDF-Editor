@@ -99,10 +99,10 @@ function pidAlive(pid) {
   const verify = FetchLlama.verifyDir(FetchLlama.VENDOR_DIR);
   ok(verify.ok, 'vendor/llama.cpp 逐檔 SHA-256 + PE 驗證通過' +
     (verify.ok ? '' : '：' + verify.problems.join('; ')));
-  ok(verify.totalBytes === 60215581, '內建檔案總大小 60,215,581 bytes（CPU+GPU，#98）（實測 ' + verify.totalBytes + '）');
+  ok(verify.totalBytes === 60454685, '內建檔案總大小 60,454,685 bytes（CPU+GPU，#98）（實測 ' + verify.totalBytes + '）');
   const manifest = JSON.parse(fs.readFileSync(
     path.join(FetchLlama.VENDOR_DIR, 'manifest.json'), 'utf8'));
-  ok(manifest.version === 'b13642' &&
+  ok(manifest.version === 'b13865' &&
      manifest.zipSha256 === MM.LLAMA_RUNTIME.sha256 &&
      manifest.url === MM.LLAMA_RUNTIME.url,
     'manifest 版本/URL/SHA 與 model-manager 固定值一致');
@@ -115,7 +115,7 @@ function pidAlive(pid) {
   const notice = fs.readFileSync(
     path.join(FetchLlama.VENDOR_DIR, 'NOTICE-llama.cpp.txt'), 'utf8');
   ok(notice.includes('MIT License') && notice.includes('The ggml authors') &&
-     notice.includes('b13642') && notice.includes(MM.LLAMA_RUNTIME.sha256),
+     notice.includes('b13865') && notice.includes(MM.LLAMA_RUNTIME.sha256),
     'NOTICE 含 MIT 全文/版本/SHA-256');
   const exeBuf = fs.readFileSync(path.join(FetchLlama.VENDOR_DIR, 'llama-server.exe'));
   ok(FetchLlama.peMachine(exeBuf) === 0x8664, 'llama-server.exe 為 x86-64 PE');

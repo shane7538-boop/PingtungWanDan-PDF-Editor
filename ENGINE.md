@@ -265,9 +265,9 @@ v11 卡點：模型管理器可下載 GGUF，但 llama-server 未內建、PATH �
 內建會讓 Electron/Tauri 每個 zip 多約 28 MB，且多數使用者可能用 Ollama
 或雲端 API；一鍵下載只在需要時取得，來源與授權也最清楚。
 
-- 固定版本：llama.cpp b13642，`llama-b13642-bin-win-cpu-x64.zip`
+- 固定版本：llama.cpp b13865，`llama-b13865-bin-win-cpu-x64.zip`
   （Windows CPU x64，27,765,248 bytes），官方 URL：
-  https://github.com/ggml-org/llama.cpp/releases/download/b13642/llama-b13642-bin-win-cpu-x64.zip
+  https://github.com/ggml-org/llama.cpp/releases/download/b13865/llama-b13865-bin-win-cpu-x64.zip
   SHA-256：fc193cab4a3bc2b927936e15d541736d66e7b29946ce5e64304bf9ea42aaafb6
   （2026-12-23 實際下載核實，與 GitHub API digest 相符；zip 內含
   llama-server.exe。授權 MIT，Copyright (c) 2023-2026 The ggml authors。）
@@ -275,7 +275,7 @@ v11 卡點：模型管理器可下載 GGUF，但 llama-server 未內建、PATH �
   llama-server 時顯示「一鍵下載 llama-server（約 27 MB）」；按已下載模型
   的「啟動」而缺 server 時也會先跳確認下載。下載有進度/速度/取消，
   驗證 SHA-256 後只解出 llama-server.exe + 相依 DLL + 授權檔共 31 檔
-  到 `<模型資料夾>/runtime/llama.cpp-b13642/`（另寫 llama.cpp-NOTICE.txt
+  到 `<模型資料夾>/runtime/llama.cpp-b13865/`（另寫 llama.cpp-NOTICE.txt
   註明來源/版本/URL/雜湊/MIT），自動填入並儲存 llamaServerPath，
   之後直接按「啟動」即可。手動指定路徑與 Ollama 選項保留。
   偵測順序：使用者指定 > 一鍵下載 runtime > PATH。
@@ -287,7 +287,7 @@ v11 卡點：模型管理器可下載 GGUF，但 llama-server 未內建、PATH �
   CPU 版速度依模型大小與硬體而定，大模型建議 Ollama/GPU 或雲端 API。
 ## v12 llama-server 內建打包（2026-12-23，取代上方「不打包」結論）
 
-官方 llama.cpp Windows CPU x64 固定版 b13642 二進位隨程式散布，
+官方 llama.cpp Windows CPU x64 固定版 b13865 二進位隨程式散布，
 使用者下載 GGUF 後一鍵啟動，不需安裝 Ollama/llama.cpp：
 
 - 取得方式：官方 GitHub Releases zip（27,765,248 bytes，

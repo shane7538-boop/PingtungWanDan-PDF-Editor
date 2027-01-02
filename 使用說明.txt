@@ -309,11 +309,11 @@ Microsoft Print to PDF 替代（「工具 → 傳送到/檔案關聯」有說明
 ・下載 GGUF 模型後不用再自己找 llama-server：模型管理面板若顯示
   「尚未安裝」，按「一鍵下載 llama-server（約 27 MB）」即可。程式會從
   llama.cpp 官方 GitHub Releases（ggml-org/llama.cpp，MIT 授權）下載
-  固定版本 b13642 Windows CPU x64 包、驗證 SHA-256、自動設定路徑；
+  固定版本 b13865 Windows CPU x64 包、驗證 SHA-256、自動設定路徑；
   下載完回已下載模型列表按「啟動（llama-server）」就能用。
 ・直接按模型的「啟動」而還沒裝 llama-server 時，也會先跳出下載確認，
   下載完自動接著啟動，不用重按。
-・只需要下載一次，檔案放在模型資料夾的 runtime/llama.cpp-b13642/
+・只需要下載一次，檔案放在模型資料夾的 runtime/llama.cpp-b13865/
   （含來源與授權說明 llama.cpp-NOTICE.txt）。也可以手動指定自己的
   llama-server 路徑，或改用 Ollama，兩種方式都保留。
 ・若啟動失敗且訊息提到缺少 DLL，可能是電腦缺 Microsoft VC++ x64
@@ -336,7 +336,7 @@ Microsoft Print to PDF 替代（「工具 → 傳送到/檔案關聯」有說明
   開放式）、線條粗細滑桿+數值自訂、圓圈/方框/多邊形可選填滿
   開關、填滿色與透明度；註解形狀同樣支援填滿，存檔重開保留。
 ・內建 llama.cpp 本機推論：llama-server 已隨程式打包（官方
-  llama.cpp b13642 Windows CPU x64，MIT 授權，授權說明在程式
+  llama.cpp b13865 Windows CPU x64，MIT 授權，授權說明在程式
   資料夾 llama.cpp/NOTICE-llama.cpp.txt）。下載 GGUF 模型後
   直接按「啟動（llama-server）」即可，不需另外安裝 Ollama 或
   llama.cpp，也不用先下載 server。埠被佔用會自動改用空閒埠。
