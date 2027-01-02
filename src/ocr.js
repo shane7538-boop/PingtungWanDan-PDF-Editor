@@ -50,7 +50,14 @@ function collectWords(data) {
   return words;
 }
 
-async function recognize(worker, image) {
+async function recognize(worker, image, params) {
+  /* #523 模式參數：數字白名單/PSM 三路徑一致（Electron/WASM/CLI） */
+  if (params && worker.setParameters) {
+    const p = {};
+    if (params.whitelist) p.tessedit_char_whitelist = params.whitelist;
+    if (params.psm) p.tessedit_pageseg_mode = String(params.psm);
+    if (Object.keys(p).length) { try { await worker.setParameters(p); } catch (e) { /* 舊版忽略 */ } }
+  }
   // image: Buffer / Uint8Array / dataUrl / 檔案路徑
   let input = image;
   if (typeof image === 'string' && image.startsWith('data:')) {

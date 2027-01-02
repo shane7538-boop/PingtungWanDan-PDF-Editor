@@ -136,16 +136,38 @@ pub fn parse_tsv(tsv: &str) -> Value {
 
 /// 以系統 Tesseract CLI 辨識圖片 bytes（png/jpg）。
 pub fn recognize_cli(image_bytes: &[u8], mime: &str) -> Result<Value, String> {
+    recognize_cli_params(image_bytes, mime, None, None, None)
+}
+
+/// #523 萬用 OCR：語言/數字白名單/PSM 與 Electron、WASM 路徑一致。
+pub fn recognize_cli_params(
+    image_bytes: &[u8],
+    mime: &str,
+    lang: Option<&str>,
+    whitelist: Option<&str>,
+    psm: Option<u32>,
+) -> Result<Value, String> {
     let tesseract = find_tesseract().ok_or(
         "系統未安裝 Tesseract CLI；前端將改用內建 OCR 引擎辨識。".to_string(),
     )?;
-    recognize_with(&tesseract, image_bytes, mime)
+    recognize_with_params(&tesseract, image_bytes, mime, lang, whitelist, psm)
 }
 
 pub fn recognize_with(
     tesseract: &PathBuf,
     image_bytes: &[u8],
     mime: &str,
+) -> Result<Value, String> {
+    recognize_with_params(tesseract, image_bytes, mime, None, None, None)
+}
+
+pub fn recognize_with_params(
+    tesseract: &PathBuf,
+    image_bytes: &[u8],
+    mime: &str,
+    want_lang: Option<&str>,
+    whitelist: Option<&str>,
+    psm: Option<u32>,
 ) -> Result<Value, String> {
     let ext = if mime.contains("jpeg") || mime.contains("jpg") { "jpg" } else { "png" };
     let dir = util::temp_dir("ocr")?;
@@ -154,20 +176,37 @@ pub fn recognize_with(
         std::fs::write(&input, image_bytes)
             .map_err(|e| format!("寫入暫存圖片失敗：{}", e))?;
         let langs = list_langs(tesseract);
-        let lang_arg = if langs.iter().any(|l| l == "chi_tra") && langs.iter().any(|l| l == "eng") {
+        let want: Vec<&str> = want_lang
+            .unwrap_or("")
+            .split('+')
+            .filter(|l| langs.iter().any(|a| a == l))
+            .collect();
+        let lang_arg_owned;
+        let lang_arg = if !want.is_empty() {
+            lang_arg_owned = want.join("+");
+            &lang_arg_owned
+        } else if langs.iter().any(|l| l == "chi_tra") && langs.iter().any(|l| l == "eng") {
             "chi_tra+eng"
         } else if langs.iter().any(|l| l == "chi_tra") {
             "chi_tra"
         } else {
             "eng"
         };
-        let args: Vec<String> = vec![
+        let mut args: Vec<String> = vec![
             input.to_string_lossy().into_owned(),
             "stdout".into(),
             "-l".into(),
             lang_arg.into(),
-            "tsv".into(),
         ];
+        if let Some(p) = psm {
+            args.push("--psm".into());
+            args.push(p.to_string());
+        }
+        if let Some(wl) = whitelist.filter(|w| !w.is_empty()) {
+            args.push("-c".into());
+            args.push(format!("tessedit_char_whitelist={}", wl));
+        }
+        args.push("tsv".into());
         let out = util::run_with_timeout(tesseract, &args, Duration::from_secs(300))?;
         if !out.success {
             return Err(format!(

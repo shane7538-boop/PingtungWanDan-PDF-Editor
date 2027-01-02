@@ -446,11 +446,23 @@ pub async fn ocr_status() -> Value {
 }
 
 #[tauri::command]
-pub async fn ocr_recognize_cli(base64: String, mime: String) -> Result<Value, String> {
+pub async fn ocr_recognize_cli(
+    base64: String,
+    mime: String,
+    lang: Option<String>,
+    whitelist: Option<String>,
+    psm: Option<u32>,
+) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let bytes = util::base64_decode(&base64)
             .map_err(|e| format!("圖片內容解碼失敗：{}", e))?;
-        ocr::recognize_cli(&bytes, &mime)
+        ocr::recognize_cli_params(
+            &bytes,
+            &mime,
+            lang.as_deref(),
+            whitelist.as_deref(),
+            psm,
+        )
     })
     .await
     .map_err(|e| format!("OCR 工作失敗：{}", e))?

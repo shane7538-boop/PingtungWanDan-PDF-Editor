@@ -11721,29 +11721,186 @@ Object.assign(actions, {
   }
 });
 
-/* ---------- OCR ---------- */
-let ocrOpts = { deskew: true, contrast: true, binarize: false, upscale: 1, prefInit: false };
+/* ---------- OCR 萬用辨識（#523） ---------- */
+let ocrOpts = { mode: 'auto', lang: 'auto', deskew: true, contrast: true,
+  binarize: false, gridRemove: true, shadow: true, perspective: true,
+  upscale: 1, vision: true, prefInit: false };
+let ocrRichFontSize = 16;
+
+function ocrModeCardsHTML() {
+  const OC = window.OcrCore;
+  return '<div class="ocr-mode-grid" id="ocr-mode-grid">' +
+    OC.MODES.map(m =>
+      '<button type="button" class="ocr-mode-card' +
+      (ocrOpts.mode === m.id ? ' active' : '') + '" data-ocr-mode="' + m.id + '">' +
+      '<b>' + esc(m.label) + '</b><span>' + esc(m.desc) + '</span></button>').join('') +
+    '</div>' +
+    '<div class="hint">語言（自動偵測後切換，也可手動鎖定）</div>' +
+    '<div class="ocr-lang-row" id="ocr-lang-row">' +
+    OC.LANGS.map(l =>
+      '<button type="button" class="ocr-lang-chip' +
+      (ocrOpts.lang === l.id ? ' active' : '') + '" data-ocr-lang="' + l.id + '">' +
+      esc(l.label) + '</button>').join('') + '</div>';
+}
 async function ocrOptionsFlow() {
-  if (!ocrOpts.prefInit) { // 首次以偏好設定為預設
+  if (!ocrOpts.prefInit) {
     ocrOpts.prefInit = true;
     const pre = !store.prefs || store.prefs.ocrPreprocess !== false;
     ocrOpts.contrast = pre; ocrOpts.deskew = pre;
+    if (store.prefs && store.prefs.ocrMode) ocrOpts.mode = store.prefs.ocrMode;
+    if (store.prefs && store.prefs.ocrLangChoice) ocrOpts.lang = store.prefs.ocrLangChoice;
   }
-  const ok = await showModal('OCR 選項（開源 Tesseract，非商業 OCR 引擎）',
-    '<div class="row"><label>自動去歪斜</label><input id="ocr-deskew" type="checkbox" ' + (ocrOpts.deskew ? 'checked' : '') + '></div>' +
-    '<div class="row"><label>對比拉伸</label><input id="ocr-contrast" type="checkbox" ' + (ocrOpts.contrast ? 'checked' : '') + '></div>' +
-    '<div class="row"><label>二值化（掃描件）</label><input id="ocr-bin" type="checkbox" ' + (ocrOpts.binarize ? 'checked' : '') + '></div>' +
-    '<div class="row"><label>放大倍率</label><select id="ocr-up"><option value="1">1x（300dpi）</option><option value="1.5">1.5x</option><option value="2">2x（小字）</option></select></div>' +
-    '<p class="hint">語言與 DPI 依偏好設定（目前：' + esc((store.prefs && store.prefs.ocrLang) || 'chi_tra+eng') + ' / ' + ((store.prefs && store.prefs.ocrDpi) || 300) + ' DPI）。前處理在辨識前套用，座標會換算回原頁。</p>');
+  const chk = (id, label, on) =>
+    '<label><input id="' + id + '" type="checkbox" ' + (on ? 'checked' : '') + '> ' + label + '</label>';
+  const ok = await showModal('OCR 萬用辨識 — 選擇辨識模式',
+    '<p class="hint">不管哪種文件：自動判斷＋可手動切換。引擎：Tesseract 前處理（快、離線）／' +
+    '本機視覺模型（免金鑰、模型自選，低信心區複核）自動擇優，結果進 Rich TextBox 校正。原圖不動，前處理只用在辨識副本。</p>' +
+    ocrModeCardsHTML() +
+    '<div class="hint">前處理（每一步可開關）</div><div class="ocr-pre-grid">' +
+    chk('ocr-perspective', '透視校正（照片四角）', ocrOpts.perspective) +
+    chk('ocr-deskew', '自動去歪斜', ocrOpts.deskew) +
+    chk('ocr-shadow', '對比＋去陰影（灰底拉白）', ocrOpts.shadow) +
+    chk('ocr-grid', '格線移除（虛線格線）', ocrOpts.gridRemove) +
+    chk('ocr-contrast', '對比拉伸', ocrOpts.contrast) +
+    chk('ocr-bin', '二值化（掃描件）', ocrOpts.binarize) +
+    chk('ocr-vision', '低信心區本機視覺模型複核', ocrOpts.vision) +
+    '<label>放大倍率 <select id="ocr-up"><option value="1">1x</option>' +
+    '<option value="1.5">1.5x</option><option value="2">2x（小字）</option></select></label>' +
+    '</div>' +
+    '<p class="hint">解析度依偏好設定（目前 ' + ((store.prefs && store.prefs.ocrDpi) || 300) +
+    ' DPI）。數學模式自動加數字白名單與分數還原；表格保留欄列（可貼試算表）；' +
+    '手寫以視覺模型優先，看不清標低信心不亂猜。</p>',
+    '開始辨識', { wide: true, onShow: () => {
+      document.querySelectorAll('[data-ocr-mode]').forEach(btn => {
+        btn.onclick = () => {
+          ocrOpts.mode = btn.dataset.ocrMode;
+          document.querySelectorAll('[data-ocr-mode]').forEach(b =>
+            b.classList.toggle('active', b === btn));
+          const cfg = window.OcrCore.modeConfig(ocrOpts.mode, ocrOpts.lang);
+          const set = (id, v) => { const el = $('#' + id); if (el) el.checked = !!v; };
+          set('ocr-perspective', cfg.pre.perspective); set('ocr-shadow', cfg.pre.shadow);
+          set('ocr-grid', cfg.pre.gridRemove); set('ocr-bin', cfg.pre.binarize);
+          const up = $('#ocr-up'); if (up) up.value = String(cfg.pre.upscale || 1);
+        };
+      });
+      document.querySelectorAll('[data-ocr-lang]').forEach(btn => {
+        btn.onclick = () => {
+          ocrOpts.lang = btn.dataset.ocrLang;
+          document.querySelectorAll('[data-ocr-lang]').forEach(b =>
+            b.classList.toggle('active', b === btn));
+        };
+      });
+      const up = $('#ocr-up');
+      if (up) up.value = String(ocrOpts.upscale || 1);
+    } });
   if (!ok) return false;
-  ocrOpts = { deskew: $('#ocr-deskew').checked, contrast: $('#ocr-contrast').checked,
-    binarize: $('#ocr-bin').checked, upscale: parseFloat($('#ocr-up').value) || 1 };
+  ocrOpts = { ...ocrOpts,
+    deskew: $('#ocr-deskew').checked, contrast: $('#ocr-contrast').checked,
+    binarize: $('#ocr-bin').checked, gridRemove: $('#ocr-grid').checked,
+    shadow: $('#ocr-shadow').checked, perspective: $('#ocr-perspective').checked,
+    vision: $('#ocr-vision').checked,
+    upscale: parseFloat($('#ocr-up').value) || 1, prefInit: true };
   return true;
 }
+
+/* 本機視覺模型複核（免金鑰、使用者自選模型；未啟動/非視覺不硬跑） */
+async function ocrVisionReview(canvas, mode, draftText) {
+  const Llm = window.LlmCore;
+  if (!Llm || !window.api || !window.api.llmChat) return null;
+  const cfg = Llm.normalizeConfig(store.prefs || {});
+  if (Llm.validateConfig(cfg)) return null;
+  if (window.V10UI && window.V10UI.visionCapability) {
+    const cap = await window.V10UI.visionCapability(cfg);
+    if (!cap.ok) return null;
+  }
+  const img = canvas.toDataURL('image/jpeg', 0.88);
+  const messages = Llm.attachImages(
+    [{ role: 'user', content: window.OcrCore.visionPrompt(mode, draftText) }],
+    [img], cfg.engine);
+  const r = await window.api.llmChat({
+    id: 'ocr-vision-' + Date.now(),
+    config: { llmEngine: cfg.engine, llmApiBaseUrl: cfg.apiBaseUrl,
+      llmApiKey: cfg.apiKey, llmApiModel: cfg.apiModel,
+      llmOllamaUrl: cfg.ollamaUrl, llmOllamaModel: cfg.ollamaModel,
+      llmLlamaUrl: cfg.llamaUrl, llmLlamaModel: cfg.llamaModel,
+      llmStream: false, llmReasoningEffort: 'none', llmMaxTokens: 4096 },
+    messages
+  });
+  const text = r && r.text ? String(r.text).trim() : '';
+  return text ? { text, words: [], engine: 'vision' } : null;
+}
+
+/* Rich TextBox 渲染：低信心黃底、點字定位原圖 */
+function renderOcrRich(pageIdx) {
+  const rich = $('#ocr-rich');
+  if (!rich) return;
+  const pg = pages[pageIdx];
+  const words = (pg && pg.ocrMeta && pg.ocrMeta.words) || [];
+  const text = extras.ocrText[pageIdx] || '';
+  rich.innerHTML = '';
+  const lines = window.OcrCore
+    ? window.OcrCore.richLines(words, text)
+    : text.split('\n').map(t => ({ text: t, words: [] }));
+  lines.forEach((line, li) => {
+    if (li) rich.appendChild(document.createTextNode('\n'));
+    if (!line.words.length) { rich.appendChild(document.createTextNode(line.text)); return; }
+    line.words.forEach((w, wi) => {
+      if (wi) rich.appendChild(document.createTextNode(' '));
+      const span = document.createElement('span');
+      span.className = 'ocr-word' + (w.low ? ' low' : '');
+      span.textContent = w.text;
+      span.title = w.confidence != null
+        ? '信心 ' + Math.round(w.confidence) + '，點一下定位原圖' : '點一下定位原圖';
+      span.dataset.ocrWord = '1';
+      span.addEventListener('click', () => locateOcrWord(pageIdx, w, span));
+      rich.appendChild(span);
+    });
+  });
+  const ta = $('#ocr-text');
+  if (ta) ta.value = text;
+}
+async function locateOcrWord(pageIdx, w, span) {
+  document.querySelectorAll('.ocr-word.located').forEach(e => e.classList.remove('located'));
+  if (span) span.classList.add('located');
+  if (!w || !w.bbox) { status('此字沒有原圖座標'); return; }
+  if (pageIdx !== current) await goPage(pageIdx);
+  const pg = pages[pageIdx];
+  const meta = pg.ocrMeta || {};
+  const scale = meta.coordScale || 1;
+  const vs = pageViewSize(pg);
+  highlightRects([{ x: w.bbox.x0 / scale, y: vs.baseH - w.bbox.y1 / scale,
+    w: (w.bbox.x1 - w.bbox.x0) / scale, h: (w.bbox.y1 - w.bbox.y0) / scale }], 'search-box');
+  status('已定位：' + w.text);
+}
+function ocrRichText() {
+  const rich = $('#ocr-rich');
+  return rich ? (rich.innerText || rich.textContent || '').replace(/\n{3,}/g, '\n\n').trim() : ($('#ocr-text') || {}).value || '';
+}
+/* 校正寫回文字層座標（另存後可搜尋） */
+function applyOcrRichEdit() {
+  const pg = pages[current];
+  if (!pg) return;
+  const edited = ocrRichText();
+  pushHistory();
+  extras.ocrText[current] = edited;
+  const meta = pg.ocrMeta || {};
+  if (window.OcrCore && meta.words && meta.words.length) {
+    const scale = meta.coordScale || 1;
+    const vs = pageViewSize(pg);
+    pg.ocrWords = window.OcrCore.applyRichEdit(meta.words, edited).map(w => ({
+      text: w.text, confidence: w.confidence,
+      x: w.bbox.x0 / scale, y: vs.baseH - w.bbox.y1 / scale,
+      w: (w.bbox.x1 - w.bbox.x0) / scale, h: (w.bbox.y1 - w.bbox.y0) / scale }));
+  }
+  const ta = $('#ocr-text'); if (ta) ta.value = edited;
+  status('OCR 校正已寫回文字層，另存後可搜尋複製');
+}
+
 async function ocrPages(indices) {
   if (!needDoc()) return;
   if (!(await ocrOptionsFlow())) return;
-  showProgress('OCR 文字辨識（' + ((store.prefs && store.prefs.ocrLang) || 'chi_tra+eng') + '）');
+  const OC = window.OcrCore;
+  showProgress('OCR 萬用辨識');
   setProgress(0, '啟動辨識引擎…');
   let cancelled = false;
   $('#progress-cancel').onclick = async () => {
@@ -11751,7 +11908,6 @@ async function ocrPages(indices) {
     try { await window.api.ocrCancel(); } catch (e) { /* ignore */ }
   };
   try {
-    await window.api.ocrStart((store.prefs && store.prefs.ocrLang) || 'chi_tra+eng');
     pushHistory();
     for (let k = 0; k < indices.length; k++) {
       if (cancelled || progressCancelled) break;
@@ -11760,14 +11916,31 @@ async function ocrPages(indices) {
       setProgress(k / indices.length, '辨識第 ' + (i + 1) + ' 頁（' + (k + 1) + '/' + indices.length + '）…');
       const renderScale = Math.max(72, Math.min(600, (store.prefs && store.prefs.ocrDpi) || 300)) / 72;
       const { canvas, vs } = await renderPageToCanvas(pg, renderScale);
-      let ocrCanvas = canvas, coordScale = renderScale, skewAngle = 0;
+      /* 自動模式先看影像統計決定實際模式 */
+      let mode = ocrOpts.mode;
+      let stats = null;
+      if (window.V7Core && OC) {
+        try {
+          const img0 = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+          const g0 = window.V7Core.toGray({ data: img0.data, w: canvas.width, h: canvas.height });
+          stats = OC.analyzeGray(g0, window.V7Core.otsuThreshold(g0));
+          if (mode === 'auto') mode = OC.detectMode(stats, '');
+        } catch (e) { /* 統計失敗用一般 */ if (mode === 'auto') mode = 'document'; }
+      } else if (mode === 'auto') mode = 'document';
+      const cfg = OC ? OC.modeConfig(mode, ocrOpts.lang)
+        : { tessLang: 'chi_tra+eng', whitelist: '', psm: 3, pre: {}, vision: 'auto' };
+      const preOpts = { ...cfg.pre, deskew: ocrOpts.deskew, contrast: ocrOpts.contrast,
+        binarize: ocrOpts.binarize || cfg.pre.binarize,
+        gridRemove: ocrOpts.gridRemove, shadow: ocrOpts.shadow,
+        perspective: ocrOpts.perspective,
+        upscale: Math.max(ocrOpts.upscale || 1, cfg.pre.upscale || 1) };
+      let ocrCanvas = canvas, coordScale = renderScale, skewAngle = 0, preMeta = {};
       if (window.V7Core) {
         try {
-          const ctx0 = canvas.getContext('2d');
-          const img = ctx0.getImageData(0, 0, canvas.width, canvas.height);
+          const img = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
           const pre = window.V7Core.preprocessOcr(
-            { data: img.data, w: canvas.width, h: canvas.height }, ocrOpts);
-          skewAngle = pre.angle;
+            { data: img.data, w: canvas.width, h: canvas.height }, preOpts);
+          skewAngle = pre.angle; preMeta = pre.meta || {};
           ocrCanvas = document.createElement('canvas');
           ocrCanvas.width = pre.image.w; ocrCanvas.height = pre.image.h;
           ocrCanvas.getContext('2d').putImageData(
@@ -11775,14 +11948,57 @@ async function ocrPages(indices) {
           coordScale = renderScale * (pre.image.w / canvas.width);
         } catch (e) { /* 前處理失敗用原圖 */ }
       }
-      const result = await window.api.ocrRecognize(ocrCanvas.toDataURL('image/png'));
-      pg.ocrMeta = { angle: skewAngle, opts: { ...ocrOpts },
+      const params = { lang: cfg.tessLang, whitelist: cfg.whitelist, psm: cfg.psm };
+      await window.api.ocrStart(cfg.tessLang);
+      let result = await window.api.ocrRecognize(ocrCanvas.toDataURL('image/png'), params);
+      /* 自動語言/模式修正：數字佔多數卻非數學模式 -> 白名單重跑擇優 */
+      if (OC && ocrOpts.mode === 'auto' && mode !== 'math') {
+        const dl = OC.detectLanguage(result.text || '');
+        if (dl.digitRatio > 0.6) {
+          const mcfg = OC.modeConfig('math', 'digits');
+          await window.api.ocrStart(mcfg.tessLang);
+          const retry = await window.api.ocrRecognize(ocrCanvas.toDataURL('image/png'),
+            { lang: mcfg.tessLang, whitelist: mcfg.whitelist, psm: mcfg.psm });
+          if (OC.qualityScore(retry) >= OC.qualityScore(result)) { result = retry; mode = 'math'; }
+        }
+      }
+      /* 品質太低自動換參數重試（二值化/PSM 切換）擇優 */
+      if (OC && OC.qualityScore(result) < 40 && !cancelled) {
+        try {
+          const retry = await window.api.ocrRecognize(ocrCanvas.toDataURL('image/png'),
+            { ...params, psm: params.psm === 6 ? 3 : 6 });
+          result = OC.chooseBetter(result, retry);
+        } catch (e) { /* 重試失敗保留原結果 */ }
+      }
+      let engineNote = result.engine || 'tesseract';
+      const lowCount = window.V7Core ? window.V7Core.lowConfidenceWords(result.words).length : 0;
+      const needVision = ocrOpts.vision && OC &&
+        (cfg.vision === 'prefer' || lowCount > 8 || OC.qualityScore(result) < 55);
+      if (needVision && !cancelled) {
+        setProgress((k + 0.7) / indices.length, '低信心區改用本機視覺模型複核…');
+        try {
+          const vision = await ocrVisionReview(canvas, mode, result.text);
+          if (vision && vision.text) {
+            /* 視覺文字無座標：保留 Tesseract 座標供定位，文字以視覺為準
+               僅在草稿品質明顯差或手寫模式時整段採用 */
+            if (mode === 'handwriting' || OC.qualityScore(result) < 55) {
+              result = { ...result, text: vision.text };
+              engineNote += '+vision';
+            }
+          }
+        } catch (e) { /* 視覺不可用保留 Tesseract 結果 */ }
+      }
+      const finalText = OC ? OC.postprocess(result, mode) : result.text;
+      pg.ocrMeta = { angle: skewAngle, opts: { ...ocrOpts }, mode,
+        lang: cfg.tessLang, engine: engineNote, coordScale,
+        stats, preMeta,
         lowConf: window.V7Core ? window.V7Core.lowConfidenceWords(result.words).length : 0,
         words: result.words || [] };
       const metaEl = $('#ocr-meta');
-      if (metaEl) metaEl.textContent = '第 ' + (i + 1) + ' 頁：歪斜校正 ' + skewAngle.toFixed(1) +
-        '°，低信心字 ' + pg.ocrMeta.lowConf + ' 個（可用「校正低信心字」逐一修正）';
-      extras.ocrText[i] = result.text;
+      if (metaEl) metaEl.textContent = '第 ' + (i + 1) + ' 頁：模式 ' + mode +
+        '，歪斜校正 ' + skewAngle.toFixed(1) + '°，低信心字 ' + pg.ocrMeta.lowConf +
+        ' 個（黃底，點字定位原圖）';
+      extras.ocrText[i] = finalText;
       pg.ocrWords = (result.words || []).map(w => ({
         text: w.text, confidence: w.confidence,
         x: w.bbox.x0 / coordScale,
@@ -11790,18 +12006,17 @@ async function ocrPages(indices) {
         w: (w.bbox.x1 - w.bbox.x0) / coordScale,
         h: (w.bbox.y1 - w.bbox.y0) / coordScale
       }));
-      if (i === current) $('#ocr-text').value = result.text;
+      if (i === current) renderOcrRich(i);
     }
     hideProgress();
     showSide('ocr');
-    if (extras.ocrText[current]) $('#ocr-text').value = extras.ocrText[current];
-    status(cancelled ? 'OCR 已取消' : 'OCR 完成，另存後文字層可搜尋');
+    renderOcrRich(current);
+    status(cancelled ? 'OCR 已取消' : 'OCR 完成，校正後另存文字層可搜尋');
   } catch (err) {
     hideProgress();
     status('OCR 失敗：' + errText(err));
   }
 }
-
 /* ---------- 文件比對 ---------- */
 async function compareFlow() {
   if (!needDoc()) return;
@@ -12931,8 +13146,51 @@ function bindUI() {
   });
   $('#btn-ocr-copy').addEventListener('click', async () => {
     clearPageClipboard();
-    await window.api.clipboardText($('#ocr-text').value);
+    await window.api.clipboardText(ocrRichText());
     status('OCR 文字已複製');
+  });
+  const ocrApplyBtn = $('#btn-ocr-apply');
+  if (ocrApplyBtn) ocrApplyBtn.addEventListener('click', () => applyOcrRichEdit());
+  const ocrFont = (d) => {
+    ocrRichFontSize = Math.max(11, Math.min(32, ocrRichFontSize + d));
+    const rich = $('#ocr-rich');
+    if (rich) rich.style.fontSize = ocrRichFontSize + 'px';
+  };
+  const fd = $('#btn-ocr-font-down'), fu = $('#btn-ocr-font-up');
+  if (fd) fd.addEventListener('click', () => ocrFont(-2));
+  if (fu) fu.addEventListener('click', () => ocrFont(2));
+  const ocrBold = $('#btn-ocr-bold');
+  if (ocrBold) ocrBold.addEventListener('click', () => {
+    document.execCommand('bold');
+    const rich = $('#ocr-rich'); if (rich) rich.focus();
+  });
+  const ocrSearch = $('#btn-ocr-search');
+  if (ocrSearch) ocrSearch.addEventListener('click', async () => {
+    const ok = await showModal('搜尋 OCR 結果',
+      '<div class="row"><label>關鍵字</label><input id="ocr-search-q" type="text"></div>');
+    if (!ok) return;
+    const q = $('#ocr-search-q').value.trim();
+    if (!q) return;
+    const rich = $('#ocr-rich');
+    const idx = rich ? rich.innerText.indexOf(q) : -1;
+    if (idx < 0) { status('OCR 結果找不到「' + q + '」'); return; }
+    if (rich) {
+      rich.focus();
+      const sel = window.getSelection();
+      const walker = document.createTreeWalker(rich, NodeFilter.SHOW_TEXT);
+      let node, remain = idx;
+      while ((node = walker.nextNode())) {
+        if (remain <= node.textContent.length) {
+          const range = document.createRange();
+          range.setStart(node, remain);
+          range.setEnd(node, Math.min(node.textContent.length, remain + q.length));
+          sel.removeAllRanges(); sel.addRange(range);
+          break;
+        }
+        remain -= node.textContent.length;
+      }
+    }
+    status('已找到「' + q + '」');
   });
   const ocrCorrectBtn = $('#btn-ocr-correct');
   if (ocrCorrectBtn) ocrCorrectBtn.addEventListener('click', async () => {
@@ -12955,7 +13213,7 @@ function bindUI() {
     pushHistory();
     extras.ocrText[current] = window.V7Core.applyOcrCorrections(extras.ocrText[current] || '', corrections);
     if (pg.ocrWords) pg.ocrWords.forEach(w => { if (corrections[w.text]) w.text = corrections[w.text]; });
-    $('#ocr-text').value = extras.ocrText[current];
+    renderOcrRich(current);
     status('已套用 ' + Object.keys(corrections).length + ' 處 OCR 校正，另存後文字層更新');
   });
   $('#btn-compare-visual').addEventListener('click', () => openVisualDiffModal(current));

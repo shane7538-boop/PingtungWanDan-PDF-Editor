@@ -338,10 +338,10 @@ ipcMain.handle('ocr-start', async (_e, lang) => {
   }
   return true;
 });
-ipcMain.handle('ocr-recognize', async (_e, dataUrl) => {
+ipcMain.handle('ocr-recognize', async (_e, dataUrl, params) => {
   if (ocrCancelled) throw new Error('已取消');
   if (!ocrWorker) throw new Error('OCR 尚未啟動');
-  return require('./ocr.js').recognize(ocrWorker, dataUrl);
+  return require('./ocr.js').recognize(ocrWorker, dataUrl, params);
 });
 ipcMain.handle('ocr-cancel', async () => {
   ocrCancelled = true;
