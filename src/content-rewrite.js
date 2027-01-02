@@ -358,15 +358,21 @@
       h: Math.max.apply(null, ys) - Math.min.apply(null, ys) };
   }
 
-  /* opts: { eraseRects:[{x,y,w,h}], imageAdjusts:[{name, orig:{x,y,w,h}, rect:{x,y,w,h}, rotation}] }
+  /* opts: { eraseRects:[{x,y,w,h}], imageAdjusts:[{name, orig:{x,y,w,h}, rect:{x,y,w,h}, rotation}],
+            removeImages:[{rect:{x,y,w,h}, occurrence}], removeImageState }
      回傳 { content, erasedTextOps, erasedPerRect:[n...],
             remainingPerRect:[n...]（墨跡與該框重疊但未被刪除的運算子數，
             #151 呼叫端據此決定是否仍須畫遮蓋）,
-            imagePlacements:[{name,rect,ctm}], adjustedImages:[name] } */
+            imagePlacements:[{name,rect,ctm}], adjustedImages:[name],
+            removedPerImage:[n...] } */
   function rewriteContent(content, opts) {
     opts = opts || {};
     var eraseRects = opts.eraseRects || [];
     var adjusts = opts.imageAdjusts || [];
+    var removeImages = opts.removeImages || [];
+    /* #498 跨內容串流的同位置圖片序號（第幾張），呼叫端共用 */
+    var removeState = opts.removeImageState || { seen: {} };
+    var removedPerImage = removeImages.map(function () { return 0; });
     var ops = parseOps(content);
     var replacements = [];
     var erasedPerRect = eraseRects.map(function () { return 0; });
@@ -425,6 +431,31 @@
         if (!nameTok) return;
         var rect = placementRect(op.ctm);
         placements.push({ name: nameTok.value, rect: rect, ctm: op.ctm.slice() });
+        /* #498 真移除被刪除的既有圖片放置：同位置同尺寸重疊
+           圖片以繪製順序第幾張區分（occurrence），只移除該張
+           的 Do，下層圖片自然露出，不再用背景貼片白蓋整塊。
+           找不到（表單物件內）就保留，呼叫端走貼片備援。 */
+        if (removeImages.length) {
+          var rectKey = [rect.x, rect.y, rect.w, rect.h]
+            .map(function (v) { return Math.round(v); }).join(',');
+          var occurrence = removeState.seen[rectKey] || 0;
+          removeState.seen[rectKey] = occurrence + 1;
+          for (var rmi = 0; rmi < removeImages.length; rmi++) {
+            var rm = removeImages[rmi];
+            if (!rm.rect || removedPerImage[rmi]) continue;
+            var sameRect = Math.abs(rect.x - rm.rect.x) <= 2 &&
+              Math.abs(rect.y - rm.rect.y) <= 2 &&
+              Math.abs(rect.w - rm.rect.w) <= 2 &&
+              Math.abs(rect.h - rm.rect.h) <= 2;
+            if (sameRect && (rm.occurrence == null ||
+                rm.occurrence === occurrence)) {
+              replacements.push({ start: op.start, end: op.end,
+                text: '' });
+              removedPerImage[rmi]++;
+              return;
+            }
+          }
+        }
         adjusts.forEach(function (adj) {
           if (adj.name && adj.name !== nameTok.value) return;
           var cx = rect.x + rect.w / 2, cy = rect.y + rect.h / 2;
@@ -485,7 +516,8 @@
       erasedPerRect: erasedPerRect,
       remainingPerRect: remainingPerRect,
       imagePlacements: placements,
-      adjustedImages: adjusted
+      adjustedImages: adjusted,
+      removedPerImage: removedPerImage
     };
   }
 

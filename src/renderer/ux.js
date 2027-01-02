@@ -1241,6 +1241,7 @@
           Math.abs(x.w - o.w) <= 2 && Math.abs(x.h - o.h) <= 2);
         if (cover) {
           cover.type = 'image'; cover.dataUrl = ann.bgPatch;
+          cover._eraseImageName = ann.origName || null;
           delete cover.text; delete cover.bg; delete cover.color;
           cover.x = ann.bgPatchRect.x; cover.y = ann.bgPatchRect.y;
           cover.w = ann.bgPatchRect.w; cover.h = ann.bgPatchRect.h;
@@ -1267,6 +1268,9 @@
     if (!page || !im) return false;
     return (page.anns || []).some(a => {
       if (!isEraseCover(a) || a.x == null) return false;
+      /* #498 遮蓋記了來源圖片名稱時只認那一張：同位置同尺寸
+         重疊的另一張圖片不可被矩形比對誤判已刪除。 */
+      if (a._eraseImageName) return a._eraseImageName === im.name;
       const ix = Math.max(0, Math.min(a.x + a.w, im.x + im.w) -
         Math.max(a.x, im.x));
       const iy = Math.max(0, Math.min(a.y + a.h, im.y + im.h) -
@@ -1274,6 +1278,10 @@
       return ix * iy >= im.w * im.h * 0.9;
     });
   }
+  /* #498 重疊圖片循環選取狀態：同頁同位置（4pt 內）再點，
+     切到下一張（圖片註解＋來源圖片由上到下），繞完回第一張。
+     舊版永遠選最上層，下層圖片裡的粗紅線選不到也刪不掉。 */
+  let imagePickCycle = null;
   async function editObjectAtPage(pageIdx, px, py, opts) {
     opts = opts || {};
     if (!B.pages.length) { B.status('請先開啟 PDF'); return null; }
@@ -1290,14 +1298,69 @@
           onMove: opts.onCommit || null };
       }
     };
-    const existing = (page.anns || []).slice().reverse().find(a =>
-      (a.type === 'imageedit' || a.type === 'image') && !isEraseCover(a) &&
-      px >= a.x && px <= a.x + a.w && py >= a.y && py <= a.y + a.h);
-    if (existing) {
+    const inRect = r => px >= r.x && px <= r.x + r.w &&
+      py >= r.y && py <= r.y + r.h;
+    const annCands = (page.anns || []).slice().reverse()
+      .filter(a => (a.type === 'imageedit' || a.type === 'image') &&
+        !isEraseCover(a) && inRect(a))
+      .map(a => ({ key: 'ann:' + a.id, ann: a }));
+    /* 來源圖片也要先偵測才知道下層還有沒有圖；已由 imageedit
+       註解代表（orig 同位置）的不重複列，已刪除的不列。 */
+    let imgs = [];
+    try { imgs = await pageImages(pageIdx); }
+    catch (e) { imgs = []; /* 偵測失敗仍可選既有圖片註解 */ }
+    const represented = im => (page.anns || []).some(a =>
+      a.type === 'imageedit' && a.orig &&
+      /* #498 同位置同尺寸重疊圖以 XObject 名稱區分，
+         矩形比對會把下層圖誤認已被上層代表、永遠選不到 */
+      (a.origName ? a.origName === im.name
+        : Math.abs(a.orig.x - im.x) <= 1 &&
+          Math.abs(a.orig.y - im.y) <= 1 &&
+          Math.abs(a.orig.w - im.w) <= 2 &&
+          Math.abs(a.orig.h - im.h) <= 2));
+    const srcCands = imgs.slice().reverse()
+      .filter(im => inRect(im) && !represented(im) &&
+        !erasedImageRect(page, im))
+      .map(im => ({ key: 'src:' + im.name + ':' +
+        [im.x, im.y, im.w, im.h].map(v => Math.round(v)).join(','),
+        im }));
+    const cands = annCands.concat(srcCands);
+    if (!cands.length) {
+      imagePickCycle = null;
+      const erasedHit = imgs.some(im => inRect(im) &&
+        erasedImageRect(page, im));
+      B.status(erasedHit
+        ? '此圖片已刪除（Ctrl+Z 可復原），存檔時真移除'
+        : '第 ' + (pageIdx + 1) + ' 頁此處沒有圖片物件（本頁共 ' +
+          imgs.length + ' 張圖片）');
+      return null;
+    }
+    let pickIdx = 0;
+    /* 候選順序會因新建 imageedit 註解而變，以目前已選圖片在
+       候選中的位置找下一張；且必須是上次同位置點選的結果，
+       否則使用者先選好圖片再點它拖曳會被誤切到下層。 */
+    if (cands.length > 1 && imagePickCycle &&
+        imagePickCycle.pageIdx === pageIdx &&
+        Math.hypot(px - imagePickCycle.x, py - imagePickCycle.y) <= 4 &&
+        B.selectedId != null &&
+        imagePickCycle.selectedId === B.selectedId) {
+      const curIdx = cands.findIndex(c => c.ann &&
+        c.ann.id === B.selectedId);
+      if (curIdx >= 0) pickIdx = (curIdx + 1) % cands.length;
+    }
+    const cycleNote = cands.length > 1
+      ? '（重疊圖片第 ' + (pickIdx + 1) + '/' + cands.length +
+        ' 張，再點同位置切換下一張）' : '';
+    const pick = cands[pickIdx];
+    if (pick.ann) {
+      const existing = pick.ann;
+      imagePickCycle = { pageIdx, x: px, y: py, selectedId: existing.id };
       captureImageBgPatch(pageIdx, existing);
       B.selectedId = existing.id; B.multiSel.clear(); B.multiSel.add(existing.id);
       B.setTool('select'); redraw(); B.updateProps(); drawHandles();
-      B.status('已選取第 ' + (pageIdx + 1) + ' 頁圖片：拖曳移動、拉角縮放（Shift 等比例）、橘色把手旋轉、右鍵更多功能');
+      B.status('已選取第 ' + (pageIdx + 1) +
+        ' 頁圖片：拖曳移動、拉角縮放（Shift 等比例）、橘色把手旋轉、右鍵更多功能' +
+        cycleNote);
       if (opts.openEditor && window.ImageEditor) {
         window.ImageEditor.open(existing, opts.onCommit);
         return { ann: existing, created: false };
@@ -1305,18 +1368,7 @@
       armDrag(existing, false);
       return { ann: existing, created: false };
     }
-    B.status('偵測第 ' + (pageIdx + 1) + ' 頁圖片中…');
-    const imgs = await pageImages(pageIdx);
-    const hit = imgs.slice().reverse().find(im =>
-      px >= im.x && px <= im.x + im.w && py >= im.y && py <= im.y + im.h);
-    if (!hit) {
-      B.status('第 ' + (pageIdx + 1) + ' 頁此處沒有圖片物件（本頁共 ' + imgs.length + ' 張圖片）');
-      return null;
-    }
-    if (erasedImageRect(page, hit)) {
-      B.status('此圖片已刪除（Ctrl+Z 可復原），存檔時真移除');
-      return null;
-    }
+    const hit = pick.im;
     const dataUrl = await extractImageDataUrl(hit.page, hit.name);
     /* #415 只是選取既有圖片不算編輯：不 pushHistory（snapshot 會標
        dirty），記原圖指紋供未編輯判定；真的拖曳移動時才寫歷史。 */
@@ -1324,18 +1376,27 @@
       id: Date.now() + Math.random(), type: 'imageedit',
       x: hit.x, y: hit.y, w: hit.w, h: hit.h,
       orig: { x: hit.x, y: hit.y, w: hit.w, h: hit.h },
+      origName: hit.name || null,
+      /* #498 同位置同尺寸重疊圖的繪製序號，存檔真移除用 */
+      origOccurrence: imgs.slice(0, imgs.indexOf(hit))
+        .filter(im => Math.abs(im.x - hit.x) <= 2 &&
+          Math.abs(im.y - hit.y) <= 2 &&
+          Math.abs(im.w - hit.w) <= 2 &&
+          Math.abs(im.h - hit.h) <= 2).length,
       dataUrl, opacity: 1, rotation: 0,
       origDataHash: dataUrl && window.ImageCore
         ? window.ImageCore.dataUrlHash(dataUrl) : null
     };
     page.anns.push(ann);
+    imagePickCycle = { pageIdx, x: px, y: py, selectedId: ann.id };
     captureImageBgPatch(pageIdx, ann);
     B.selectedId = ann.id; B.multiSel.clear(); B.multiSel.add(ann.id);
     B.setTool('select');
     redraw(); B.updateProps(); drawHandles();
-    B.status(dataUrl
+    B.status((dataUrl
       ? '已選取第 ' + (pageIdx + 1) + ' 頁既有圖片：拖曳移動、拉角縮放、旋轉、右鍵取代/擷取/刪除（匯出時底層替換原圖）'
-      : '已選取第 ' + (pageIdx + 1) + ' 頁圖片位置（無法擷取像素，可右鍵取代圖片或刪除）');
+      : '已選取第 ' + (pageIdx + 1) + ' 頁圖片位置（無法擷取像素，可右鍵取代圖片或刪除）') +
+      cycleNote);
     if (opts.openEditor && window.ImageEditor) {
       window.ImageEditor.open(ann, opts.onCommit);
       return { ann, created: true };

@@ -50,6 +50,82 @@
     return JSON.stringify(serializeStamp(ann)) ===
       JSON.stringify(serializeStamp(data));
   }
+  /* #498 箭頭/直線物件往返：存檔把線身與箭頭頭烘成兩個獨立
+     向量形狀，重開只能逐段選取，刪一段留另一段殘影；粗紅線
+     若在圖片像素裡更選不到。比照 #472 圖章，箭頭/直線資料
+     另存 PieceInfo，重開還原成整顆 arrow/line 註解選取/移動/
+     刪除；未修改不重畫（來源內容已有），已修改/刪除真擦舊
+     線身與箭頭頭向量（同色且落在舊範圍內才擦，不誤刪鄰近
+     其他線條）。 */
+  var SHAPE_FIELDS = ['type', 'points', 'color', 'lineWidth',
+    'opacity', 'arrowStyle', 'arrowSize', 'fill', 'fillOpacity',
+    'dashed', 'bg'];
+  function serializeShape(ann) {
+    var out = {};
+    SHAPE_FIELDS.forEach(function (k) {
+      if (ann && ann[k] !== undefined)
+        out[k] = k === 'points'
+          ? ann.points.map(function (p) { return [p[0], p[1]]; })
+          : ann[k];
+    });
+    return out;
+  }
+  function shapeDataEquals(ann, data) {
+    if (!ann || !data) return false;
+    return JSON.stringify(serializeShape(ann)) ===
+      JSON.stringify(serializeShape(data));
+  }
+  function validShapeData(a) {
+    if (!a || (a.type !== 'line' && a.type !== 'arrow')) return false;
+    if (!Array.isArray(a.points) || a.points.length !== 2) return false;
+    var okPt = function (p) {
+      return Array.isArray(p) && p.length >= 2 &&
+        [p[0], p[1]].every(function (v) {
+          return typeof v === 'number' && isFinite(v) &&
+            Math.abs(v) < 10000;
+        });
+    };
+    if (!a.points.every(okPt)) return false;
+    return Math.hypot(a.points[1][0] - a.points[0][0],
+      a.points[1][1] - a.points[0][1]) > 0.5;
+  }
+  /* 舊箭頭在內容串流的範圍：兩端點包圍盒外擴箭頭頭/線寬
+     （彎曲箭頭另含彎曲量），真擦舊路徑與刪除遮蓋共用。 */
+  function shapeRect(a) {
+    var p = a.points, lw = a.lineWidth || 2;
+    var len = Math.hypot(p[1][0] - p[0][0], p[1][1] - p[0][1]);
+    var head = (12 + lw * 3) *
+      ((windowCalloutCore() || {}).clampArrowSize
+        ? windowCalloutCore().clampArrowSize(a.arrowSize) : 1);
+    var pad = Math.max(lw, head * 0.75) + 2;
+    if (a.arrowStyle === 'thick')
+      pad = Math.max(pad, Math.max(6, lw * 2.2) + lw / 2 + 2);
+    if (a.arrowStyle === 'curved') pad += len * 0.3;
+    var x0 = Math.min(p[0][0], p[1][0]) - pad;
+    var y0 = Math.min(p[0][1], p[1][1]) - pad;
+    return { x: x0, y: y0,
+      w: Math.abs(p[1][0] - p[0][0]) + pad * 2,
+      h: Math.abs(p[1][1] - p[0][1]) + pad * 2 };
+  }
+  function hexRgbArr(hex) {
+    if (!/^#[0-9a-f]{6}$/i.test(String(hex || ''))) return null;
+    var n = parseInt(String(hex).slice(1), 16);
+    return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255,
+      (n & 255) / 255];
+  }
+  function shapeColorMatches(sh, hex) {
+    var want = hexRgbArr(hex);
+    if (!want) return true;
+    var close = function (arr) {
+      return Array.isArray(arr) && arr.length >= 3 &&
+        [0, 1, 2].every(function (i) {
+          return Math.abs(arr[i] - want[i]) <= 0.03;
+        });
+    };
+    if (sh.paint === 'fill') return close(sh.fill);
+    if (sh.paint === 'stroke') return close(sh.stroke);
+    return close(sh.stroke) || close(sh.fill);
+  }
   function validStampData(a) {
     if (!a || a.type !== 'stamp') return false;
     if (![a.x, a.y, a.w, a.h].every(function (v) {
@@ -322,7 +398,13 @@
           { bold: ann.bold, italic: ann.italic, underline: ann.underline, align: ann.align, lineSpacing: ann.lineSpacing || ann.lineHeight, bg: ann.bg, borderColor: ann.borderColor, borderWidth: ann.lineWidth, opacity: op });
         break;
       case 'cover':
-        if (ann._eraseRestored && ctx.erased) {
+        if (ann._eraseImageRect && ctx.erased) {
+          /* #498 圖片放置已真移除，不畫白底遮蓋 */
+        } else if (ann._eraseShape) {
+          /* #498 刪還原箭頭/直線：舊線身與箭頭頭已真移除就不畫；
+             真刪不到也不貼白塊（箭頭常壓在圖片上，白塊比殘線
+             更糟），保留原線讓使用者看得到還沒刪掉。 */
+        } else if (ann._eraseRestored && ctx.erased) {
           /* #472 刪還原圖章/表格：舊文字與邊框已真移除，
              不再貼白塊，原底色與底下內容保留。真刪不到
              （圖片圖章/表單物件內）才落到下方白底遮蓋。 */
@@ -469,6 +551,11 @@
         break;
       }
       case 'line': case 'arrow': {
+        /* #498 重開還原且未修改：來源頁內容已有同一支箭頭，
+           不重畫避免線身/箭頭頭疊粗；已修改先真擦舊路徑
+           （trueRewritePage），這裡只畫新箭頭。 */
+        if (ann._restoredData && shapeDataEquals(ann, ann._restoredData))
+          break;
         var p = ann.points;
         var astyle = ann.type === 'arrow' ? (ann.arrowStyle || 'open') : 'line';
         var ang = Math.atan2(p[1][1] - p[0][1], p[1][0] - p[0][0]);
@@ -1926,6 +2013,9 @@
     var eraseAnns = anns.filter(function (a) {
       if ((a.type === 'textblock' && a.cover !== false) || a.type === 'cover')
         return true;
+      /* #498 刪除既有圖片的背景貼片：存檔先真移除該圖片放置，
+         成功就不畫貼片（重疊圖片下層自然露出，不白蓋）。 */
+      if (a._eraseCover && a._eraseImageRect) return true;
       /* #435 重開還原且已修改的表格：舊向量文字真移除，
          不只白底遮蓋（擷取仍讀得到舊字）。框線/底色由繪製端白底遮。 */
       if (a.type === 'table' && a._restoredRect && a._restoredData) {
@@ -1936,6 +2026,11 @@
          邊框向量在下方一併真刪，不只白底遮蓋。 */
       if (a.type === 'stamp' && a._restoredRect && a._restoredData)
         return !stampDataEquals(a, a._restoredData);
+      /* #498 重開還原且已修改/移動的箭頭/直線：舊線身與
+         箭頭頭向量真移除，不留半支殘影。 */
+      if ((a.type === 'line' || a.type === 'arrow') &&
+          a._restoredRect && a._restoredData)
+        return !shapeDataEquals(a, a._restoredData);
       return false;
     });
     /* #415 未編輯不底層替換 */
@@ -1958,20 +2053,38 @@
        完全落在矩形內的向量形狀（雙框/底色/虛線段）一併移除，
        穿出矩形的原內容線條 bbox 較大、不受影響。 */
     var vectorEraseRects = [];
+    var removeImages = [], removeImageAnns = [];
     eraseAnns.forEach(function (a, ai) {
+      if (a._eraseCover && a._eraseImageRect) {
+        removeImages.push({ rect: a._eraseImageRect,
+          occurrence: a._eraseImageOccurrence });
+        removeImageAnns.push(a);
+        return;
+      }
+      if (a.type === 'line' || a.type === 'arrow') {
+        /* #498 只擦向量、不擦文字：箭頭包圍盒常壓到圖片/文字，
+           文字真刪會誤刪盒內原文。顏色以還原當下為準。 */
+        vectorEraseRects.push({ rect: a._restoredRect,
+          color: (a._restoredData && a._restoredData.color) || a.color,
+          ann: a, count: 0 });
+        return;
+      }
       if (a.type === 'table' || a.type === 'stamp') {
         eraseRects.push(a._restoredRect); eraseRectAnn.push(ai);
-        if (a.type === 'stamp') vectorEraseRects.push(a._restoredRect);
+        if (a.type === 'stamp')
+          vectorEraseRects.push({ rect: a._restoredRect, ann: a, count: 0 });
         return;
       }
       if (a._eraseRestored)
-        vectorEraseRects.push({ x: a.x, y: a.y, w: a.w, h: a.h });
+        vectorEraseRects.push({ rect: { x: a.x, y: a.y, w: a.w, h: a.h },
+          color: a._eraseColor || null, ann: a, count: 0 });
       if (a.eraseRect) { eraseRects.push(a.eraseRect); eraseRectAnn.push(ai); }
       eraseRects.push({ x: a.x, y: a.y, w: a.w, h: a.h }); eraseRectAnn.push(ai);
     });
     var adjusts = imageAnns.map(function (a) {
       return { ann: a, orig: a.orig, rect: { x: a.x, y: a.y, w: a.w, h: a.h }, rotation: a.rotation || 0 };
     });
+    var removeImageState = { seen: {} };
     var erasedPerRect = eraseAnns.map(function () { return 0; });
     var remainingPerAnn = eraseAnns.map(function () { return 0; });
     var placements = [];
@@ -1994,7 +2107,11 @@
       for (var bi = 0; bi < decoded.length; bi += 8192) {
         text += String.fromCharCode.apply(null, decoded.subarray(bi, bi + 8192));
       }
-      var rw = ContentRewrite.rewriteContent(text, { eraseRects: eraseRects, imageAdjusts: adjusts });
+      var rw = ContentRewrite.rewriteContent(text, { eraseRects: eraseRects, imageAdjusts: adjusts,
+        removeImages: removeImages, removeImageState: removeImageState });
+      (rw.removedPerImage || []).forEach(function (n, i) {
+        if (n > 0) result.erasedAnns.add(removeImageAnns[i]);
+      });
       rw.erasedPerRect.forEach(function (n, i) { erasedPerRect[eraseRectAnn[i]] += n; });
       (rw.remainingPerRect || []).forEach(function (n, i) {
         remainingPerAnn[eraseRectAnn[i]] += n;
@@ -2016,12 +2133,21 @@
           localEdits.forEach(function (e) { haveEdit[e.index] = true; });
           pageShapes.forEach(function (sh) {
             if (haveEdit[sh.index] || sh.hasClip || !sh.bbox) return;
-            var inside = vectorEraseRects.some(function (r) {
-              return sh.bbox[0] >= r.x - 2 && sh.bbox[1] >= r.y - 2 &&
-                sh.bbox[0] + sh.bbox[2] <= r.x + r.w + 2 &&
-                sh.bbox[1] + sh.bbox[3] <= r.y + r.h + 2;
-            });
-            if (inside) localEdits.push({ index: sh.index, delete: true });
+            /* #498 箭頭舊路徑須同色才擦：包圍盒內其他顏色的
+               線條（圖面原線）不跟著消失。圖章邊框無指定色，
+               維持盒內全擦。 */
+            var hit = null;
+            for (var vi = 0; vi < vectorEraseRects.length; vi++) {
+              var ve = vectorEraseRects[vi], r = ve.rect;
+              if (sh.bbox[0] >= r.x - 2 && sh.bbox[1] >= r.y - 2 &&
+                  sh.bbox[0] + sh.bbox[2] <= r.x + r.w + 2 &&
+                  sh.bbox[1] + sh.bbox[3] <= r.y + r.h + 2 &&
+                  shapeColorMatches(sh, ve.color)) { hit = ve; break; }
+            }
+            if (hit) {
+              localEdits.push({ index: sh.index, delete: true });
+              hit.count++;
+            }
           });
         }
         if (localEdits.length) {
@@ -2087,9 +2213,18 @@
     if (eraseAnns.length)
       markFormTextRemaining(out, placements, [xobjects], eraseRects,
         eraseRectAnn, remainingPerAnn, PDFLib, 0, {});
+    /* #498 舊向量真擦到才算 erased：刪除 cover 不貼白塊、
+       移動後舊處不留殘影；擦不到要警告，不可假裝刪掉。 */
+    vectorEraseRects.forEach(function (ve) {
+      if (ve.count > 0 && ve.ann) result.erasedAnns.add(ve.ann);
+    });
     eraseAnns.forEach(function (a, i) {
       if (erasedPerRect[i] > 0 && remainingPerAnn[i] === 0)
         result.erasedAnns.add(a);
+      else if (a.type === 'line' || a.type === 'arrow' || a._eraseShape) {
+        if (!result.erasedAnns.has(a) && onWarning)
+          onWarning('有一支箭頭/線條的舊路徑無法自底層移除（可能在表單物件內），原線仍保留。');
+      }
       else if (a.type === 'table' || a.type === 'stamp' || a._eraseRestored) {
         /* 無文字表格/圖片圖章不警告，白底遮舊框線/圖片 */ }
       else if (onWarning) onWarning(erasedPerRect[i] > 0
@@ -2143,7 +2278,7 @@
   function embedTables(out, PDFLib, opts, indices) {
     if (opts.flattenAll || opts.sanitize) return 0;
     var TC = tableCore();
-    var tables = [], stamps = [];
+    var tables = [], stamps = [], shapes = [];
     indices.forEach(function (idx, k) {
       var pg = opts.pages[idx];
       (pg.anns || []).forEach(function (a) {
@@ -2154,9 +2289,13 @@
         if (a.type === 'stamp' && validStampData(a) &&
             (!a.dataUrl || a.dataUrl.length <= 4000000))
           stamps.push({ page: k, ann: serializeStamp(a) });
+        /* #498 箭頭/直線整顆往返，重開可整支選取/移動/刪除 */
+        if ((a.type === 'line' || a.type === 'arrow') &&
+            validShapeData(a))
+          shapes.push({ page: k, ann: serializeShape(a) });
       });
     });
-    if (!tables.length && !stamps.length) return 0;
+    if (!tables.length && !stamps.length && !shapes.length) return 0;
     var piece = out.context.obj({});
     var put = function (name, kind, key, list) {
       if (!list.length) return;
@@ -2171,8 +2310,9 @@
     };
     put('PWDTable', 'tables', 'tables', tables);
     put('PWDStamp', 'stamps', 'stamps', stamps);
+    put('PWDShape', 'shapes', 'shapes', shapes);
     out.catalog.set(PDFLib.PDFName.of('PieceInfo'), piece);
-    return tables.length + stamps.length;
+    return tables.length + stamps.length + shapes.length;
   }
   async function readStamps(PDFLib, bytes) {
     try {
@@ -2195,6 +2335,31 @@
           JSON.parse(JSON.stringify(it.ann)));
         ann._restoredRect = { x: ann.x, y: ann.y, w: ann.w, h: ann.h };
         ann._restoredData = serializeStamp(ann);
+        return { page: it.page, ann: ann };
+      });
+    } catch (e) { return []; }
+  }
+  async function readShapes(PDFLib, bytes) {
+    try {
+      var doc = await PDFLib.PDFDocument.load(bytes,
+        { ignoreEncryption: true });
+      var piece = doc.catalog.lookup(PDFLib.PDFName.of('PieceInfo'));
+      if (!piece || !piece.lookup) return [];
+      var entry = piece.lookup(PDFLib.PDFName.of('PWDShape'));
+      if (!entry || !entry.lookup) return [];
+      var data = entry.lookup(PDFLib.PDFName.of('Data'));
+      if (!data || !data.decodeText) return [];
+      var parsed = JSON.parse(data.decodeText());
+      if (!parsed || parsed.kind !== 'shapes' ||
+          !Array.isArray(parsed.shapes)) return [];
+      return parsed.shapes.filter(function (it) {
+        return it && typeof it.page === 'number' &&
+          validShapeData(it.ann);
+      }).map(function (it) {
+        var ann = serializeShape(
+          JSON.parse(JSON.stringify(it.ann)));
+        ann._restoredRect = shapeRect(ann);
+        ann._restoredData = serializeShape(ann);
         return { page: it.page, ann: ann };
       });
     } catch (e) { return []; }
@@ -2346,6 +2511,10 @@
         }
         if (ann.type === 'link') { if (!opts.flattenAll) linkAnns.push({ ann: ann, page: page }); continue; }
         if (rewrite.replacedAnns.has(ann)) continue;
+        /* #498 刪除圖片已真移除放置：背景貼片不畫，
+           重疊的下層圖片/內容自然露出 */
+        if (ann._eraseCover && ann._eraseImageRect &&
+            rewrite.erasedAnns.has(ann)) continue;
         if (isUneditedImageEdit(ann)) continue; // #415 未編輯：不畫白框不疊圖
         try { await drawAnnotation(out, page, ann, { PDFLib: PDFLib, font: font, erased: rewrite.erasedAnns.has(ann) }); }
         catch (e) { skippedAnns++; if (opts.onWarning) opts.onWarning('有註解無法寫入已略過：' + e.message); }
@@ -2523,7 +2692,7 @@
       catch (e) { if (opts.onWarning) opts.onWarning('標籤樹寫入失敗：' + e.message); }
     }
     try { embedTables(out, PDFLib, opts, indices); } catch (e) {
-      if (opts.onWarning) opts.onWarning('表格/圖章資料嵌入失敗，重開將無法整張/整顆編輯：' + e.message);
+      if (opts.onWarning) opts.onWarning('表格/圖章/箭頭資料嵌入失敗，重開將無法整張/整顆編輯：' + e.message);
     }
     out.setProducer('PWD-Editor');
     out.setCreator(opts.organization ? ('PWD-Editor（' + opts.organization + '）') : 'PWD-Editor');
@@ -2624,6 +2793,9 @@
     buildPdf: buildPdf, getFormFields: getFormFields, hexToRgb: hexToRgb, wrapLines: wrapLines,
     batchTransform: batchTransform, imposePdf: imposePdf, bookletOrder: bookletOrder,
     readTables: readTables, readStamps: readStamps,
+    readShapes: readShapes,
+    serializeShape: serializeShape, shapeDataEquals: shapeDataEquals,
+    shapeRect: shapeRect,
     serializeStamp: serializeStamp, stampDataEquals: stampDataEquals,
     createFormFields: createFormFields, formatPageText: formatPageText, flattenSourceAnnots: flattenSourceAnnots,
     drawHeaderFooter: drawHeaderFooter, stripHeaderFooterFromPage: stripHeaderFooterFromPage,

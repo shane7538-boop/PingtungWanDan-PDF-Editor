@@ -520,7 +520,9 @@ async function loadSource(name, bytes, path) {
   try { tables = await window.ExportCore.readTables(PDFLib, bytes); } catch (e) { /* 無表格物件 */ }
   let stamps = [];
   try { stamps = await window.ExportCore.readStamps(PDFLib, bytes); } catch (e) { /* 無圖章物件 */ }
-  return { name, bytes, path: path || null, doc, pageCount: doc.numPages, fields, dims, tables, stamps, textCache: new Map(), decryptNote, wasEncrypted };
+  let shapes = [];
+  try { shapes = await window.ExportCore.readShapes(PDFLib, bytes); } catch (e) { /* 無箭頭/直線物件 */ }
+  return { name, bytes, path: path || null, doc, pageCount: doc.numPages, fields, dims, tables, stamps, shapes, textCache: new Map(), decryptNote, wasEncrypted };
 }
 
 
@@ -809,6 +811,11 @@ async function openDocument(name, bytes, path, newTab) {
       if (d.pages[it.page]) d.pages[it.page].anns.push(
         Object.assign({}, it.ann, { id: uid++ }));
     });
+    /* #498 重開還原箭頭/直線物件：整支可選取/移動/刪除 */
+    (src.shapes || []).forEach(it => {
+      if (d.pages[it.page]) d.pages[it.page].anns.push(
+        Object.assign({}, it.ann, { id: uid++ }));
+    });
     try {
       const md = await src.doc.getMetadata();
       d.metadata.title = (md.info && md.info.Title) ||
@@ -914,6 +921,10 @@ async function mergeDocuments(files, insertAt) {
         Object.assign({}, it.ann, { id: uid++ }));
     });
     (src.stamps || []).forEach(it => {
+      if (newPages[it.page]) newPages[it.page].anns.push(
+        Object.assign({}, it.ann, { id: uid++ }));
+    });
+    (src.shapes || []).forEach(it => {
       if (newPages[it.page]) newPages[it.page].anns.push(
         Object.assign({}, it.ann, { id: uid++ }));
     });
@@ -1279,13 +1290,49 @@ function inlineEditAnn(pageIdx, ann, ctx) {
     toPdf: (vx, vy) => viewToPdfAlt(vx, vy, pg, sv),
     clientX: ctx.clientX, clientY: ctx.clientY, onCommit: ctx.onCommit });
 }
+/* #498 箭頭/直線命中以線段距離為準：斜箭頭包圍盒很大，
+   舊版點盒內空白也選到箭頭，壓在底下的圖片永遠點不到
+   （粗紅線在圖片裡選不到即此類）。點線身/箭頭頭才選箭頭，
+   盒內其他位置落到下層物件。 */
+function annHitAt(a, px, py) {
+  if ((a.type === 'line' || a.type === 'arrow') &&
+      a.points && a.points.length >= 2) {
+    const [x1, y1] = a.points[0], [x2, y2] = a.points[1];
+    const dx = x2 - x1, dy = y2 - y1;
+    const len2 = dx * dx + dy * dy || 1;
+    const t = Math.max(0, Math.min(1,
+      ((px - x1) * dx + (py - y1) * dy) / len2));
+    const dist = Math.hypot(px - (x1 + dx * t), py - (y1 + dy * t));
+    let tol = Math.max(6, (a.lineWidth || 2) / 2 + 4);
+    if (a.arrowStyle === 'thick')
+      tol = Math.max(tol, Math.max(6, (a.lineWidth || 2) * 2.2));
+    if (a.arrowStyle === 'curved') {
+      /* 彎曲箭頭線身偏離直線段，包圍盒內近似命中 */
+      const b = annBBox(a);
+      const bend = Math.hypot(dx, dy) * 0.3;
+      if (px >= b.x - 3 && px <= b.x + b.w + 3 &&
+          py >= b.y - bend - 3 && py <= b.y + b.h + bend + 3 &&
+          dist <= bend + tol) return true;
+      return false;
+    }
+    return dist <= tol;
+  }
+  const b = annBBox(a);
+  return px >= b.x - 3 && px <= b.x + b.w + 3 &&
+    py >= b.y - 3 && py <= b.y + b.h + 3;
+}
 function hitTestPage(pageIdx, px, py) {
   const anns = pages[pageIdx].anns || [];
-  for (let i = anns.length - 1; i >= 0; i--) {
-    if (isEraseCoverAnn(anns[i])) continue; // #490 擦除遮蓋不可選
-    const b = annBBox(anns[i]);
-    if (px >= b.x - 3 && px <= b.x + b.w + 3 && py >= b.y - 3 && py <= b.y + b.h + 3)
-      return anns[i];
+  /* #498 imageedit 是來源圖片的代表、屬底層內容：選取時才
+     建立並排在 anns 最後，舊版反序命中永遠搶在壓在圖片上
+     的箭頭/註解前面，點箭頭線身選到整張圖片大框。先找一般
+     註解，最後才找 imageedit。 */
+  for (const pass of [0, 1]) {
+    for (let i = anns.length - 1; i >= 0; i--) {
+      if (isEraseCoverAnn(anns[i])) continue; // #490 擦除遮蓋不可選
+      if ((anns[i].type === 'imageedit') !== (pass === 1)) continue;
+      if (annHitAt(anns[i], px, py)) return anns[i];
+    }
   }
   return null;
 }
@@ -2232,6 +2279,17 @@ async function smartEditObjectAt(idx, px, py, ctx) {
   // 1. 優先偵測既有註解（圖片註解亦在此，維持拖曳）
   const annHit = hitTestPage(idx, px, py);
   if (annHit) {
+    /* #498 圖片重疊：同位置再點要循環到下一張（含底下來源
+       圖片），舊版永遠選到最上層圖片註解，下層粗紅線所在的
+       圖片選不到也刪不掉。圖片命中交給 UxLayer 循環選取。 */
+    if (!ctx.additive &&
+        (annHit.type === 'image' || annHit.type === 'imageedit') &&
+        window.UxLayer && window.UxLayer.editObjectAtPage) {
+      const res = await window.UxLayer.editObjectAtPage(idx, px, py,
+        { openEditor: false, pending: ctx.pending,
+          onCommit: ctx.onCommit });
+      if (res) return Object.assign({ kind: 'image' }, res);
+    }
     if (ctx.additive) {
       if (multiSel.has(annHit.id)) multiSel.delete(annHit.id); else multiSel.add(annHit.id);
       selectedId = annHit.id;
@@ -2947,19 +3005,25 @@ function leaveImageCover(page, a) {
     Math.abs(x.x - r.x) <= 1 && Math.abs(x.y - r.y) <= 1 &&
     Math.abs(x.w - r.w) <= 2 && Math.abs(x.h - r.h) <= 2);
   if (dup) return;
+  /* #498 同位置同尺寸重疊圖片以來源 XObject 名稱區分，
+     擦除遮蓋記住刪的是哪一張，另一張不可被當已刪。 */
   if (a.bgPatch) {
     page.anns.push({ id: uid++, type: 'image', dataUrl: a.bgPatch,
-      _eraseCover: true, x: r.x, y: r.y, w: r.w, h: r.h, opacity: 1 });
+      _eraseCover: true, _eraseImageName: a.origName || null,
+      _eraseImageRect: a.orig, _eraseImageOccurrence: a.origOccurrence,
+      x: r.x, y: r.y, w: r.w, h: r.h, opacity: 1 });
   } else {
     page.anns.push({ id: uid++, type: 'cover', text: '', size: 12,
       color: '#000000', bg: '#ffffff', _eraseCover: true,
+      _eraseImageName: a.origName || null,
+      _eraseImageRect: a.orig, _eraseImageOccurrence: a.origOccurrence,
       x: a.orig.x, y: a.orig.y, w: a.orig.w, h: a.orig.h });
   }
 }
 function detachImageEdit(a) {
   if (a.type !== 'imageedit') return;
   a.type = 'image';
-  delete a.orig; delete a.bgPatch; delete a.bgPatchRect;
+  delete a.orig; delete a.origName; delete a.origOccurrence; delete a.bgPatch; delete a.bgPatchRect;
   delete a.origDataHash; delete a.origHasAlpha;
 }
 /* #435 表格/#472 圖章重開還原物件：來源頁內容已有向量/文字，
@@ -2967,15 +3031,29 @@ function detachImageEdit(a) {
    真刪不到才白底遮）；複製/貼上/跨頁的副本解除還原綁定，
    否則副本會被當未修改不畫、或擦到原頁位置。 */
 function isRestoredAnn(a) {
-  return !!(a && (a.type === 'table' || a.type === 'stamp') &&
+  return !!(a && (a.type === 'table' || a.type === 'stamp' ||
+    a.type === 'line' || a.type === 'arrow') &&
     a._restoredRect);
 }
 function restoredCoverAnn(a) {
   if (!isRestoredAnn(a)) return null;
   const r = a._restoredRect;
-  return { id: uid++, type: 'cover', text: '', size: 12,
+  const cover = { id: uid++, type: 'cover', text: '', size: 12,
     color: '#000000', bg: '#ffffff', _eraseRestored: true, _eraseCover: true,
     x: r.x - 1, y: r.y - 1, w: r.w + 2, h: r.h + 2 };
+  /* #498 刪箭頭/直線：cover 帶舊形狀資料，存檔同色真擦舊
+     路徑、預覽只遮線身/箭頭頭幾何，不貼整塊白底蓋住底下
+     圖片（舊版白框/白殘影即此）。 */
+  if (a.type === 'line' || a.type === 'arrow') {
+    cover.bg = 'transparent';
+    cover._eraseShape = true;
+    cover._eraseColor = (a._restoredData && a._restoredData.color) ||
+      a.color;
+    cover._eraseShapeData = a._restoredData ||
+      (window.ExportCore && window.ExportCore.serializeShape
+        ? window.ExportCore.serializeShape(a) : null);
+  }
+  return cover;
 }
 function leaveRestoredCover(page, a) {
   const cover = restoredCoverAnn(a);
@@ -2983,9 +3061,16 @@ function leaveRestoredCover(page, a) {
   return !!cover;
 }
 function detachRestored(a) {
-  if (a && (a.type === 'table' || a.type === 'stamp')) {
+  if (a && (a.type === 'table' || a.type === 'stamp' ||
+      a.type === 'line' || a.type === 'arrow')) {
     delete a._restoredRect; delete a._restoredData;
   }
+}
+function shapeUnchanged(a) {
+  return !!(a && (a.type === 'line' || a.type === 'arrow') &&
+    a._restoredData && window.ExportCore &&
+    window.ExportCore.shapeDataEquals &&
+    window.ExportCore.shapeDataEquals(a, a._restoredData));
 }
 function stampUnchanged(a) {
   return !!(a && a.type === 'stamp' && a._restoredData &&
@@ -3194,6 +3279,41 @@ function annFontCss(v) {
   return window.V8Core ? window.V8Core.fontCss(v)
     : '"Microsoft JhengHei","Noto Sans TC",sans-serif';
 }
+/* #498 還原箭頭/直線已移動/刪除的預覽遮罩：只沿舊線身與
+   箭頭頭幾何蓋白，不貼整塊白底（底下是圖片時白塊即殘影）。
+   存檔真擦舊路徑，遮罩不寫入檔案。 */
+function drawShapeMask(ctx, data) {
+  if (!data || !data.points || data.points.length < 2) return;
+  const lw = data.lineWidth || 2;
+  const v0 = pdfToView(data.points[0][0], data.points[0][1]);
+  const v1 = pdfToView(data.points[1][0], data.points[1][1]);
+  ctx.save();
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = '#ffffff'; ctx.fillStyle = '#ffffff';
+  ctx.lineWidth = (lw + 2) * scale;
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  ctx.setLineDash([]);
+  ctx.beginPath(); ctx.moveTo(v0[0], v0[1]);
+  ctx.lineTo(v1[0], v1[1]); ctx.stroke();
+  if (data.type === 'arrow' && data.arrowStyle !== 'none') {
+    const ang = Math.atan2(v1[1] - v0[1], v1[0] - v0[0]);
+    const head = (12 + lw * 3) * scale *
+      (window.CalloutCore && window.CalloutCore.clampArrowSize
+        ? window.CalloutCore.clampArrowSize(data.arrowSize) : 1);
+    const tri = (tip, a) => {
+      ctx.beginPath();
+      ctx.moveTo(tip[0], tip[1]);
+      ctx.lineTo(tip[0] - head * Math.cos(a - Math.PI / 6),
+        tip[1] - head * Math.sin(a - Math.PI / 6));
+      ctx.lineTo(tip[0] - head * Math.cos(a + Math.PI / 6),
+        tip[1] - head * Math.sin(a + Math.PI / 6));
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+    };
+    tri(v1, ang);
+    if (data.arrowStyle === 'double') tri(v0, ang + Math.PI);
+  }
+  ctx.restore();
+}
 function drawAnn(ctx, a) {
   const rotRad = (curDims.rot || 0) * Math.PI / 180;
   ctx.save();
@@ -3371,6 +3491,7 @@ function drawAnn(ctx, a) {
       break;
     }
     case 'cover':
+      if (a._eraseShapeData) { drawShapeMask(ctx, a._eraseShapeData); break; }
       if (a.preserveBackground && a.coverRects && a.coverRects.length &&
           (/^#[0-9a-f]{6}$/i.test(a.coverColor || '') ||
            (a.bg && a.bg !== 'transparent'))) {
@@ -3427,6 +3548,10 @@ function drawAnn(ctx, a) {
       break;
     }
     case 'line': case 'arrow': {
+      /* #498 重開還原未修改：來源頁已有箭頭，不重畫避免疊粗；
+         已移動/改樣式先遮舊幾何再畫新箭頭，存檔真擦舊路徑。 */
+      if (shapeUnchanged(a)) break;
+      if (a._restoredData) drawShapeMask(ctx, a._restoredData);
       const v0 = pdfToView(a.points[0][0], a.points[0][1]);
       const v1 = pdfToView(a.points[1][0], a.points[1][1]);
       const style = a.type === 'arrow' ? (a.arrowStyle || 'open') : 'line';
@@ -5748,10 +5873,12 @@ function annPageIndex(id) {
 }
 function hitTest(px, py) {
   const anns = curPage().anns;
-  for (let i = anns.length - 1; i >= 0; i--) {
-    if (isEraseCoverAnn(anns[i])) continue; // #490 擦除遮蓋不可選
-    const b = annBBox(anns[i]);
-    if (px >= b.x - 3 && px <= b.x + b.w + 3 && py >= b.y - 3 && py <= b.y + b.h + 3) return anns[i];
+  for (const pass of [0, 1]) {
+    for (let i = anns.length - 1; i >= 0; i--) {
+      if (isEraseCoverAnn(anns[i])) continue; // #490 擦除遮蓋不可選
+      if ((anns[i].type === 'imageedit') !== (pass === 1)) continue;
+      if (annHitAt(anns[i], px, py)) return anns[i];
+    }
   }
   return null;
 }
