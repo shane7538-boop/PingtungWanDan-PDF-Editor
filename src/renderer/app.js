@@ -8060,11 +8060,11 @@ async function saveAs(onlyIndices, defaultName, extraOpts, transform) {
   if (!pages.length) { status('請先開啟 PDF'); return null; }
   const redactCount = pages.reduce((n, pg) => n + (pg.anns || []).filter(a => a.type === 'redact').length, 0);
   if (redactCount) {
-    const okRedact = await showModal('⚠️ 遮蔽尚未套用，文字仍可被擷取',
+    const okRedact = await showModal('遮蔽尚未套用，存檔時將真移除',
       '<p>這份文件有 ' + redactCount + ' 個「標記遮蔽」黑框，但還沒有套用。</p>' +
-      '<p><b>直接存檔的話，黑框下面的原文仍然存在，別人用複製/搜尋就能讀出來。</b></p>' +
-      '<p>建議先按「取消存檔」，到「保護 → 套用遮蔽」永久移除後再存檔。</p>',
-      '我了解風險，仍要存檔');
+      '<p>直接存檔時，程式會把黑框下的底層文字真正移除並塗黑，與黑框重疊的註解也會一併移除；框外文字保留可搜尋。</p>' +
+      '<p class="hint">若黑框內含圖片或表單物件，存檔會被擋下，請先到「保護 → 套用遮蔽」永久移除後再存檔。</p>',
+      '了解，繼續存檔');
     if (!okRedact) { status('已取消存檔：請先套用遮蔽'); return null; }
   }
   if ((!store.prefs || store.prefs.warnCoverText !== false) && !coverWarned && pages.some(pg => (pg.anns || []).some(a => a.type === 'cover' || a.type === 'textblock'))) {
@@ -11639,31 +11639,61 @@ Object.assign(actions, {
     if (!affected.length) { status('請先用「標記遮蔽」框選要遮蔽的區域'); return; }
     const ok = await showModal('套用遮蔽（永久移除）',
       '<p>將把 ' + affected.length + ' 頁轉成圖片（200 dpi）並塗黑標記區，底層文字永久移除、無法復原。</p>' +
-      '<p class="hint">這些頁的文字將不可搜尋（可再 OCR）。其他註解會保留在圖片上方。</p>');
+      '<p class="hint">這些頁的文字將不可搜尋（可再 OCR）。遮蔽框外的註解會保留在圖片上方；與遮蔽框重疊的註解（含文字區塊）會一併移除，避免黑框下原文仍可選取複製。</p>');
     if (!ok) return;
     pushHistory();
     showProgress('套用遮蔽中…');
+    let removedAnns = 0;
     for (let k = 0; k < affected.length; k++) {
       const { pg } = affected[k];
       const renderScale = 200 / 72;
       const { canvas, vs } = await renderPageToCanvas(pg, renderScale);
       const ctx = canvas.getContext('2d');
       ctx.fillStyle = '#000';
-      pg.anns.filter(a => a.type === 'redact').forEach(a => {
-        // PDF 座標 → 圖片座標（未旋轉頁面；旋轉頁以檢視座標近似）
-        const x = a.x * renderScale;
-        const y = (vs.baseH - (a.y + a.h)) * renderScale;
-        ctx.fillRect(x, y, a.w * renderScale, a.h * renderScale);
+      const RC = window.RedactCore;
+      const rects = RC ? RC.redactRectsOf(pg.anns)
+        : pg.anns.filter(a => a.type === 'redact')
+          .map(a => ({ x: a.x, y: a.y, w: a.w, h: a.h }));
+      rects.forEach(r => {
+        /* PDF 座標 → 圖片座標，含旋轉/裁切換算（#124） */
+        const vr = RC ? RC.pdfRectToViewRect(r, vs)
+          : { x: r.x, y: vs.baseH - (r.y + r.h), w: r.w, h: r.h };
+        ctx.fillRect(vr.x * renderScale, vr.y * renderScale,
+          vr.w * renderScale, vr.h * renderScale);
       });
-      const keepAnns = pg.anns.filter(a => a.type !== 'redact');
+      /* #124 真因修復：舊版 keepAnns 原封保留全部非遮蔽註解，
+         文字區塊等註解留在圖片頁上方，黑框下原文仍可拖選複製、
+         註解清單/屬性也顯示原文。與遮蔽框重疊者整顆移除。 */
+      const scrubbed = RC ? RC.scrubAnns(pg.anns, rects)
+        : { kept: pg.anns.filter(a => a.type !== 'redact'), removed: [] };
+      const keepAnns = scrubbed.kept.filter(a => a.type !== 'redact');
+      removedAnns += scrubbed.removed.length;
+      scrubbed.removed.forEach(a => {
+        if (selectedId === a.id) selectedId = null;
+        if (multiSel) multiSel.delete(a.id);
+        if (a.type === 'formfield' && a.name && extras.newFieldValues)
+          delete extras.newFieldValues[a.name];
+      });
+      /* 來源表單欄位落在遮蔽框內：值一併清除，不留在文件狀態 */
+      const srcFields = (sources[pg.src] && sources[pg.src].fields) || [];
+      srcFields.forEach(f => {
+        const hit = (f.widgets || []).some(w =>
+          w.pageIndex === pg.srcIndex && RC &&
+          rects.some(r => RC.intersects(w, r)));
+        if (hit && formValues[pg.src]) delete formValues[pg.src][f.name];
+      });
       const idx = pages.indexOf(pg);
       pages[idx] = { id: pg.id, src: -1, srcIndex: -1, blank: false,
-        imageDataUrl: canvas.toDataURL('image/png'), w: vs.baseW, h: vs.baseH, rot: 0, anns: keepAnns };
+        imageDataUrl: canvas.toDataURL('image/png'), w: vs.baseW, h: vs.baseH, rot: 0,
+        anns: keepAnns,
+        appliedRedactRects: (pg.appliedRedactRects || []).concat(rects) };
       setProgress((k + 1) / affected.length, '第 ' + (idx + 1) + ' 頁完成');
     }
     hideProgress();
-    refreshAll(); buildAnnotList();
-    status('遮蔽已套用，另存後遮蔽文字無法被擷取');
+    selection = null;
+    refreshAll(); buildAnnotList(); buildFormPanel(); updateProps();
+    status('遮蔽已套用，另存後遮蔽文字無法被擷取' +
+      (removedAnns ? '（框內 ' + removedAnns + ' 個註解已一併移除）' : ''));
   },
   sanitize: async () => {
     if (!needDoc()) return;
@@ -11684,8 +11714,8 @@ Object.assign(actions, {
       '<p>不會跳存檔視窗，也不會覆蓋原檔；壓平後可按 Ctrl+Z 回到壓平前，要保存再自己按存檔或另存新檔。</p>' +
       (redactCount
         ? '<p><b>注意</b>：文件有 ' + redactCount + ' 個「標記遮蔽」黑框尚未套用，' +
-          '壓平只會把黑框固定在頁面上，黑框下面的原文仍然存在、搜尋得到。' +
-          '機密內容請先「保護 → 套用遮蔽」永久移除。</p>'
+          '壓平時會把黑框下的底層文字真正移除並塗黑，與黑框重疊的註解也會一併移除。' +
+          '若黑框內含圖片或表單物件，壓平會被擋下，請先「保護 → 套用遮蔽」。</p>'
         : ''),
       '壓平');
     if (!ok) return;

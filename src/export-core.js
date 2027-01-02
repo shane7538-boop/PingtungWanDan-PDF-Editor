@@ -12,6 +12,13 @@
     (typeof require !== 'undefined' ? require('./v8-core.js') : null);
   var V9Core = global.V9Core ||
     (typeof require !== 'undefined' ? require('./v9-core.js') : null);
+  /* #124 遮蔽排除區：瀏覽器載入順序在 export-core 之前
+     （index.html），Node 直接 require。取不到時遮蔽匯出
+     fail-closed 拋錯，不可退回只畫黑框。 */
+  function redactCore() {
+    return global.RedactCore ||
+      (typeof require !== 'undefined' ? require('./redact-core.js') : null);
+  }
   function hfCore() {
     return global.HeaderFooterCore ||
       (typeof require !== 'undefined' ? require('./header-footer-core.js') : null);
@@ -1172,12 +1179,18 @@
     return fields;
   }
 
-  function drawFormValues(page, font, PDFLib, fields, values, srcPageIndex) {
+  function drawFormValues(page, font, PDFLib, fields, values, srcPageIndex,
+      redactRects) {
+    var RC = redactCore();
     (fields || []).forEach(function (f) {
       if (!(f.name in (values || {}))) return;
       var v = values[f.name];
       f.widgets.forEach(function (w) {
         if (w.pageIndex !== srcPageIndex) return;
+        /* #124：欄位落在遮蔽框內，值不可再畫回黑框上方 */
+        if (redactRects && redactRects.length && RC &&
+            redactRects.some(function (r) { return RC.intersects(w, r); }))
+          return;
         if (f.type === 'checkbox') {
           if (v) {
             page.drawLine({ start: { x: w.x + 2, y: w.y + 2 }, end: { x: w.x + w.w - 2, y: w.y + w.h - 2 }, thickness: 2, color: PDFLib.rgb(0, 0, 0.8) });
@@ -1318,6 +1331,112 @@
       onWarning('有 ' + approximated + ' 個原有註解沒有外觀資料，壓平時以邊框與文字近似繪出，請檢查定版檔。');
     }
     return drawn + approximated;
+  }
+
+  /* #124 來源頁原有註解落在遮蔽框內：自 /Annots 移除並清掉
+     字典內容。只移除參照不夠——pdf-lib 會把孤兒物件一併寫進
+     檔案，/Contents 文字與 /AP 外觀串流仍可被擷取，必須把
+     內容清掉（外觀串流指派空串流、欄位值刪除）。
+     回傳 { removed:n, fieldNames:[被遮蔽的表單欄位名] }。 */
+  function scrubSourceAnnots(out, page, PDFLib, redactRects) {
+    var result = { removed: 0, fieldNames: [] };
+    if (!redactRects || !redactRects.length) return result;
+    var RC = redactCore();
+    var annots = page.node.lookup(PDFLib.PDFName.of('Annots'));
+    if (!annots || !annots.asArray) return result;
+    var items = annots.asArray().slice();
+    var rectOf = function (dict) {
+      var arr = dict.lookup(PDFLib.PDFName.of('Rect'));
+      if (!arr || !arr.asArray || arr.asArray().length < 4) return null;
+      var rv = arr.asArray().map(function (n) {
+        var v = out.context.lookup(n);
+        return v && v.asNumber ? v.asNumber() : 0;
+      });
+      return { x: Math.min(rv[0], rv[2]), y: Math.min(rv[1], rv[3]),
+        w: Math.abs(rv[2] - rv[0]), h: Math.abs(rv[3] - rv[1]) };
+    };
+    var purgeStreamRef = function (ref, seen) {
+      if (!ref || typeof ref.objectNumber !== 'number') return;
+      var key = String(ref);
+      if (seen[key]) return;
+      seen[key] = true;
+      var obj = null;
+      try { obj = out.context.lookup(ref); } catch (e) { obj = null; }
+      if (!obj) return;
+      if (obj.getContents && obj.dict) {
+        try { out.context.assign(ref, out.context.flateStream('')); }
+        catch (e) { /* ignore */ }
+      } else if (obj.entries) {
+        obj.entries().forEach(function (entry) {
+          purgeStreamRef(entry[1], seen);
+        });
+      }
+    };
+    var purgeDict = function (dict) {
+      var seen = {};
+      ['AP', 'A', 'AA'].forEach(function (name) {
+        var raw = dict.get(PDFLib.PDFName.of(name));
+        if (raw) purgeStreamRef(raw, seen);
+      });
+      /* 表單欄位值在 Parent 鏈上，一併刪除避免 AcroForm 殘留 */
+      var cur = dict, guard = 0;
+      while (cur && guard++ < 20) {
+        ['V', 'DV'].forEach(function (name) {
+          try { cur.delete(PDFLib.PDFName.of(name)); } catch (e) { /* */ }
+        });
+        cur = lookupDict(out.context, cur, 'Parent', PDFLib);
+      }
+      dict.entries().slice().forEach(function (entry) {
+        var key = entry[0].toString();
+        if (key !== '/Type' && key !== '/Subtype')
+          dict.delete(entry[0]);
+      });
+      dict.set(PDFLib.PDFName.of('Rect'),
+        out.context.obj([0, 0, 0, 0]));
+      dict.set(PDFLib.PDFName.of('F'), PDFLib.PDFNumber.of(2));
+    };
+    var removedRefs = {};
+    var kept = [];
+    items.forEach(function (item) {
+      var dictRaw = out.context.lookup(item);
+      var dict = dictRaw && dictRaw.lookup ? dictRaw : null;
+      if (!dict) { kept.push(item); return; }
+      var r = rectOf(dict);
+      var hit = !r || redactRects.some(function (rr) {
+        return RC && RC.intersects(r, rr);
+      });
+      if (!hit) { kept.push(item); return; }
+      removedRefs[String(item)] = true;
+      var subtypeObj = dict.lookup(PDFLib.PDFName.of('Subtype'));
+      var subtype = subtypeObj && subtypeObj.asString
+        ? subtypeObj.asString().replace('/', '') : '';
+      if (subtype === 'Widget') {
+        var fname = annotFieldName(out.context, dict, PDFLib);
+        if (fname && result.fieldNames.indexOf(fname) < 0)
+          result.fieldNames.push(fname);
+      }
+      purgeDict(dict);
+      result.removed++;
+    });
+    /* Popup 本身可能不在框內，但 Parent 已被清除時一併移除 */
+    kept = kept.filter(function (item) {
+      var dictRaw = out.context.lookup(item);
+      var dict = dictRaw && dictRaw.lookup ? dictRaw : null;
+      if (!dict) return true;
+      var parentRaw = dict.get(PDFLib.PDFName.of('Parent'));
+      if (parentRaw && removedRefs[String(parentRaw)]) {
+        purgeDict(dict);
+        result.removed++;
+        return false;
+      }
+      return true;
+    });
+    if (result.removed) {
+      if (kept.length)
+        page.node.set(PDFLib.PDFName.of('Annots'), out.context.obj(kept));
+      else page.node.delete(PDFLib.PDFName.of('Annots'));
+    }
+    return result;
   }
 
   /* 建立真 AcroForm 欄位（v7 深化）。defs: [{name,fieldType(text/checkbox/dropdown/listbox/
@@ -1921,7 +2040,20 @@
      內還有字時不算成功，繪製端會畫遮蓋，避免存檔重開中英疊字。 */
   async function trueRewritePage(out, page, pg, PDFLib, onWarning) {
     var result = { erasedAnns: new Set(), replacedAnns: new Set() };
-    if (!ContentRewrite || pg.blank || pg.imageDataUrl) return result;
+    var RC = redactCore();
+    var redactRects = RC ? RC.redactRectsOf(pg.anns || []) : [];
+    /* #124 fail-closed：有遮蔽框卻無法真移除時拒絕匯出，
+       不可退回只畫黑框讓原文留在檔案裡。圖片頁的像素同理，
+       必須先套用遮蔽（重新光柵化塗黑）才能存檔。 */
+    var redactFail = function () {
+      throw new Error('遮蔽範圍內含圖片或表單物件，無法直接真移除；' +
+        '請先用「保護 → 套用遮蔽」永久移除後再存檔。');
+    };
+    if (redactRects.length && pg.imageDataUrl) redactFail();
+    if (!ContentRewrite || pg.blank || pg.imageDataUrl) {
+      if (redactRects.length && !pg.blank) redactFail();
+      return result;
+    }
     var anns = pg.anns || [];
     var eraseAnns = anns.filter(function (a) {
       if ((a.type === 'textblock' && a.cover !== false) || a.type === 'cover')
@@ -1941,7 +2073,8 @@
     /* #415 未編輯不底層替換 */
     var imageAnns = anns.filter(function (a) { return a.type === 'imageedit' && a.orig && a.dataUrl && !isUneditedImageEdit(a); });
     var vectorEdits = pg.vectorEdits || [];
-    if (!eraseAnns.length && !imageAnns.length && !vectorEdits.length) return result;
+    if (!eraseAnns.length && !imageAnns.length && !vectorEdits.length &&
+        !redactRects.length) return result;
     /* Contents 可能是 ref、ref 陣列，或直接串流物件（#151：直接
        物件時 assign(ref) 寫不回去、改寫 silently 失效卻回報已刪）。
        取原始 entry 區分，寫回時直接物件改註冊新 ref 並更新頁面。 */
@@ -1985,8 +2118,17 @@
         catch (e) { decoded = null; }
       }
       if (!decoded) {
+        /* pdf-lib 本次匯出新畫的內容串流（PDFContentStream）不是
+           PDFRawStream，decodePDFRawStream 解不開；其內容只有
+           已清除過的表單值/壓平註解（框內不畫），遮蔽時可跳過，
+           不可拿 getContents 的壓縮位元組當原文改寫（會損壞
+           串流、後續註解消失，#124 實測）。 */
+        if (redactRects.length && stream && stream.getUnencodedContents)
+          continue;
         /* 內容串流解不開：無法確認舊文字已刪光，記殘留保留
-           遮蓋警告（fail-closed，審查 B2），不可當作沒事。 */
+           遮蓋警告（fail-closed，審查 B2），不可當作沒事。
+           有遮蔽框時更不可放行，直接拒絕匯出（#124）。 */
+        if (redactRects.length) redactFail();
         eraseAnns.forEach(function (a, ai) { remainingPerAnn[ai]++; });
         continue;
       }
@@ -1994,7 +2136,13 @@
       for (var bi = 0; bi < decoded.length; bi += 8192) {
         text += String.fromCharCode.apply(null, decoded.subarray(bi, bi + 8192));
       }
-      var rw = ContentRewrite.rewriteContent(text, { eraseRects: eraseRects, imageAdjusts: adjusts });
+      var rw = ContentRewrite.rewriteContent(text, { eraseRects: eraseRects,
+        strictEraseRects: redactRects, imageAdjusts: adjusts });
+      /* #124：遮蔽框內有圖片/表單物件或 inline image 時，物件
+         本身仍在檔案裡可擷取，拒絕匯出並引導先套用遮蔽。 */
+      if (redactRects.length &&
+          ((rw.strictPlacements || []).length || rw.inlineImages > 0))
+        redactFail();
       rw.erasedPerRect.forEach(function (n, i) { erasedPerRect[eraseRectAnn[i]] += n; });
       (rw.remainingPerRect || []).forEach(function (n, i) {
         remainingPerAnn[eraseRectAnn[i]] += n;
@@ -2003,7 +2151,8 @@
       var newText = rw.content;
       /* v8：原有向量形狀底層改寫（刪除/改色/線寬/移動/改點）。
          索引為整頁跨內容串流的解析順序；逐串流以 offset 對應。 */
-      if ((vectorEdits.length || vectorEraseRects.length) && V8Core) {
+      if ((vectorEdits.length || vectorEraseRects.length ||
+          redactRects.length) && V8Core) {
         var pageShapes = V8Core.parseVectorPaths(newText);
         var shapeCount = pageShapes.length;
         var localEdits = vectorEdits
@@ -2022,6 +2171,25 @@
                 sh.bbox[1] + sh.bbox[3] <= r.y + r.h + 2;
             });
             if (inside) localEdits.push({ index: sh.index, delete: true });
+          });
+        }
+        /* #124 遮蔽框內的向量形狀（可能是字形路徑）大多落在
+           框內就真刪；穿出框外的長線條（表格框線等）保留，
+           黑框蓋住框內段落即可，不整條刪掉破壞框外內容。 */
+        if (redactRects.length) {
+          var haveEdit2 = {};
+          localEdits.forEach(function (e) { haveEdit2[e.index] = true; });
+          pageShapes.forEach(function (sh) {
+            if (haveEdit2[sh.index] || sh.hasClip || !sh.bbox) return;
+            var area = Math.max(1, sh.bbox[2] * sh.bbox[3]);
+            var mostly = redactRects.some(function (r) {
+              var iw = Math.min(sh.bbox[0] + sh.bbox[2], r.x + r.w) -
+                Math.max(sh.bbox[0], r.x);
+              var ih = Math.min(sh.bbox[1] + sh.bbox[3], r.y + r.h) -
+                Math.max(sh.bbox[1], r.y);
+              return iw > 0 && ih > 0 && (iw * ih) / area >= 0.8;
+            });
+            if (mostly) localEdits.push({ index: sh.index, delete: true });
           });
         }
         if (localEdits.length) {
@@ -2140,12 +2308,13 @@
      目錄 PieceInfo，重開可整張/整顆再編輯刪除。壓平/清理模式
      不嵌入（定版不可再編輯）。兩種物件共用同一 PieceInfo，
      不可互相覆蓋。 */
-  function embedTables(out, PDFLib, opts, indices) {
+  function embedTables(out, PDFLib, opts, indices, effPages) {
     if (opts.flattenAll || opts.sanitize) return 0;
     var TC = tableCore();
     var tables = [], stamps = [];
     indices.forEach(function (idx, k) {
-      var pg = opts.pages[idx];
+      /* #124 用遮蔽清除後的頁面，框內表格/圖章資料不嵌入 */
+      var pg = (effPages || opts.pages)[idx];
       (pg.anns || []).forEach(function (a) {
         if (a.type === 'table' && TC)
           tables.push({ page: k, ann: TC.serialize(a) });
@@ -2249,6 +2418,39 @@
     var outIndexOf = {};
     indices.forEach(function (idx, k) { outIndexOf[idx] = k; });
 
+    /* #124 遮蔽排除區（匯出端防線，不依賴使用者有沒有先套用）：
+       每頁先算遮蔽框，與框重疊的註解/OCR 字詞整顆移除，不畫進
+       輸出、不嵌入 PieceInfo；來源文字由 trueRewritePage 嚴格
+       真移除，來源註解/表單欄位在下方清除。原 opts.pages 不改。 */
+    var RC = redactCore();
+    var redactedFieldNames = {};
+    var effPages = opts.pages.map(function (pg0) {
+      var rects = RC ? RC.redactRectsOf(pg0.anns || []) : [];
+      if ((pg0.anns || []).some(function (a) { return a.type === 'redact'; }) &&
+          !RC)
+        throw new Error('遮蔽元件未載入，已取消存檔以免原文外洩。');
+      /* 已套用遮蔽的圖片頁帶 appliedRedactRects：來源已光柵化
+         塗黑，只需再清除框內註解/OCR（防保留註解把原文帶回）。 */
+      var appliedRects = (pg0.appliedRedactRects || []).filter(
+        function (r) { return r && r.w > 0 && r.h > 0; });
+      var scrubRects = rects.concat(appliedRects);
+      if (!scrubRects.length) return pg0;
+      var scrubbed = RC.scrubAnns(pg0.anns || [], scrubRects);
+      var scrubbedWords = RC.scrubWords(pg0.ocrWords || [], scrubRects);
+      scrubbed.removed.forEach(function (a) {
+        if (a.type === 'formfield' && a.name)
+          redactedFieldNames[a.name] = true;
+      });
+      if ((scrubbed.removed.length || scrubbedWords.removed.length) &&
+          opts.onWarning)
+        opts.onWarning('遮蔽範圍內有 ' +
+          (scrubbed.removed.length + scrubbedWords.removed.length) +
+          ' 個註解/文字已一併移除，避免黑框下原文外洩。');
+      return Object.assign({}, pg0, { anns: scrubbed.kept,
+        ocrWords: scrubbedWords.kept,
+        _redactRects: rects.length ? rects : undefined });
+    });
+
     /* 批次複製頁面（v6 修匯出肥大）：同一來源只呼叫一次 copyPages，
        共享字型/圖片只複製一份。逐頁呼叫會讓 pdf-lib 每次新建
        PDFObjectCopier、去重表歸零，共享資源被複製 total 份
@@ -2258,19 +2460,20 @@
     var preCopied = {};
     var batchBySrc = {};
     indices.forEach(function (idx, k) {
-      var pg0 = opts.pages[idx];
+      var pg0 = effPages[idx];
       if (pg0.blank || pg0.imageDataUrl) return;
       var hasImageEdit = (pg0.anns || []).some(function (a) {
         return a.type === 'imageedit' && a.orig && a.dataUrl && !isUneditedImageEdit(a);
       });
       if (hasImageEdit) return;
       if ((pg0.vectorEdits || []).length) return; // 向量改寫改內容串流，不可共享
+      if (pg0._redactRects) return; // #124 遮蔽真移除改內容串流，不可共享
       (batchBySrc[pg0.src] = batchBySrc[pg0.src] || []).push(k);
     });
     for (var srcKey in batchBySrc) {
       var seenSrcIndex = {}, batchKs = [], batchSrcIndices = [];
       batchBySrc[srcKey].forEach(function (k2) {
-        var si = opts.pages[indices[k2]].srcIndex;
+        var si = effPages[indices[k2]].srcIndex;
         if (seenSrcIndex[si]) return;
         seenSrcIndex[si] = true;
         batchKs.push(k2); batchSrcIndices.push(si);
@@ -2281,7 +2484,7 @@
     }
 
     for (var k = 0; k < total; k++) {
-      var pg = opts.pages[indices[k]];
+      var pg = effPages[indices[k]];
       var page;
       if (pg.imageDataUrl) {
         // 遮蔽/光柵化後的圖片頁：原內容完全移除
@@ -2305,13 +2508,25 @@
           /* pdf-lib page.scale(x, y) 吃縮放倍率，不是目標寬高 */
           try { page.scale(pg.pageScale, pg.pageScale); } catch (e) { /* ignore */ }
         }
+        /* #124 來源註解先清除再壓平/畫表單值，框內原文不進輸出 */
+        if (pg._redactRects) {
+          var scrubbedSrc = scrubSourceAnnots(out, page, PDFLib,
+            pg._redactRects);
+          scrubbedSrc.fieldNames.forEach(function (n) {
+            redactedFieldNames[n] = true;
+          });
+          if (scrubbedSrc.removed && opts.onWarning)
+            opts.onWarning('遮蔽範圍內有 ' + scrubbedSrc.removed +
+              ' 個文件原有註解已一併移除，避免黑框下原文外洩。');
+        }
         if (opts.flattenAll) {
           flattenSourceAnnots(out, page, font, PDFLib,
             Object.keys((opts.formValues || {})[pg.src] || {}), opts.onWarning);
         }
         if (opts.flattenForms !== false && opts.sourceFields && opts.sourceFields[pg.src]) {
           drawFormValues(page, font, PDFLib, opts.sourceFields[pg.src],
-            (opts.formValues || {})[pg.src] || {}, pg.srcIndex);
+            (opts.formValues || {})[pg.src] || {}, pg.srcIndex,
+            pg._redactRects);
         }
       }
       var rewrite = await trueRewritePage(out, page, pg, PDFLib, opts.onWarning);
@@ -2460,19 +2675,29 @@
     // 真表單欄位：新欄位 + 原有欄位重建（非壓平模式）
     if (opts.flattenForms === false) {
       var allValues = Object.assign({}, opts.newFieldValues || {});
+      /* #124 被遮蔽欄位的值整份丟棄，不留在 AcroForm 裡 */
+      Object.keys(redactedFieldNames).forEach(function (n) {
+        delete allValues[n];
+      });
       if (opts.recreateSourceFields !== false && opts.sourceFields) {
         opts.sourceFields.forEach(function (fields, srcIdx) {
           (fields || []).forEach(function (f) {
             (f.widgets || []).forEach(function (w) {
-              var outIdx = null;
+              var outIdx = null, wRedacted = false;
               indices.forEach(function (idx, kk) {
-                var p2 = opts.pages[idx];
-                if (!p2.blank && p2.src === srcIdx && p2.srcIndex === w.pageIndex) outIdx = kk;
+                var p2 = effPages[idx];
+                if (!p2.blank && p2.src === srcIdx && p2.srcIndex === w.pageIndex) {
+                  outIdx = kk;
+                  if (p2._redactRects && RC && p2._redactRects.some(
+                    function (r) { return RC.intersects(w, r); }))
+                    wRedacted = true;
+                }
               });
-              if (outIdx == null) return;
+              if (outIdx == null || wRedacted) return;
               fieldDefs.push({ name: f.name, fieldType: f.type === 'textfield' ? 'text' : f.type,
                 x: w.x, y: w.y, w: w.w, h: w.h, page: outIdx, options: f.options,
-                defaultValue: (opts.formValues && opts.formValues[srcIdx] || {})[f.name] });
+                defaultValue: redactedFieldNames[f.name] ? undefined
+                  : (opts.formValues && opts.formValues[srcIdx] || {})[f.name] });
             });
           });
         });
@@ -2522,7 +2747,7 @@
       try { V9Core.writeBasicTags(out, PDFLib, opts.tags.pagesBlocks, opts.tags.lang); }
       catch (e) { if (opts.onWarning) opts.onWarning('標籤樹寫入失敗：' + e.message); }
     }
-    try { embedTables(out, PDFLib, opts, indices); } catch (e) {
+    try { embedTables(out, PDFLib, opts, indices, effPages); } catch (e) {
       if (opts.onWarning) opts.onWarning('表格/圖章資料嵌入失敗，重開將無法整張/整顆編輯：' + e.message);
     }
     out.setProducer('PWD-Editor');
