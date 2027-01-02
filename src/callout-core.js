@@ -117,6 +117,68 @@
     }
     return [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
   }
+  /* #509 橢圓/圓形內文字排版：文字排在橢圓內接矩形（寬高各
+     1/√2 倍、與橢圓同心，四角落在曲線上）再內縮一點留邊，
+     依該寬換行、水平置中、垂直置中；文字太多或框太小時
+     自動縮小有效字級（不改 ann.size），保證每行都在曲線內。
+     畫面/匯出/編輯器共用，避免各算一份。measure(text,size)
+     回傳該字級下文字寬（pt）。非橢圓回 null，維持原排版。 */
+  function shapeTextRect(shape, x, y, w, h) {
+    if (shape !== 'oval' && shape !== 'circle') return null;
+    if (!(w > 0) || !(h > 0)) return null;
+    var k = 1 / Math.SQRT2, tw = w * k, th = h * k;
+    return { x: x + (w - tw) / 2, y: y + (h - th) / 2, w: tw, h: th };
+  }
+  function wrapShapeLines(text, size, maxWidth, measure) {
+    var lines = [];
+    String(text || '').split('\n').forEach(function (para) {
+      if (!para) { lines.push(''); return; }
+      var tokens = para.match(/[\p{L}\p{N}][\p{L}\p{N}._%+\/-]*|\s+|./gu) || [];
+      var line = '';
+      var push = function () { lines.push(line.replace(/\s+$/, '')); line = ''; };
+      tokens.forEach(function (tok) {
+        if (/^\s+$/.test(tok)) {
+          if (line && measure(line + ' ', size) <= maxWidth) line += ' ';
+          return;
+        }
+        if (measure(line + tok, size) <= maxWidth) line += tok;
+        else if (!line) {
+          for (var i = 0; i < tok.length; i++) {
+            if (measure(line + tok[i], size) > maxWidth && line) push();
+            line += tok[i];
+          }
+        } else { push(); line = tok; }
+      });
+      if (line || !lines.length) lines.push(line.replace(/\s+$/, ''));
+    });
+    return lines;
+  }
+  function shapeTextLayout(shape, box, text, size, lineSpacing, measure) {
+    var rect = shapeTextRect(shape, box.x, box.y, box.w, box.h);
+    if (!rect || typeof measure !== 'function') return null;
+    var pad = Math.min(6, rect.w / 10, rect.h / 10);
+    var inner = { x: rect.x + pad, y: rect.y + pad,
+      w: Math.max(1, rect.w - pad * 2), h: Math.max(1, rect.h - pad * 2) };
+    var ls = lineSpacing || 1.35;
+    var eff = Math.max(1, parseFloat(size) || 12);
+    var lines = [''], lh = eff * ls;
+    for (var guard = 0; guard < 60; guard++) {
+      lines = wrapShapeLines(text, eff, inner.w, measure);
+      lh = eff * ls;
+      var widest = 0;
+      lines.forEach(function (ln) {
+        widest = Math.max(widest, measure(ln, eff));
+      });
+      if (lines.length * lh <= inner.h && widest <= inner.w) break;
+      if (eff <= 2) break;
+      eff = Math.max(2, eff * 0.92);
+    }
+    var totalH = lines.length * lh;
+    return { x: inner.x, y: inner.y, w: inner.w, h: inner.h,
+      rect: rect, align: 'center', size: eff, lines: lines,
+      lineHeight: lh, totalH: totalH,
+      yTop: box.y + box.h / 2 + totalH / 2 };
+  }
   /* 引線：目標點 -> 折點 -> 文字框靠目標側中點 */
   var LEADER_SHAPES = [
     { value: 'elbow', label: '折線' },
@@ -220,6 +282,7 @@
   }
   var api = { STYLES: STYLES, styleByName: styleByName,
     cloudPoints: cloudPoints, shapePoints: shapePoints, leaderPoints: leaderPoints,
+    shapeTextRect: shapeTextRect, shapeTextLayout: shapeTextLayout,
     ARROW_STYLES: ARROW_STYLES, LEADER_STYLES: LEADER_STYLES, LEADER_SHAPES: LEADER_SHAPES,
     normalizeLeaderShape: normalizeLeaderShape,
     normalizeArrowStyle: normalizeArrowStyle,

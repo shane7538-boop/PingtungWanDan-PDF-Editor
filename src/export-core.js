@@ -707,7 +707,11 @@
         var calloutFill = ann.bg === 'transparent' ? null : (ann.bg || ann.fill || null);
         var fillC = calloutFill ? hexToRgb(PDFLib, calloutFill) : PDFLib.rgb(1, 1, 1);
         var calloutBorder = ann.borderColor === 'none' ? null : color; // #341 圖框與箭頭同色
-        var annShape = ann.shape || (ann.cloud ? 'cloud' : 'rect');
+        /* #509 舊檔可能漏 shape 欄位（主頁拖曳建立舊版未存）：
+           以 styleName 回推，與畫面一致，不變矩形 */
+        var annShape = ann.shape || (ann.cloud ? 'cloud'
+          : (CC && ann.styleName && CC.styleByName
+              ? CC.styleByName(ann.styleName).shape : 'rect'));
         if (CC && CC.shapePoints && (annShape !== 'rect' || ann.borderStyle === 'double')) {
           var pts = CC.shapePoints(ann.x, ann.y, ann.w, ann.h, annShape);
           var path = pts.map(function (q, i) {
@@ -761,9 +765,27 @@
             borderColor: calloutBorder || undefined, borderWidth: calloutBorder ? lw : 0,
             opacity: ann.bg === 'transparent' ? 0 : (calloutFill ? 0.85 * op : op), borderOpacity: op });
         }
-        drawTextBlock(page, font, PDFLib, ann.text, ann.x + 8, ann.y + ann.h - 6,
-          ann.size || 12, ann.textColor || (calloutFill && !ann.shape ? '#ffffff' : (ann.color || '#000000')), ann.w - 16,
-          { bold: ann.bold, italic: ann.italic, align: ann.align, lineSpacing: ann.lineSpacing || ann.lineHeight, opacity: op });
+        /* #509 橢圓/圓形：存檔文字內縮到內接矩形換行置中，
+           與畫面同一排版，重開不超出曲線 */
+        var ovalLayout = CC && CC.shapeTextLayout
+          ? CC.shapeTextLayout(annShape, ann, ann.text, ann.size || 12,
+              ann.lineSpacing || ann.lineHeight, function (t, s) {
+                try { return font.widthOfTextAtSize(sanitizeText(t), s); }
+                catch (e) { return String(t).length * s; }
+              })
+          : null;
+        if (ovalLayout) {
+          drawTextBlock(page, font, PDFLib, ann.text, ovalLayout.x,
+            ovalLayout.yTop, ovalLayout.size,
+            ann.textColor || (calloutFill && !ann.shape ? '#ffffff' : (ann.color || '#000000')),
+            ovalLayout.w,
+            { bold: ann.bold, italic: ann.italic, align: 'center',
+              lineSpacing: ann.lineSpacing || ann.lineHeight, opacity: op });
+        } else {
+          drawTextBlock(page, font, PDFLib, ann.text, ann.x + 8, ann.y + ann.h - 6,
+            ann.size || 12, ann.textColor || (calloutFill && !ann.shape ? '#ffffff' : (ann.color || '#000000')), ann.w - 16,
+            { bold: ann.bold, italic: ann.italic, align: ann.align, lineSpacing: ann.lineSpacing || ann.lineHeight, opacity: op });
+        }
         break;
       }
       case 'stamp': {
@@ -822,8 +844,18 @@
             if (ann.borderStyle === 'double' || !ann.borderStyle) stampShapeDraw(3.5, true, 0.8);
           }
         }
-        var lines = String(ann.text || '').split('\n');
-        var size = ann.size || 18;
+        /* #509 橢圓/圓形圖章存檔：換行內縮置中、必要時縮字 */
+        var CCs = windowCalloutCore();
+        var stampLayout = CCs && CCs.shapeTextLayout
+          ? CCs.shapeTextLayout(ann.shape, ann, ann.text, ann.size || 18,
+              1.25, function (t, s) {
+                try { return font.widthOfTextAtSize(sanitizeText(t), s); }
+                catch (e) { return String(t).length * s; }
+              })
+          : null;
+        var lines = stampLayout ? stampLayout.lines
+          : String(ann.text || '').split('\n');
+        var size = stampLayout ? stampLayout.size : (ann.size || 18);
         lines.forEach(function (line, li) {
           var tw = font.widthOfTextAtSize(line, size);
           var o2 = { x: ann.x + (ann.w - tw) / 2, y: ann.y + ann.h / 2 + (lines.length - 1 - li) * size * 1.25 - size * 0.36, size: size, font: font, color: color, opacity: op };

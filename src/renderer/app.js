@@ -2648,6 +2648,8 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
         const cst = window.CalloutCore.styleByName(calloutStyleName);
         altDraft = { type: 'callout', points: [drag.start], ...r, text: '標註文字',
           color: cst.color, borderColor: cst.color, fill: cst.fill, cloud: cst.cloud, dashed: cst.dashed,
+          shape: cst.shape, borderStyle: cst.borderStyle,
+          lineWidthMul: cst.lineWidthMul, textColor: cst.textColor,
           styleName: cst.name, lineWidth: o.lineWidth, size: 12,
           arrowStyle: calloutArrowStyle, arrowSize: calloutArrowSize,
           leaderStyle: calloutLeaderStyle, leaderShape: calloutLeaderShape };
@@ -2842,21 +2844,65 @@ function drawSecondPageAnns(pg, vs, cssW, cssH, dpr) {
           if (a.type === 'textblock' && a.cover !== false && a.eraseRect)
             ctx.fillRect(X(a.eraseRect.x), Y(a.eraseRect.y + a.eraseRect.h),
               a.eraseRect.w * k, a.eraseRect.h * k);
-          ctx.fillRect(X(a.x - 2), Y((a.yTop != null ? a.yTop : a.y + (a.h || 0)) + 3),
-            ((a.w || 300) + 4) * k, ((a.h || (a.size || 14) * 1.4) + 6) * k);
+          /* #509 橢圓標註底色改照形狀畫（下方），不先填矩形底 */
+          if (!(a.type === 'callout' &&
+              (a.shape === 'oval' || a.shape === 'circle')))
+            ctx.fillRect(X(a.x - 2), Y((a.yTop != null ? a.yTop : a.y + (a.h || 0)) + 3),
+              ((a.w || 300) + 4) * k, ((a.h || (a.size || 14) * 1.4) + 6) * k);
         }
       } /* #408 無底色不白底整塊遮（舊版白塊來源） */
-      if (/^#[0-9a-f]{6}$/i.test(a.borderColor || '')) {
+      if (/^#[0-9a-f]{6}$/i.test(a.borderColor || '') &&
+          !(a.type === 'callout' &&
+            (a.shape === 'oval' || a.shape === 'circle'))) {
         ctx.strokeStyle = a.borderColor;
         ctx.lineWidth = (a.lineWidth || 1) * k;
         ctx.strokeRect(X(a.x - 2), Y((a.yTop != null ? a.yTop : a.y + (a.h || 0)) + 3),
           ((a.w || 300) + 4) * k, ((a.h || (a.size || 14) * 1.4) + 6) * k);
       }
-      ctx.fillStyle = a.color || '#000';
-      ctx.font = (a.italic ? 'italic ' : '') + (a.bold ? 'bold ' : '') +
-        ((a.size || 14) * k) + 'px "Noto Sans TC", sans-serif';
-      String(a.text).split('\n').forEach((line, li) =>
-        ctx.fillText(line, X(a.x), Y((a.yTop != null ? a.yTop : a.y + (a.h || 0)) - (a.size || 14) - li * (a.size || 14) * 1.3)));
+      /* #509 右頁預覽橢圓標註：底色照形狀畫、文字內縮置中，
+         不再矩形底＋左上角文字超出曲線 */
+      const shape2 = a.type === 'callout'
+        ? (a.shape || (a.cloud ? 'cloud' : 'rect')) : null;
+      const layout2 = shape2 && window.CalloutCore &&
+          window.CalloutCore.shapeTextLayout
+        ? window.CalloutCore.shapeTextLayout(shape2, a, a.text,
+            a.size || 12, a.lineSpacing || a.lineHeight, (t, s) => {
+              ctx.save();
+              ctx.font = (a.italic ? 'italic ' : '') +
+                (a.bold ? 'bold ' : '') + (s * k) +
+                'px "Noto Sans TC", sans-serif';
+              const wdt = ctx.measureText(t).width / k;
+              ctx.restore();
+              return wdt;
+            })
+        : null;
+      if (layout2 && window.CalloutCore.shapePoints) {
+        const pts2 = window.CalloutCore.shapePoints(a.x, a.y, a.w, a.h, shape2);
+        ctx.beginPath();
+        pts2.forEach((q, qi) => qi ? ctx.lineTo(X(q[0]), Y(q[1]))
+          : ctx.moveTo(X(q[0]), Y(q[1])));
+        ctx.closePath();
+        if (bg2 && bg2 !== 'transparent') { ctx.fillStyle = bg2; ctx.fill(); }
+        if (a.borderColor !== 'none') {
+          ctx.strokeStyle = a.color || '#d32f2f';
+          ctx.lineWidth = (a.lineWidth || 2) * k;
+          ctx.stroke();
+        }
+        ctx.fillStyle = a.textColor || a.color || '#000';
+        ctx.font = (a.italic ? 'italic ' : '') + (a.bold ? 'bold ' : '') +
+          (layout2.size * k) + 'px "Noto Sans TC", sans-serif';
+        ctx.textAlign = 'center';
+        layout2.lines.forEach((line, li) =>
+          ctx.fillText(line, X(a.x + a.w / 2),
+            Y(layout2.yTop - layout2.size - li * layout2.lineHeight)));
+        ctx.textAlign = 'left';
+      } else {
+        ctx.fillStyle = a.color || '#000';
+        ctx.font = (a.italic ? 'italic ' : '') + (a.bold ? 'bold ' : '') +
+          ((a.size || 14) * k) + 'px "Noto Sans TC", sans-serif';
+        String(a.text).split('\n').forEach((line, li) =>
+          ctx.fillText(line, X(a.x), Y((a.yTop != null ? a.yTop : a.y + (a.h || 0)) - (a.size || 14) - li * (a.size || 14) * 1.3)));
+      }
     } else if (a.type === 'note') {
       ctx.fillStyle = '#f9a825';
       ctx.fillRect(X(a.x), Y(a.y + 24), 24 * k, 24 * k);
@@ -3611,10 +3657,33 @@ function drawAnn(ctx, a) {
         if (bs === 'double' && window.CalloutCore)
           poly(window.CalloutCore.shapePoints(a.x + 3, a.y + 3, a.w - 6, a.h - 6, shape), false);
       }
-      textAt(a.text, a.x + 8, a.y + a.h - 6, a.size || 12,
-        a.textColor || (st && st.textColor) || (fill ? '#ffffff' : col), a.w - 16,
-        { bold: a.bold, italic: a.italic, underline: a.underline, align: a.align,
-          lineSpacing: a.lineSpacing || a.lineHeight, fontFamily: a.fontFamily });
+      /* #509 橢圓/圓形：文字內縮到內接矩形換行置中，不貼外接
+         矩形左上角（舊版落在曲線外）；其餘形狀維持原排版。 */
+      const ovalLayout = window.CalloutCore && window.CalloutCore.shapeTextLayout
+        ? window.CalloutCore.shapeTextLayout(shape, a, a.text, a.size || 12,
+            a.lineSpacing || a.lineHeight, (t, s) => {
+              ctx.save();
+              ctx.font = (a.italic ? 'italic ' : '') + (a.bold ? 'bold ' : '') +
+                (s * scale) + 'px ' + annFontCss(a.fontFamily);
+              const wdt = ctx.measureText(t).width / scale;
+              ctx.restore();
+              return wdt;
+            })
+        : null;
+      if (ovalLayout) {
+        textAt(a.text, ovalLayout.x, ovalLayout.yTop, ovalLayout.size,
+          a.textColor || (st && st.textColor) || (fill ? '#ffffff' : col),
+          ovalLayout.w,
+          { bold: a.bold, italic: a.italic, underline: a.underline,
+            align: 'center',
+            lineSpacing: a.lineSpacing || a.lineHeight,
+            fontFamily: a.fontFamily });
+      } else {
+        textAt(a.text, a.x + 8, a.y + a.h - 6, a.size || 12,
+          a.textColor || (st && st.textColor) || (fill ? '#ffffff' : col), a.w - 16,
+          { bold: a.bold, italic: a.italic, underline: a.underline, align: a.align,
+            lineSpacing: a.lineSpacing || a.lineHeight, fontFamily: a.fontFamily });
+      }
       break;
     }
     case 'stamp': {
@@ -3657,8 +3726,23 @@ function drawAnn(ctx, a) {
           poly(stampShape(3.5), false);
         }
       }
-      const lines = String(a.text || '').split('\n');
-      const size = a.size || 18;
+      /* #509 橢圓/圓形圖章：文字換行內縮置中、必要時縮字，
+         不超出曲線（舊版只置中不換行，長字串穿出框外） */
+      const stampLayout = window.CalloutCore && window.CalloutCore.shapeTextLayout
+        ? window.CalloutCore.shapeTextLayout(a.shape, a, a.text,
+            a.size || 18, 1.25, (t, s) => {
+              ctx.save();
+              ctx.font = (a.italic ? 'italic ' : '') +
+                (a.bold === false ? '' : 'bold ') + (s * scale) + 'px ' +
+                annFontCss(a.fontFamily);
+              const wdt = ctx.measureText(t).width / scale;
+              ctx.restore();
+              return wdt;
+            })
+        : null;
+      const lines = stampLayout ? stampLayout.lines
+        : String(a.text || '').split('\n');
+      const size = stampLayout ? stampLayout.size : (a.size || 18);
       const v = pdfToView(a.x + a.w / 2, a.y + a.h / 2);
       ctx.save(); ctx.translate(v[0], v[1]); ctx.rotate(rotRad);
       ctx.fillStyle = a.color || '#d32f2f'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
@@ -6782,6 +6866,10 @@ function bindOverlay() {
       const cst = window.CalloutCore.styleByName(calloutStyleName);
       draftAnn = { type: 'callout', points: [drag.target], ...r, text: '標註文字',
         color: cst.color, borderColor: cst.color, fill: cst.fill, cloud: cst.cloud, dashed: cst.dashed,
+        /* #509 形狀欄位要存進 ann：舊版漏 shape/borderStyle 等，
+           畫面靠 styleName 猜形狀、匯出卻變矩形，存檔重開形狀遺失 */
+        shape: cst.shape, borderStyle: cst.borderStyle,
+        lineWidthMul: cst.lineWidthMul, textColor: cst.textColor,
         styleName: cst.name, lineWidth: o.lineWidth, size: 12,
         arrowStyle: calloutArrowStyle, arrowSize: calloutArrowSize,
         leaderStyle: calloutLeaderStyle, leaderShape: calloutLeaderShape };

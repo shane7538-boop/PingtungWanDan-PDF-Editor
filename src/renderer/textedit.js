@@ -418,6 +418,40 @@ function openEditor(block, opts) {
     bgTouched: false,
     origText: normText(block.text || ''), origStyle: JSON.stringify(style),
     origRect: { left: r.left, top: r.top, width: Math.max(80, r.width) } };
+  /* #509 橢圓/圓形標註原地編輯：編輯框仍是整個外接矩形
+     （commit 照框寫回、不縮框），但文字以內接矩形內縮
+     padding＋置中＋有效字級排版，打字時不超出曲線。 */
+  const ovalShape = (() => {
+    const a = block.ann;
+    if (!a || !['callout', 'stamp'].includes(a.type)) return null;
+    let sh = a.shape;
+    if (!sh && a.styleName && window.CalloutCore)
+      sh = window.CalloutCore.styleByName(a.styleName).shape;
+    return (sh === 'oval' || sh === 'circle') ? sh : null;
+  })();
+  const applyOvalInset = () => {
+    if (!ovalShape || !window.CalloutCore ||
+        !window.CalloutCore.shapeTextLayout) return;
+    const s = editor.scaleVal || B.scale;
+    const bw = wrap.offsetWidth / s, bh = Math.max(block.h, r.height / s);
+    const mctx = document.createElement('canvas').getContext('2d');
+    const layout = window.CalloutCore.shapeTextLayout(ovalShape,
+      { x: 0, y: 0, w: bw, h: bh }, el.innerText, style.size,
+      style.lineHeight, (t, sz) => {
+        mctx.font = (style.italic ? 'italic ' : '') +
+          (style.bold ? 'bold ' : '') + sz + 'px ' + el.style.fontFamily;
+        return mctx.measureText(t).width;
+      });
+    if (!layout) return;
+    el.style.textAlign = 'center';
+    el.style.fontSize = (layout.size * s) + 'px';
+    el.style.paddingLeft = (layout.x * s) + 'px';
+    el.style.paddingRight = (layout.x * s) + 'px';
+    el.style.paddingTop = Math.max(2,
+      (bh - layout.totalH) / 2 * s) + 'px';
+    el.style.paddingBottom = '2px';
+    el.style.boxSizing = 'border-box';
+  };
   const applyStyle = () => {
     const s = editor.scaleVal || B.scale;
     el.style.fontSize = (style.size * s) + 'px';
@@ -441,6 +475,7 @@ function openEditor(block, opts) {
     wrap.style.border = hasBorder
       ? Math.max(0.5, style.borderWidth || 1) + 'px solid ' + style.borderColor
       : '2px dashed rgba(47,111,237,.55)'; // 無邊框時虛線只標示編輯範圍，不存入文件
+    applyOvalInset();
     updateRect();
   };
   const updateRect = () => {
@@ -580,6 +615,7 @@ function openEditor(block, opts) {
     if (e.key === 'Escape') { e.preventDefault(); commitEditor(true); }
   });
   el.addEventListener('input', () => {
+    applyOvalInset(); // #509 打字變多即時縮字/內縮，不超出橢圓
     updateRect();
     if (editor && editor.draftAnn) {
       editor.draftAnn.text = el.innerText;
