@@ -27,9 +27,9 @@ check('內接矩形四角在橢圓上/內', !!rect &&
   [[rect.x, rect.y], [rect.x + rect.w, rect.y],
    [rect.x, rect.y + rect.h], [rect.x + rect.w, rect.y + rect.h]]
     .every(([px, py]) => inEllipse(box, px, py)));
-check('非橢圓不套用（矩形/雲朵維持原排版）',
-  CC.shapeTextRect('rect', 0, 0, 100, 50) === null &&
-  CC.shapeTextLayout('cloud', box, '字', 12, 1.35, measure) === null);
+check('#545 所有形狀都套用置中排版（矩形/雲朵亦然）',
+  !!CC.shapeTextRect('rect', 0, 0, 100, 50) &&
+  !!CC.shapeTextLayout('cloud', box, '字', 12, 1.35, measure));
 
 const lay = CC.shapeTextLayout('oval', box, '標註文字', 14, 1.35, measure);
 check('短文字置中（yTop 在框中央附近）', !!lay &&

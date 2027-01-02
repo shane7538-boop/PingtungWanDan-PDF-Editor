@@ -22,8 +22,12 @@ const count = (s, sub) => s.split(sub).length - 1;
 (async () => {
   /* ---- 幾何：命中部位與各自移動 ---- */
   const a = { type: 'callout', text: '標註文字', x: 320, y: 430, w: 180, h: 60,
-    size: 12, color: '#f9a825', fill: '#f9a825', cloud: true, shape: 'cloud',
-    points: [[200, 560]], styleName: '黃色雲', lineWidth: 2 };
+    size: 12, color: '#d32f2f', fill: null, cloud: false, shape: 'rect',
+    points: [[200, 560]], styleName: '紅色', lineWidth: 2 };
+  /* #545 雲形泡泡不要箭頭：舊端點不命中 */
+  ok(CalloutCore.hitPart({ ...a, shape: 'cloud', cloud: true,
+    styleName: '黃色雲' }, 200, 560, 6) === null,
+    '雲形泡泡舊箭頭端點不命中');
   ok(CalloutCore.hitPart(a, 410, 460, 6) === 'box', '點文字框命中 box');
   ok(CalloutCore.hitPart(a, 200, 560, 6) === 'tip', '點箭頭端點命中 tip');
   const lp = CalloutCore.leaderPoints(a.points[0], a, a.leaderShape);

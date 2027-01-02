@@ -427,7 +427,7 @@ function openEditor(block, opts) {
     let sh = a.shape;
     if (!sh && a.styleName && window.CalloutCore)
       sh = window.CalloutCore.styleByName(a.styleName).shape;
-    return (sh === 'oval' || sh === 'circle') ? sh : null;
+    return sh || 'rect'; /* #545 所有形狀編輯時置中內縮 */
   })();
   const applyOvalInset = () => {
     if (!ovalShape || !window.CalloutCore ||

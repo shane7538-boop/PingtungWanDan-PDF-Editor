@@ -1529,6 +1529,7 @@ function hitCalloutTip(pageIdx, px, py) {
   for (let i = anns.length - 1; i >= 0; i--) {
     const a = anns[i];
     if (a.type !== 'callout' || !a.points || !a.points[0]) continue;
+    if (window.CalloutCore && !window.CalloutCore.hasLeader(a)) continue;
     if (Math.hypot(a.points[0][0] - px, a.points[0][1] - py) <
         14 / Math.max(scale, 0.5)) return a;
   }
@@ -1603,7 +1604,7 @@ async function altCreateAnn(pageIdx, kind, data) {
       dashed: cst.dashed, shape: cst.shape, borderStyle: cst.borderStyle, lineWidthMul: cst.lineWidthMul, textColor: o.textColor || cst.textColor, styleName: cst.name, lineWidth: o.lineWidth, size: o.textColor ? o.size : 12,
       fontFamily: o.fontFamily || undefined, bgColor: o.bgColor || undefined,
       bold: o.bold, italic: o.italic, underline: o.underline,
-      arrowStyle: calloutArrowStyle, arrowSize: calloutArrowSize,
+      arrowStyle: window.CalloutCore.isNoLeaderShape(cst.shape) ? 'none' : calloutArrowStyle, arrowSize: calloutArrowSize,
       leaderStyle: calloutLeaderStyle, leaderShape: calloutLeaderShape }, pageIdx);
     inlineEditAnn(pageIdx, created, data.ctx || {});
     return created;
@@ -3094,7 +3095,7 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
           color: cst.color, borderColor: cst.color, fill: cst.fill, cloud: cst.cloud, dashed: cst.dashed,
           shape: cst.shape, borderStyle: cst.borderStyle, lineWidthMul: cst.lineWidthMul, textColor: cst.textColor,
           styleName: cst.name, lineWidth: o.lineWidth, size: 12,
-          arrowStyle: calloutArrowStyle, arrowSize: calloutArrowSize,
+          arrowStyle: window.CalloutCore.isNoLeaderShape(cst.shape) ? 'none' : calloutArrowStyle, arrowSize: calloutArrowSize,
           leaderStyle: calloutLeaderStyle, leaderShape: calloutLeaderShape };
       }
       else if (drag.tool === 'table') {
@@ -3309,7 +3310,7 @@ function drawSecondPageAnns(pg, vs, cssW, cssH, dpr) {
             : (window.CalloutCore && a.styleName
                 ? window.CalloutCore.styleByName(a.styleName).shape
                 : 'rect'))) : null;
-      const isOval2 = shape2 === 'oval' || shape2 === 'circle';
+      const isOval2 = a.type === 'callout'; /* #545 所有形狀照形狀畫、文字置中 */
       if (bg2 && bg2 !== 'transparent') {
         ctx.fillStyle = bg2;
         if (a.type === 'textblock' && a.preserveBackground && a.eraseRect) {
@@ -3430,7 +3431,9 @@ function annBBox(a) {
     const xs = a.rects.flatMap(r => [r.x, r.x + r.w]), ys = a.rects.flatMap(r => [r.y, r.y + r.h]);
     return { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
   }
-  if (a.points && a.points.length) {
+  if (a.points && a.points.length &&
+      !(a.type === 'callout' && window.CalloutCore &&
+        !window.CalloutCore.hasLeader(a))) {
     const xs = a.points.map(p => p[0]), ys = a.points.map(p => p[1]);
     let b = { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
     if (a.type === 'callout') b = { x: Math.min(b.x, a.x), y: Math.min(b.y, a.y), w: Math.max(b.x + b.w, a.x + a.w) - Math.min(b.x, a.x), h: Math.max(b.y + b.h, a.y + a.h) - Math.min(b.y, a.y) };
@@ -4182,7 +4185,7 @@ function drawAnn(ctx, a) {
       /* #510 漫畫對話框：突出尖尾一體成形就是指示，不畫獨立引線/箭頭 */
       const isSpeech = isSpeechAnn(a);
       ctx.strokeStyle = col; ctx.fillStyle = col;
-      if (!isSpeech && a.points && a.points[0] && window.CalloutCore) {
+      if (window.CalloutCore && window.CalloutCore.hasLeader(a) && a.points && a.points[0]) {
         const lp = window.CalloutCore.leaderPoints(a.points[0], a, a.leaderShape);
         const leaderStyle = window.CalloutCore.normalizeLeaderStyle(a.leaderStyle);
         ctx.save();
@@ -4237,7 +4240,7 @@ function drawAnn(ctx, a) {
           const v3 = pdfToView(lp[lp.length-1][0], lp[lp.length-1][1]);
           arrowHead(v3, Math.atan2(v3[1] - v2[1], v3[0] - v2[0]), 'solid');
         }
-      } else if (!isSpeech && a.points && a.points[0]) lineSeg(a.points[0], [a.x, a.y + a.h / 2]);
+      } else if ((!window.CalloutCore || window.CalloutCore.hasLeader(a)) && a.points && a.points[0]) lineSeg(a.points[0], [a.x, a.y + a.h / 2]);
       const fill = a.bg === 'transparent' ? null
         : a.bg ? a.bg : (a.fill !== undefined ? a.fill : (st && st.fill));
       const cloud = a.cloud !== undefined ? a.cloud : (st && st.cloud);
@@ -5803,6 +5806,8 @@ function updateProps() {
   const arrowRows =
     (isSpeechAnn(a)
       ? prow('尖尾', '<span class="hint">拖曳尖端把手拉伸縮短、任意換方向方位</span>')
+      : a.type === 'callout' && window.CalloutCore && !window.CalloutCore.hasLeader(a)
+      ? prow('引線', '<span class="hint">此形狀不需引線箭頭，文字置中</span>')
       : ['arrow', 'callout'].includes(a.type)
       ? prow(a.type === 'arrow' ? '終點箭頭' : '箭頭樣式',
           '<select id="prop-arrow-style" title="箭頭樣式（隨選即時生效）">' +
@@ -7564,7 +7569,7 @@ function bindOverlay() {
         color: cst.color, borderColor: cst.color, fill: cst.fill, cloud: cst.cloud, dashed: cst.dashed,
         shape: cst.shape, borderStyle: cst.borderStyle, lineWidthMul: cst.lineWidthMul, textColor: cst.textColor,
         styleName: cst.name, lineWidth: o.lineWidth, size: 12,
-        arrowStyle: calloutArrowStyle, arrowSize: calloutArrowSize,
+        arrowStyle: window.CalloutCore.isNoLeaderShape(cst.shape) ? 'none' : calloutArrowStyle, arrowSize: calloutArrowSize,
         leaderStyle: calloutLeaderStyle, leaderShape: calloutLeaderShape };
       drawOverlay();
     } else if (drag.kind === 'line') {
@@ -9896,7 +9901,7 @@ async function calloutStylesFlow() {
         pushHistory();
         sel.styleName = st.name; sel.color = st.color; if (sel.borderColor !== 'none') sel.borderColor = st.color; sel.fill = st.fill;
         sel.cloud = st.cloud; sel.dashed = st.dashed; sel.shape = st.shape; sel.borderStyle = st.borderStyle; sel.lineWidthMul = st.lineWidthMul; sel.textColor = st.textColor;
-        sel.arrowStyle = calloutArrowStyle; sel.arrowSize = calloutArrowSize;
+        sel.arrowStyle = window.CalloutCore.isNoLeaderShape(st.shape) ? 'none' : calloutArrowStyle; sel.arrowSize = calloutArrowSize;
         sel.leaderStyle = calloutLeaderStyle; sel.leaderShape = calloutLeaderShape;
         drawOverlay(); updateProps();
         status('已套用標註樣式：' + st.name);
