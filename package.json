@@ -1,7 +1,7 @@
 {
   "name": "pwd-editor",
-  "version": "12.10.50",
-  "description": "PWD-Editor（PingtungWanDan PDF Editor）— 免費開源繁中 PDF 編輯器 v12.10.50（Tauri Rust 後端正式版，Electron 僅開發/測試備援未對外發版；內建 llama.cpp 本機 LLM）",
+  "version": "12.10.51",
+  "description": "PWD-Editor（PingtungWanDan PDF Editor）— 免費開源繁中 PDF 編輯器 v12.10.51（Tauri Rust 後端正式版，Electron 僅開發/測試備援未對外發版；內建 llama.cpp 本機 LLM）",
   "main": "src/main.js",
   "author": "Muse",
   "license": "MIT",
