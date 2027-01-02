@@ -90,7 +90,7 @@ check('偏好套用寫回欄位格式化＋記住設定 clamp（v8）',
   v8.includes('clampLineWidth(v)') &&
   v8.includes("s.key === 'defaultLineWidth'"));
 check('內容樹欄位初始值格式化（v8-sh-lw）',
-  v8.includes('formatDecimal(\n        existing.lineWidth'));
+  /formatDecimal\(\s*existing\.lineWidth/.test(v8));
 check('圖片編輯器粗細滑桿/數值同步格式化',
   ie.includes('formatDecimal(el(\'ie-brush-size\').value)') &&
   ie.includes('formatDecimal(Math.min(120, lineWidthVal()))'));
