@@ -94,18 +94,65 @@
     var d = dec == null ? 1 : Math.max(0, Math.min(4, dec));
     return Number(v).toFixed(d);
   }
+  /* #539 標示文字跟介面語言走（繁中/英文/俄文）；數字與單位不變 */
+  var LABEL_WORDS = {
+    'zh-Hant': { dist: '距離', perim: '周長', area: '面積', radius: '半徑',
+      diameter: '直徑', angle: '角度', horizontal: '水平', vertical: '垂直', snap: '吸附' },
+    en: { dist: 'Distance', perim: 'Perimeter', area: 'Area', radius: 'Radius',
+      diameter: 'Diameter', angle: 'Angle', horizontal: 'Horizontal', vertical: 'Vertical', snap: 'Snap' },
+    ru: { dist: 'Расстояние', perim: 'Периметр', area: 'Площадь', radius: 'Радиус',
+      diameter: 'Диаметр', angle: 'Угол', horizontal: 'Горизонталь', vertical: 'Вертикаль', snap: 'Привязка' }
+  };
+  function normalizeLocale(locale) {
+    var l = String(locale || '');
+    if (/^en/i.test(l)) return 'en';
+    if (/^ru/i.test(l)) return 'ru';
+    return 'zh-Hant';
+  }
+  function words(locale) { return LABEL_WORDS[normalizeLocale(locale)]; }
   /* 測量標記文字（頁面上與結果視窗共用同一份，單位/比例一致） */
-  function label(kind, points, mmPerPt, unit, dec) {
-    var u = normalizeUnit(unit), ul = unitLabel(u);
+  function label(kind, points, mmPerPt, unit, dec, locale) {
+    var u = normalizeUnit(unit), ul = unitLabel(u), w = words(locale);
     var raw = rawValue(kind, points);
-    if (kind === 'measureAngle') return '角度 ' + fmt(raw.angle, dec) + '°';
+    if (kind === 'measureAngle') return w.angle + ' ' + fmt(raw.angle, dec) + '°';
     if (kind === 'measureRadius')
-      return '半徑 ' + fmt(convert(raw.pt, mmPerPt, u), dec) +
-        ' / 直徑 ' + fmt(convert(raw.diameterPt, mmPerPt, u), dec) + ' ' + ul;
+      return w.radius + ' ' + fmt(convert(raw.pt, mmPerPt, u), dec) +
+        ' / ' + w.diameter + ' ' + fmt(convert(raw.diameterPt, mmPerPt, u), dec) + ' ' + ul;
     if (kind === 'measureArea')
-      return '面積 ' + fmt(convert(raw.pt, mmPerPt, u, true), dec) + ' ' + ul + '²';
-    return (kind === 'measurePerim' ? '周長 ' : '距離 ') +
+      return w.area + ' ' + fmt(convert(raw.pt, mmPerPt, u, true), dec) + ' ' + ul + '²';
+    return (kind === 'measurePerim' ? w.perim : w.dist) + ' ' +
       fmt(convert(raw.pt, mmPerPt, u), dec) + ' ' + ul;
+  }
+  /* 已建立標示切語言：只換已知測量詞，數字/單位/使用者自訂文字不動。
+     非測量格式（使用者改過文字）原樣回傳，不覆寫。 */
+  function relocalizeLabel(text, kind, locale) {
+    var t = String(text == null ? '' : text), w = words(locale);
+    var all = [];
+    Object.keys(LABEL_WORDS).forEach(function (loc) {
+      ['dist', 'perim', 'area', 'radius', 'diameter', 'angle'].forEach(function (k) {
+        all.push([LABEL_WORDS[loc][k], k]);
+      });
+    });
+    all.sort(function (a, b) { return b[0].length - a[0].length; });
+    var hit = false, out = t;
+    all.forEach(function (pair) {
+      var idx = out.indexOf(pair[0]);
+      if (idx >= 0 && (idx === 0 || out.slice(0, idx).endsWith('/ '))) {
+        out = out.slice(0, idx) + w[pair[1]] + out.slice(idx + pair[0].length);
+        hit = true;
+      }
+    });
+    return hit ? out : t;
+  }
+  function snapLabel(angle, locale) {
+    var w = words(locale);
+    return angle === 0 ? w.horizontal + ' 0°' : angle === 90 ? w.vertical + ' 90°'
+      : w.snap + (normalizeLocale(locale) === 'zh-Hant' ? '：' : ': ') + angle + '°';
+  }
+  /* #539 標示文字底色：'transparent' 或 #rrggbb；未設定預設白底（舊行為） */
+  function normalizeLabelBg(bg) {
+    if (bg === 'transparent' || bg === 'none') return 'transparent';
+    return /^#[0-9a-f]{6}$/i.test(bg || '') ? String(bg).toLowerCase() : '#ffffff';
   }
 
   /* Shift 拉線吸附：線段 origin→point 吸附最近的 0°/45°/90°…（含反向同組），
@@ -207,7 +254,10 @@
     knownToMmPerPt: knownToMmPerPt, directToMmPerPt: directToMmPerPt,
     mmPerPtToUnit: mmPerPtToUnit, convert: convert,
     rawValue: rawValue, calibrationPt: calibrationPt,
-    fmt: fmt, label: label, snapPoint: snapPoint,
+    fmt: fmt, label: label, relocalizeLabel: relocalizeLabel,
+    snapLabel: snapLabel, normalizeLocale: normalizeLocale,
+    normalizeLabelBg: normalizeLabelBg, LABEL_WORDS: LABEL_WORDS,
+    snapPoint: snapPoint,
     pickAxis: pickAxis, createDragLock: createDragLock, dragLockDelta: dragLockDelta
   };
 });

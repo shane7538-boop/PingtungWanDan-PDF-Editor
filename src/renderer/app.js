@@ -3261,8 +3261,11 @@ function drawSecondPageAnns(pg, vs, cssW, cssH, dpr) {
           ? a.points[1][1] : a.points.reduce((sum, q) => sum + q[1], 0) / a.points.length;
         ctx.font = '11px "Noto Sans TC", sans-serif';
         const tw = ctx.measureText(a.text).width;
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(X(lx) - 2, Y(ly + 14) - 11, tw + 4, 14);
+        const lbg = MC().normalizeLabelBg(a.labelBg);
+        if (lbg !== 'transparent') {
+          ctx.fillStyle = lbg;
+          ctx.fillRect(X(lx) - 2, Y(ly + 14) - 11, tw + 4, 14);
+        }
         ctx.fillStyle = a.color || '#c62828';
         ctx.fillText(a.text, X(lx), Y(ly + 14));
       }
@@ -4381,7 +4384,8 @@ function drawAnn(ctx, a) {
           ? a.points[1][0] : a.points.reduce((s, q) => s + q[0], 0) / a.points.length;
         const ly = a.measureKind === 'measureAngle' && a.points.length >= 2
           ? a.points[1][1] : a.points.reduce((s, q) => s + q[1], 0) / a.points.length;
-        textAt(a.text, lx, ly + 14, 11, a.color || '#c62828', 0, { bg: '#ffffff' });
+        textAt(a.text, lx, ly + 14, 11, a.color || '#c62828', 0,
+          { bg: MC().normalizeLabelBg(a.labelBg) });
       }
       /* #476 Shift 吸附小標籤（僅草稿，存檔標記不帶） */
       if (a.snapLabel && a.snapAt)
@@ -5748,7 +5752,15 @@ function updateProps() {
           '</select>') +
         prow('顯示文字', chk('prop-bc-show', '顯示', a.showText !== false)) : '') +
     (a.type === 'measure' && a.points && a.points.length > 2
-      ? prow('封閉區域', chk('prop-measure-closed', '封閉', a.closed)) : '');
+      ? prow('封閉區域', chk('prop-measure-closed', '封閉', a.closed)) : '') +
+    /* #539 標示文字底色：可選顏色或透明底色 */
+    (a.type === 'measure'
+      ? prow('文字底色', '<div class="props-two props-bgrow">' +
+          '<input id="prop-measure-bg" type="color" value="' +
+          (/^#[0-9a-f]{6}$/i.test(a.labelBg || '') ? a.labelBg : '#ffffff') + '">' +
+          '<button id="prop-measure-bg-clear" type="button" title="透明底色（無底色）">' +
+          (a.labelBg === 'transparent' ? '目前：透明' : '透明底色') + '</button></div>')
+      : '');
   const fieldRows = !isField ? '' :
     prow('名稱', '<input id="prop-fname" type="text" value="' + escapeAttr(a.name) + '">') +
     prow('類型', '<span class="props-val">' + esc(a.fieldType || 'text') + '</span>') +
@@ -5970,6 +5982,8 @@ function updateProps() {
       a.url = ''; if ($('#prop-url')) $('#prop-url').value = '';
     }
     if ($('#prop-measure-closed')) a.closed = $('#prop-measure-closed').checked;
+    if (e && e.target && e.target.id === 'prop-measure-bg')
+      a.labelBg = e.target.value;
     if (a.type === 'barcode' && $('#prop-bc-format')) {
       a.showText = $('#prop-bc-show').checked;
       try {
@@ -6078,6 +6092,13 @@ function updateProps() {
     if (teEd3 && teEd3.draftAnn && teEd3.draftAnn.id === a.id && teEd3.syncFromDraft)
       teEd3.syncFromDraft({ target: { id: 'prop-bg-clear' } });
     updateProps(); });
+  if ($('#prop-measure-bg-clear'))
+    $('#prop-measure-bg-clear').addEventListener('click', () => {
+      pushHistory(); a.labelBg = 'transparent';
+      drawOverlay(); buildAnnotList();
+      if (viewMode !== 'single') renderSecondPage();
+      updateProps();
+    });
   if ($('#prop-flip')) $('#prop-flip').addEventListener('click', () => {
     pushHistory();
     const b = annBBox(a), cx = b.x + b.w / 2;
@@ -6882,11 +6903,30 @@ function effectiveMmPerPt(pageIdx) {
   }
   return { mmPerPt: MC().ACTUAL_MM_PER_PT, scope: 'actual' };
 }
+function uiLocale() {
+  return window.I18n && window.I18n.get ? window.I18n.get() : 'zh-Hant';
+}
 function measureLabel(kind, points, pageIdx, unit) {
   const eff = effectiveMmPerPt(pageIdx == null ? current : pageIdx);
   return MC().label(kind, points, eff.mmPerPt, unit || measureUnitPref(),
-    measureDecimals());
+    measureDecimals(), uiLocale());
 }
+/* #539 切介面語言：已建立測量標示即時換語言，數字不變、自訂文字不覆寫 */
+window.__relocalizeMeasureLabels = function () {
+  let changed = false;
+  (docs || []).forEach(d => (d.pages || []).forEach(pg =>
+    (pg.anns || []).forEach(a => {
+      if (a.type !== 'measure' || !a.text) return;
+      const next = MC().relocalizeLabel(a.text, a.measureKind, uiLocale());
+      if (next !== a.text) { a.text = next; changed = true; }
+    })));
+  if (changed) {
+    drawOverlay(); buildAnnotList();
+    if (viewMode !== 'single') renderSecondPage();
+    if (window.refreshScrollAnns) window.refreshScrollAnns();
+  }
+  return changed;
+};
 function measureUnitOptions(selected) {
   return MC().UNITS.map(u => '<option value="' + u + '"' +
     (u === selected ? ' selected' : '') + '>' + MC().unitLabel(u) +
@@ -6906,10 +6946,7 @@ function trimNum(v) {
   return String(Math.round(v * 10000) / 10000);
 }
 /* Shift 拉線吸附小標籤文字 */
-function snapLabelText(angle) {
-  return angle === 0 ? '水平 0°' : angle === 90 ? '垂直 90°'
-    : '吸附：' + angle + '°';
-}
+function snapLabelText(angle) { return MC().snapLabel(angle, uiLocale()); }
 /* 多點測量游標預覽點：按 Shift 時吸附上一點→游標的線段（落點同路徑） */
 function polyPreviewPoint(px, py, shift) {
   if (shift && polyPoints && polyPoints.kind.startsWith('measure') &&
@@ -7160,7 +7197,7 @@ async function finishPoly() {
     lastMeasure = { kind, points, pageIdx, doc: docs[activeDoc] };
     const res = await showMeasureResult(kind, points, pageIdx);
     if (res) addAnn({ type: 'measure', measureKind: kind, points,
-      closed: kind === 'measureArea' || kind === 'measurePerim', text: res.label, color: o.color, lineWidth: o.lineWidth }, pageIdx);
+      closed: kind === 'measureArea' || kind === 'measurePerim', text: res.label, labelBg: '#ffffff', color: o.color, lineWidth: o.lineWidth }, pageIdx);
     clearDraft();
   }
 }
