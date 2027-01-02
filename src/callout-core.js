@@ -96,8 +96,50 @@
     var st = a.styleName ? styleByName(a.styleName) : null;
     return (st && st.shape) || 'rect';
   }
-  function hasLeader(a) {
-    return !!(a && a.type === 'callout' && !isNoLeaderShape(shapeOfAnn(a)));
+  /* 指示器：無/箭頭/尖尾/小圓尾，使用者可逐顆切換（ann.indicator）。
+     未設定時依形狀預設：漫畫尖尾、思考小圓尾、爆炸/雲朵無、其餘箭頭，
+     舊標註開啟維持原樣。 */
+  var INDICATORS = [
+    { value: 'none', label: '無', hint: '只有文字框' },
+    { value: 'arrow', label: '箭頭', hint: '引線＋箭頭頭' },
+    { value: 'tail', label: '尖尾', hint: '本體一體尖尾，拖尖端改方向長短' },
+    { value: 'circles', label: '小圓尾', hint: '思考泡泡遞減小圓' }
+  ];
+  function defaultIndicator(shape) {
+    if (shape === 'speech') return 'tail';
+    if (shape === 'thought') return 'circles';
+    if (shape === 'shout' || shape === 'cloud') return 'none';
+    return 'arrow';
+  }
+  function indicatorOf(a) {
+    if (typeof a === 'string') return defaultIndicator(a);
+    if (a && INDICATORS.some(function (x) { return x.value === a.indicator; }))
+      return a.indicator;
+    return defaultIndicator(shapeOfAnn(a));
+  }
+  function hasLeader(a) { return indicatorOf(a) === 'arrow'; }
+  function hasTip(a) { return indicatorOf(a) !== 'none'; }
+  /* 尖尾三角形（非漫畫形狀用）：基部落在最靠近尖端的邊上，
+     先畫三角形再畫本體，基部被本體蓋住、兩側連著不斷開。 */
+  function tailTriangle(box, tip) {
+    var T = clampSpeechTip(box.x, box.y, box.w, box.h, tip);
+    var nx = Math.max(box.x, Math.min(box.x + box.w, T[0]));
+    var ny = Math.max(box.y, Math.min(box.y + box.h, T[1]));
+    var dx = T[0] - nx, dy = T[1] - ny, d = Math.hypot(dx, dy) || 1;
+    var ux = -dy / d, uy = dx / d;
+    var half = Math.max(7, Math.min(20, Math.min(box.w, box.h) * 0.14));
+    return [[nx + ux * half, ny + uy * half], T,
+      [nx - ux * half, ny - uy * half]];
+  }
+  /* 小圓尾：框邊往目標遞減三圓 */
+  function circleTail(box, tip) {
+    var T = tip && isFinite(tip[0]) ? tip
+      : [box.x + box.w * 0.3, box.y + box.h + 30];
+    var nx = Math.max(box.x, Math.min(box.x + box.w, T[0]));
+    var ny = Math.max(box.y, Math.min(box.y + box.h, T[1]));
+    return [[0.30, 9], [0.62, 6], [0.88, 3.5]].map(function (c) {
+      return { x: nx + (T[0] - nx) * c[0], y: ny + (T[1] - ny) * c[0], r: c[1] };
+    });
   }
   var SPEECH_MIN_TAIL = 16;
   function speechBodyVertices(x, y, w, h) {
@@ -241,10 +283,7 @@
     return 'rect';
   }
   /* #545 爆炸形/雲形泡泡不要引線箭頭（漫畫框尖尾一體成形亦然） */
-  function hasLeader(aOrShape) {
-    var sh = typeof aOrShape === 'string' ? aOrShape : resolveShape(aOrShape);
-    return !isNoLeaderShape(sh);
-  }
+  function hasLeader(aOrShape) { return indicatorOf(aOrShape) === 'arrow'; }
   function wrapShapeLines(text, size, maxWidth, measure) {
     var lines = [];
     String(text || '').split('\n').forEach(function (para) {
@@ -377,7 +416,7 @@
   }
   function bbox(a) {
     var x0 = a.x, y0 = a.y, x1 = a.x + (a.w || 0), y1 = a.y + (a.h || 0);
-    if (a.points && a.points[0] && hasLeader(a)) {
+    if (a.points && a.points[0] && hasTip(a)) {
       x0 = Math.min(x0, a.points[0][0]); y0 = Math.min(y0, a.points[0][1]);
       x1 = Math.max(x1, a.points[0][0]); y1 = Math.max(y1, a.points[0][1]);
     }
@@ -387,11 +426,11 @@
   function hitPart(a, px, py, tol) {
     if (!a || a.x == null || a.y == null) return null;
     var t = Math.max(2, tol || 6);
-    var tip = hasLeader(a) ? a.points && a.points[0] : null;
+    var tip = hasTip(a) ? a.points && a.points[0] : null;
     if (tip && Math.hypot(tip[0] - px, tip[1] - py) <= t + 4) return 'tip';
     if (px >= a.x - 3 && px <= a.x + (a.w || 0) + 3 &&
         py >= a.y - 3 && py <= a.y + (a.h || 0) + 3) return 'box';
-    if (tip) {
+    if (tip && indicatorOf(a) === 'arrow') {
       var lp = leaderPoints(tip, a, a.leaderShape);
       for (var i = 1; i < lp.length; i++) {
         if (distToSeg(px, py, lp[i - 1][0], lp[i - 1][1],
@@ -587,7 +626,9 @@
     hasLeader: hasLeader, speechPoints: speechPoints,
     clampSpeechTip: clampSpeechTip, speechTextBox: speechTextBox,
     shapeTextRect: shapeTextRect, shapeTextLayout: shapeTextLayout,
-    resolveShape: resolveShape, hasLeader: hasLeader,
+    resolveShape: resolveShape, hasLeader: hasLeader, INDICATORS: INDICATORS,
+    indicatorOf: indicatorOf, defaultIndicator: defaultIndicator, hasTip: hasTip,
+    tailTriangle: tailTriangle, circleTail: circleTail,
     bbox: bbox, hitPart: hitPart, moveBox: moveBox, moveTip: moveTip,
     distToSeg: distToSeg,
     cloudPoints: cloudPoints, shapePoints: shapePoints, thumbnailSvg: thumbnailSvg, leaderPoints: leaderPoints,

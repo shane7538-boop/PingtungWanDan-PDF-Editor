@@ -153,7 +153,7 @@
   var CALLOUT_FIELDS = ['text', 'x', 'y', 'w', 'h', 'points', 'size',
     'color', 'borderColor', 'fill', 'bg', 'cloud', 'dashed', 'shape',
     'borderStyle', 'lineWidthMul', 'textColor', 'styleName', 'lineWidth',
-    'arrowStyle', 'arrowSize', 'leaderStyle', 'leaderShape', 'opacity',
+    'arrowStyle', 'arrowSize', 'leaderStyle', 'leaderShape', 'indicator', 'opacity',
     'bold', 'italic', 'underline', 'align', 'lineSpacing', 'lineHeight',
     'fontFamily', 'blendMode'];
   function serializeCallout(ann) {
@@ -825,7 +825,8 @@
           : (cst2 && cst2.shape) || 'rect');
         /* #510 漫畫對話框尖尾一體成形，不匯出獨立引線/箭頭 */
         var isSpeech2 = annShape0 === 'speech';
-        if (!(CC && CC.isNoLeaderShape && CC.isNoLeaderShape(annShape0)) && tp && CC) {
+        var ind2 = CC && CC.indicatorOf ? CC.indicatorOf(ann) : 'arrow';
+        if (ind2 === 'arrow' && tp && CC) {
           var lp = CC.leaderPoints(tp, ann, ann.leaderShape);
           var leaderStyle = CC.normalizeLeaderStyle
             ? CC.normalizeLeaderStyle(ann.leaderStyle) : 'solid';
@@ -894,8 +895,31 @@
             drawCalloutHead(page, PDFLib, lp[lp.length-1], ang2, 'solid',
               head, color, op, ann, lw);
           }
-        } else if (!(CC && CC.isNoLeaderShape && CC.isNoLeaderShape(annShape0)) && tp) {
+        } else if (ind2 === 'arrow' && tp) {
           page.drawLine({ start: { x: tp[0], y: tp[1] }, end: { x: ann.x, y: ann.y + ann.h / 2 }, thickness: lw, color: color, opacity: op });
+        }
+        /* 指示器尖尾/小圓尾匯出（漫畫形狀尖尾一體成形在 shapePoints） */
+        if (CC && tp && ind2 === 'tail' && annShape0 !== 'speech' && CC.tailTriangle) {
+          var tri = CC.tailTriangle(ann, tp);
+          var triPath = tri.map(function (q, i) {
+            return (i ? 'L' : 'M') + ' ' + q[0].toFixed(1) + ' ' + (-q[1]).toFixed(1);
+          }).join(' ') + ' Z';
+          var triFill = ann.bg === 'transparent' ? null
+            : (ann.bg || ann.fill || (cst2 && cst2.fill) || '#ffffff');
+          page.drawSvgPath(triPath, { x: 0, y: 0,
+            color: triFill ? hexToRgb(PDFLib, triFill) : undefined,
+            borderColor: ann.borderColor === 'none' ? undefined : color,
+            borderWidth: ann.borderColor === 'none' ? 0 : lw,
+            opacity: triFill ? 0.85 * op : 0, borderOpacity: op });
+        }
+        if (CC && tp && ind2 === 'circles' && CC.circleTail) {
+          CC.circleTail(ann, tp).forEach(function (c) {
+            page.drawEllipse({ x: c.x, y: c.y, xScale: c.r, yScale: c.r,
+              color: PDFLib.rgb(1, 1, 1),
+              borderColor: ann.borderColor === 'none' ? undefined : color,
+              borderWidth: ann.borderColor === 'none' ? 0 : lw,
+              opacity: op, borderOpacity: op });
+          });
         }
         var calloutFill = ann.bg === 'transparent' ? null
           : (ann.bg || ann.fill || (cst2 && cst2.fill) || null);
@@ -911,7 +935,8 @@
         var annBorderStyle = ann.borderStyle || (annStyle && annStyle.borderStyle);
         var annLineWidthMul = ann.lineWidthMul || (annStyle && annStyle.lineWidthMul) || 1;
         if (CC && CC.shapePoints && (annShape !== 'rect' || annBorderStyle === 'double')) {
-          var pts = CC.shapePoints(ann.x, ann.y, ann.w, ann.h, annShape, tp);
+          var pts = CC.shapePoints(ann.x, ann.y, ann.w, ann.h, annShape,
+            ind2 === 'tail' ? tp : null);
           var path = pts.map(function (q, i) {
             return (i ? 'L' : 'M') + ' ' + q[0].toFixed(1) + ' ' + (-q[1]).toFixed(1);
           }).join(' ') + ' Z';
