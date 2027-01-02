@@ -192,7 +192,8 @@ app.whenReady().then(async () => {
   /* 2) Google 不被擋（模型仍未啟動） */
   await closeMm();
   await sleep(300);
-  await click('input[name="ai-translate-engine"][value="google"]');
+  await click('#ai-translate-engine-btn');
+  await click('#ai-tab-summary [data-translate-engine-option="google"]');
   await click('#ai-paste-run');
   check('Google 翻譯不需本機模型、正常完成', await waitFor(
     `document.querySelector('#ai-result').value.includes('Google譯文')`),
@@ -202,7 +203,8 @@ app.whenReady().then(async () => {
 JSON.stringify(m));
 
   /* 3) Bing 不被擋 */
-  await click('input[name="ai-translate-engine"][value="bing"]');
+  await click('#ai-translate-engine-btn');
+  await click('#ai-tab-summary [data-translate-engine-option="bing"]');
   await click('#ai-paste-run');
   check('Bing 翻譯不需本機模型、正常完成', await waitFor(
     `document.querySelector('#ai-result').value.includes('Bing譯文')`),
@@ -213,7 +215,8 @@ JSON.stringify(m));
   /* 4) 已啟動（mock 使用中）：AI 翻譯正常 */
   inference = { running: true, kind: 'llama',
     model: 'model-a.gguf', port: 8080 };
-  await click('input[name="ai-translate-engine"][value="ai"]');
+  await click('#ai-translate-engine-btn');
+  await click('#ai-tab-summary [data-translate-engine-option="ai"]');
   await click('#ai-paste-run');
   check('模型使用中 AI 翻譯正常完成', await waitFor(
     `document.querySelector('#ai-result').value.includes('AI譯文')`),
@@ -245,7 +248,8 @@ JSON.stringify(m));
   await waitFor('window.AppBridge.pages.length===1');
   await sleep(500);
   await click('[data-ai-tab="translate"]');
-  await click('input[name="ai-tr-translate-engine"][value="ai"]');
+  await click('#ai-tr-translate-engine-btn');
+  await click('#ai-tab-translate [data-translate-engine-option="ai"]');
   const llmBefore = llmCalls;
   await click('#ai-tr-plan');
   check('翻譯取代未啟動跳出「我的模型」', await waitFor(
@@ -260,7 +264,8 @@ JSON.stringify(m));
   /* 7) 翻譯取代 Google 不被擋 */
   await closeMm();
   await sleep(300);
-  await click('input[name="ai-tr-translate-engine"][value="google"]');
+  await click('#ai-tr-translate-engine-btn');
+  await click('#ai-tab-translate [data-translate-engine-option="google"]');
   await click('#ai-tr-plan');
   check('翻譯取代 Google 正常產生預覽', await waitFor(
     `document.querySelectorAll('.ai-tr-pick').length > 0 &&
@@ -271,7 +276,8 @@ JSON.stringify(m));
   /* 8) 翻譯取代模型使用中正常 */
   inference = { running: true, kind: 'llama',
     model: 'model-a.gguf', port: 8080 };
-  await click('input[name="ai-tr-translate-engine"][value="ai"]');
+  await click('#ai-tr-translate-engine-btn');
+  await click('#ai-tab-translate [data-translate-engine-option="ai"]');
   await click('#ai-tr-plan');
   check('翻譯取代模型使用中正常產生預覽', await waitFor(
     `document.querySelectorAll('.ai-tr-pick').length > 0 &&

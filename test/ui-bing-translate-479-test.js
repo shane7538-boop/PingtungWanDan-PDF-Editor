@@ -119,14 +119,17 @@ app.whenReady().then(async () => {
   await click('#ai-dock-max');
   await click('[data-ai-tab="summary"]');
   /* 選 Bing：兩處同步、隱私/非官方提示、金鑰欄位出現 */
+  await click('#ai-translate-engine-btn');
   check('點選 Bing 翻譯', await click(
-    'input[name="ai-translate-engine"][value="bing"]'));
+    '#ai-tab-summary [data-translate-engine-option="bing"]'));
   await sleep(400);
   let m = await ev(`(() => ({
     b: document.querySelector(
-      'input[name="ai-translate-engine"][value="bing"]').checked,
+      '#ai-tab-summary [data-translate-engine-option="bing"]')
+      .getAttribute('aria-checked') === 'true',
     trb: document.querySelector(
-      'input[name="ai-tr-translate-engine"][value="bing"]').checked,
+      '#ai-tab-translate [data-translate-engine-option="bing"]')
+      .getAttribute('aria-checked') === 'true',
     note: !document.querySelector('#ai-bing-note').hidden,
     noteText: document.querySelector('#ai-bing-note').textContent,
     trnote: !document.querySelector('#ai-tr-bing-note').hidden,
@@ -186,7 +189,8 @@ app.whenReady().then(async () => {
   await waitFor('window.AppBridge.pages.length===2');
   await sleep(500);
   await click('[data-ai-tab="translate"]');
-  await click('input[name="ai-tr-translate-engine"][value="google"]');
+  await click('#ai-tr-translate-engine-btn');
+  await click('#ai-tab-translate [data-translate-engine-option="google"]');
   await sleep(300);
   await ev(`document.querySelector('#ai-tr-scope').value='doc'`);
   await click('#ai-tr-plan');
@@ -210,7 +214,8 @@ app.whenReady().then(async () => {
     'warningCalls=' + warningCalls +
     ' googleCalls=' + googleCalls.length);
   /* 切 Bing 當備援，按「重試失敗段」只重跑失敗段 */
-  await click('input[name="ai-tr-translate-engine"][value="bing"]');
+  await click('#ai-tr-translate-engine-btn');
+  await click('#ai-tab-translate [data-translate-engine-option="bing"]');
   await sleep(300);
   const bingBefore = bingCalls.length;
   await click('#ai-tr-retry-failed');

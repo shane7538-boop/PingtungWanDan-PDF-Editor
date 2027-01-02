@@ -229,8 +229,9 @@ function segments(content) {
     ie.includes('clampLineWidth(v, 300, 6)'));
   const v8 = read('src/renderer/v8.js');
   check('入口 v8-sh-lw step=0.1', v8.includes('id="v8-sh-lw" type="number" step="0.1" min="0.1"'));
-  check('偏好套用同步滑桿/格式列', v8.includes("setVal('#opt-linewidth-range', p.defaultLineWidth)") &&
-    v8.includes("setVal('#fmt-linewidth', p.defaultLineWidth)"));
+  check('偏好套用同步滑桿/格式列', v8.includes("setVal('#opt-linewidth-range', dlwFmt)") &&
+    v8.includes("setVal('#fmt-linewidth', dlwFmt)") &&
+    v8.includes('formatDecimal(p.defaultLineWidth)'));
   const pref = V8.PREF_CATEGORIES.flatMap(c => c.settings)
     .find(s => s.key === 'defaultLineWidth');
   check('偏好中心預設線寬 min/max/step', pref.min === 0.1 && pref.max === 60 && pref.step === 0.1,

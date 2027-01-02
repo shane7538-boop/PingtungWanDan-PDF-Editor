@@ -478,8 +478,9 @@
     if (ocrState.worker) { try { await ocrState.worker.terminate(); } catch (e) {} ocrState.worker = null; ocrState.mode = null; }
     try {
       var status = await invoke('ocr_status');
-      if (status && status.cli && status.hasChiTra && status.hasEng) {
-        ocrState.mode = 'cli';
+      if (status && status.cli && langs.every(function (l) {
+            return (status.langs || []).indexOf(l) >= 0; })) {
+        ocrState.mode = 'cli'; ocrState.lang = langs.join('+');
         return true;
       }
     } catch (e) { /* 改走內建 WASM */ }
@@ -487,7 +488,10 @@
       await loadScriptOnce('node_modules/tesseract.js/dist/tesseract.min.js');
       var Tesseract = window.Tesseract;
       if (!Tesseract) throw new Error('OCR 元件載入失敗');
-      ocrState.worker = await Tesseract.createWorker(langs, 1, {
+      var bundled = langs.filter(function (l) { return l === 'chi_tra' || l === 'eng'; });
+      ocrState.langFallback = bundled.length !== langs.length
+        ? '所選語言未內建，已改用繁中+英文（安裝系統 Tesseract 語言包可辨識該語言）' : '';
+      ocrState.worker = await Tesseract.createWorker(bundled.length ? bundled : ['chi_tra', 'eng'], 1, {
         workerPath: assetUrl('node_modules/tesseract.js/dist/worker.min.js'),
         corePath: assetUrl('node_modules/tesseract.js-core'),
         langPath: assetUrl('node_modules/@tesseract.js-data'),
@@ -848,13 +852,25 @@
       return (await convertResultToPdf(r)).bytes;
     },
     ocrStart: function (lang) { return ocrStartImpl(lang); },
-    ocrRecognize: async function (dataUrl) {
+    ocrRecognize: async function (dataUrl, params) {
       if (ocrState.cancelled) throw new Error('已取消');
-      if (!ocrState.mode) await ocrStartImpl();
+      if (!ocrState.mode) await ocrStartImpl(params && params.lang);
       if (ocrState.mode === 'cli') {
         var mime = (String(dataUrl).match(/^data:([^;]+);/) || [])[1] || 'image/png';
         var base64 = String(dataUrl).split(',')[1] || '';
-        return invoke('ocr_recognize_cli', { base64: base64, mime: mime });
+        return invoke('ocr_recognize_cli', { base64: base64, mime: mime,
+          lang: (params && params.lang) || ocrState.lang || null,
+          whitelist: (params && params.whitelist) || null,
+          psm: (params && params.psm) || null });
+      }
+      if (params && ocrState.worker.setParameters) {
+        /* 白名單每次明確設定、空字串清除，避免數學模式後黏住（Egg W 複驗） */
+        try {
+          await ocrState.worker.setParameters({
+            tessedit_char_whitelist: params.whitelist || '',
+            tessedit_pageseg_mode: String(params.psm || 3)
+          });
+        } catch (e) {}
       }
       var result = await ocrState.worker.recognize(
         dataUrl, {}, { text: true, blocks: true });
@@ -862,7 +878,8 @@
       return {
         text: result.data.text || '',
         words: collectOcrWords(result.data),
-        engine: 'wasm'
+        engine: 'wasm',
+        langFallback: ocrState.langFallback || ''
       };
     },
     ocrCancel: async function () {
@@ -958,7 +975,7 @@
     });
     if (!picked) return null;
     if (!opts.noOverwrite) {
-      await invoke('write_file_base64', { path: picked, base64: bytesToBase64(bytes) });
+      await invoke('write_file_base64', { path: picked, base64: bytesToBase64(bytes), cadScript: !!opts.cadScript });
       return picked;
     }
     var protect = {};
@@ -968,7 +985,7 @@
       var cand = numberedPath(picked, n);
       if (protect[normPathKey(cand)]) continue;
       try {
-        await invoke('write_file_base64_no_overwrite', { path: cand, base64: b64 });
+        await invoke('write_file_base64_no_overwrite', { path: cand, base64: b64, cadScript: !!opts.cadScript });
         return cand;
       } catch (e) {
         if (String((e && e.message) || e).indexOf('檔案已存在') >= 0) continue;

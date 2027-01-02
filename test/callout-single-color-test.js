@@ -15,7 +15,7 @@ const i18n = fs.readFileSync(path.join(ROOT, 'src/i18n-core.js'), 'utf8').replac
 
 check('合一顏色選擇附共用說明', app.includes('箭頭、引線與圖框共用同一個顏色'));
 check('標註邊框列只留開關與同色註明、無第二個顏色選擇',
-  app.includes("a.type === 'callout'\n          ? '<span class=\"hint\">與箭頭同色</span>'"));
+  app.includes("isSpeechAnn(a) ? '與尖尾同色' : '與箭頭同色'"));
 check('其他類型仍有邊框色選擇', app.includes('id="prop-border-color"'));
 check('改色時圖框跟主色', app.includes("a.type === 'callout' ? (a.color || '#d32f2f')"));
 check('套用樣式同步邊框色（屬性與樣式庫）',

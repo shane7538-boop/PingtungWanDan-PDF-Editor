@@ -317,7 +317,7 @@ Tauri 架構・部分完成・未搬功能清單見 ENGINE.md，Electron fallbac
 
 【v11.1 本機模型】
 HuggingFace GGUF 搜尋/下載・已完成・v11（進度/取消/續傳/推薦清單）
-llama-server 一鍵取得・已完成・v11.1：官方 llama.cpp b13642 固定版
+llama-server 一鍵取得・已完成・v11.1：官方 llama.cpp b13865 固定版
   下載+SHA-256 驗證+解壓+自動填路徑（Electron/Tauri 同規格）；
   未在真實 Windows 執行驗證，CPU 推論速度依硬體/模型而定
 Ollama pull/run・已完成・v11（保留為替代路徑）
@@ -330,7 +330,7 @@ Ollama pull/run・已完成・v11（保留為替代路徑）
   右鍵選單+偏好設定，立即生效持久化；標籤不截斷/不重疊量測通過
 圖片編輯器箭頭/粗細/填滿・已完成・箭頭 6 形式、粗細滑桿+數值、
   填滿開關/色/透明度；註解形狀填滿寫入內容串流存檔重開驗證
-內建 llama.cpp server・已完成・官方 b13642 隨包散布（MIT，
+內建 llama.cpp server・已完成・官方 b13865 隨包散布（MIT，
   NOTICE 隨附），下載 GGUF 後一鍵啟動、埠佔用自動改埠；
   需 VC++ x64 執行期（未隨附），真 Windows 推論待實機驗證
 Tauri 版全部功能・已完成（附限制）・Office 轉 PDF（LibreOffice

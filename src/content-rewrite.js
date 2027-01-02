@@ -358,21 +358,64 @@
       h: Math.max.apply(null, ys) - Math.min.apply(null, ys) };
   }
 
-  /* opts: { eraseRects:[{x,y,w,h}], imageAdjusts:[{name, orig:{x,y,w,h}, rect:{x,y,w,h}, rotation}] }
+  /* opts: { eraseRects:[{x,y,w,h}], strictEraseRects:[{x,y,w,h}],
+            imageAdjusts:[{name, orig:{x,y,w,h}, rect:{x,y,w,h}, rotation}],
+            removeImages:[{rect:{x,y,w,h}, occurrence}], removeImageState }
      回傳 { content, erasedTextOps, erasedPerRect:[n...],
             remainingPerRect:[n...]（墨跡與該框重疊但未被刪除的運算子數，
             #151 呼叫端據此決定是否仍須畫遮蓋）,
-            imagePlacements:[{name,rect,ctm}], adjustedImages:[name] } */
+            erasedPerStrictRect:[n...], strictPlacements:[{name,rect,ctm}]
+            （放置範圍與嚴格框重疊的圖片/表單物件，呼叫端 fail-closed）、
+            inlineImages:n, imagePlacements:[{name,rect,ctm}],
+            adjustedImages:[name], removedPerImage:[n...] }
+     strictEraseRects（#124 遮蔽）：與一般編輯擦除不同，墨跡只要
+     與遮蔽框實質重疊就整段移除——部分遮蔽、跨欄同行時寧可連
+     同一運算子延伸到框外的字一起移除，也不可留原文在黑框下
+     可選取複製。無墨跡（純空白）運算子不含內容，不必移除。 */
   function rewriteContent(content, opts) {
     opts = opts || {};
     var eraseRects = opts.eraseRects || [];
+    var strictRects = opts.strictEraseRects || [];
     var adjusts = opts.imageAdjusts || [];
+    var removeImages = opts.removeImages || [];
+    /* #498 跨內容串流的同位置圖片序號（第幾張），呼叫端共用 */
+    var removeState = opts.removeImageState || { seen: {} };
+    var removedPerImage = removeImages.map(function () { return 0; });
     var ops = parseOps(content);
     var replacements = [];
     var erasedPerRect = eraseRects.map(function () { return 0; });
     var remainingPerRect = eraseRects.map(function () { return 0; });
-    var placements = [], adjusted = [];
+    var erasedPerStrictRect = strictRects.map(function () { return 0; });
+    var placements = [], adjusted = [], strictPlacements = [];
+    var inlineImages = 0;
     ops.forEach(function (op) {
+      if (op.name === 'BI') {
+        /* inline image 放置範圍與遮蔽框重疊才算嚴格命中 */
+        var irect = placementRect(op.ctm);
+        if (!strictRects.length || strictRects.some(function (sr) {
+          var iinter = rectIntersect(irect, sr);
+          return iinter.w > 0.5 && iinter.h > 0.5;
+        })) inlineImages++;
+      }
+      if (['Tj', 'TJ', "'", '"'].indexOf(op.name) >= 0 && strictRects.length) {
+        var spt = textOrigin(op);
+        var sbbox = op.textBbox || { x: spt[0], y: spt[1], w: 0, h: 0 };
+        var strictBy = -1;
+        if (op.hasInk) {
+          for (var si = 0; si < strictRects.length; si++) {
+            var sinter = rectIntersect(sbbox, strictRects[si]);
+            if (sinter.w > 0.5 && sinter.h > Math.min(2, sbbox.h * 0.2)) {
+              strictBy = si; break;
+            }
+          }
+        }
+        if (strictBy >= 0) {
+          replacements.push({ start: op.start, end: op.end,
+            text: advanceReplacement(op) });
+          erasedPerStrictRect[strictBy]++;
+          return;
+        }
+      }
       if (['Tj', 'TJ', "'", '"'].indexOf(op.name) >= 0 && eraseRects.length) {
         var pt = textOrigin(op);
         var bbox = op.textBbox || { x: pt[0], y: pt[1], w: 0, h: 0 };
@@ -425,6 +468,39 @@
         if (!nameTok) return;
         var rect = placementRect(op.ctm);
         placements.push({ name: nameTok.value, rect: rect, ctm: op.ctm.slice() });
+        /* #124：圖片/表單物件放置範圍與遮蔽框重疊時，物件串流
+           本身（像素/表單內文字）仍在檔案裡，畫黑框遮不住擷取；
+           回報給呼叫端 fail-closed，不在此假裝移除。 */
+        if (strictRects.some(function (sr) {
+          var inter2 = rectIntersect(rect, sr);
+          return inter2.w > 0.5 && inter2.h > 0.5;
+        })) strictPlacements.push({ name: nameTok.value, rect: rect,
+          ctm: op.ctm.slice() });
+        /* #498 真移除被刪除的既有圖片放置：同位置同尺寸重疊
+           圖片以繪製順序第幾張區分（occurrence），只移除該張
+           的 Do，下層圖片自然露出，不再用背景貼片白蓋整塊。
+           找不到（表單物件內）就保留，呼叫端走貼片備援。 */
+        if (removeImages.length) {
+          var rectKey = [rect.x, rect.y, rect.w, rect.h]
+            .map(function (v) { return Math.round(v); }).join(',');
+          var occurrence = removeState.seen[rectKey] || 0;
+          removeState.seen[rectKey] = occurrence + 1;
+          for (var rmi = 0; rmi < removeImages.length; rmi++) {
+            var rm = removeImages[rmi];
+            if (!rm.rect || removedPerImage[rmi]) continue;
+            var sameRect = Math.abs(rect.x - rm.rect.x) <= 2 &&
+              Math.abs(rect.y - rm.rect.y) <= 2 &&
+              Math.abs(rect.w - rm.rect.w) <= 2 &&
+              Math.abs(rect.h - rm.rect.h) <= 2;
+            if (sameRect && (rm.occurrence == null ||
+                rm.occurrence === occurrence)) {
+              replacements.push({ start: op.start, end: op.end,
+                text: '' });
+              removedPerImage[rmi]++;
+              return;
+            }
+          }
+        }
         adjusts.forEach(function (adj) {
           if (adj.name && adj.name !== nameTok.value) return;
           var cx = rect.x + rect.w / 2, cy = rect.y + rect.h / 2;
@@ -484,8 +560,12 @@
       erasedTextOps: erasedPerRect.reduce(function (a, b) { return a + b; }, 0),
       erasedPerRect: erasedPerRect,
       remainingPerRect: remainingPerRect,
+      erasedPerStrictRect: erasedPerStrictRect,
+      strictPlacements: strictPlacements,
+      inlineImages: inlineImages,
       imagePlacements: placements,
-      adjustedImages: adjusted
+      adjustedImages: adjusted,
+      removedPerImage: removedPerImage
     };
   }
 

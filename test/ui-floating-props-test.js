@@ -85,8 +85,8 @@ app.whenReady().then(async () => { const errors=[]; try {
   const afterText = await state();
   ok(!afterText.propsHidden, '點文字物件屬性視窗出現');
   ok(afterText.pos === 'absolute', '屬性視窗浮動定位 absolute（' + afterText.pos + '）');
-  ok(afterText.rightGap === 0 && afterText.topGap === 0,
-    '屬性視窗同位置右側全高 rightGap=' + afterText.rightGap + ' topGap=' + afterText.topGap);
+  ok(afterText.rightGap === 18 && afterText.topGap === 18,
+    '屬性視窗浮動視窗靠右上 rightGap=' + afterText.rightGap + ' topGap=' + afterText.topGap);
   ok(afterText.wrapW === before.wrapW,
     '頁面區寬度不被擠壓 ' + before.wrapW + '→' + afterText.wrapW);
   ok(Math.abs(afterText.sl - before.sl) <= 1 && Math.abs(afterText.st - before.st) <= 1,

@@ -3,10 +3,10 @@ llama-server 來源與授權（本程式內建）
 本目錄的 llama-server.exe 與相依 DLL 來自 llama.cpp 官方
 GitHub Releases，未經修改、僅挑選必要檔案打包：
   來源：https://github.com/ggml-org/llama.cpp
-  版本：b13642（Windows Vulkan x64，含 CPU backend，CPU/GPU 都可用）
-  下載檔：llama-b13642-bin-win-vulkan-x64.zip（31158122 bytes）
-  下載 URL：https://github.com/ggml-org/llama.cpp/releases/download/b13642/llama-b13642-bin-win-vulkan-x64.zip
-  ZIP SHA-256：bc28e0f0d391e16449a807cea6ff3ab49b036aaab85c621f5e629d81a30db3b8
+  版本：b13865（Windows Vulkan x64，含 CPU backend，CPU/GPU 都可用）
+  下載檔：llama-b13865-bin-win-vulkan-x64.zip（31264196 bytes）
+  下載 URL：https://github.com/ggml-org/llama.cpp/releases/download/b13865/llama-b13865-bin-win-vulkan-x64.zip
+  ZIP SHA-256：de6308c8e95f087e4cd9189b1e26eb731738677f6e312f9fbd008eed10121305
   逐檔 SHA-256 見同目錄 manifest.json；
   重新取得/驗證：node scripts/fetch-llama-server.js [--check]
 

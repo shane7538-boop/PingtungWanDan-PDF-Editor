@@ -27,7 +27,7 @@ ipcMain.handle('model-list', async () => ({ dir: '/tmp/models', models: [], reco
 ipcMain.handle('model-status', async () => { if (statusDelay) await new Promise(r => setTimeout(r, statusDelay)); return ({ dir: '/tmp/models',
   inference: { running: false }, llamaServer: { found: true, path: 'llama-server.exe' },
   ollama: { running: false, models: [] },
-  llamaRuntime: { version: 'b13642', installed: true, bundledHasGpu: true,
+  llamaRuntime: { version: 'b13865', installed: true, bundledHasGpu: true,
     vulkan: { installed: true, bundled: true } },
   gpus }); });
 let pass = 0, fail = 0;

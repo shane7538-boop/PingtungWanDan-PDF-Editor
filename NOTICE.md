@@ -12,16 +12,15 @@
 | @signpdf/placeholder-pdf-lib | ^4.1.0 | MIT |
 | @signpdf/signer-p12 | ^4.1.0 | MIT |
 | @signpdf/signpdf | ^4.1.0 | MIT |
-| @tesseract.js-data/chi_tra | ^1.0.0 | MIT |
-| @tesseract.js-data/eng | ^1.0.0 | MIT |
+| @tesseract.js-data/chi_tra | ^1.0.0 | MIT（語言資料模型 Apache-2.0） |
+| @tesseract.js-data/eng | ^1.0.0 | MIT（語言資料模型 Apache-2.0） |
 | jszip | ^3.10.1 | MIT OR GPL-3.0-or-later |
-| mammoth | ^1.8.0 | BSD-2-Clause |
-| node-forge | ^1.4.0 | BSD-3-Clause OR GPL-2.0 |
+| mammoth | ^1.13.1 | BSD-2-Clause |
+| node-forge | ^1.7.0 | BSD-3-Clause OR GPL-2.0 |
 | pdf-lib | ^1.17.1 | MIT |
-| pdfjs-dist | 4.2.67 | Apache-2.0 |
+| pdfjs-dist | 4.10.38 | Apache-2.0 |
 | qrcode-generator | ^2.0.4 | MIT |
 | tesseract.js | ^7.0.0 | Apache-2.0 |
-| xlsx | ^0.18.5 | Apache-2.0 |
 
 ## 開發相依套件（devDependencies）
 
@@ -32,10 +31,10 @@
 
 ## 內建 llama.cpp（v12 起，僅發行 zip 隨附，repo 不含二進位）
 
-- llama.cpp llama-server b13642（Windows CPU x64）：MIT License，
+- llama.cpp llama-server b13865（Windows Vulkan x64，含 CPU backend）：MIT License，
   Copyright (c) 2023-2026 The ggml authors。來源
   https://github.com/ggml-org/llama.cpp ，官方 zip SHA-256
-  fc193cab4a3bc2b927936e15d541736d66e7b29946ce5e64304bf9ea42aaafb6。
+  de6308c8e95f087e4cd9189b1e26eb731738677f6e312f9fbd008eed10121305。
   repo 內以 `node scripts/fetch-llama-server.js` 取得並驗證到
   `vendor/llama.cpp/`（已 gitignore）；發行 zip 內附
   `llama.cpp/NOTICE-llama.cpp.txt`（MIT 全文）與

@@ -10,11 +10,11 @@
  *                                                用本機 zip（離線/CI 快取），仍驗 SHA-256
  *
  * 固定版本與雜湊與 src/model-manager.js 的 LLAMA_RUNTIME 同步
- * （b13642，2026-12-23 實際下載核實：大小與 SHA-256 相符）。
+ * （b13865，2027-01-02 實際下載核實：大小與 SHA-256 相符）。
  * 只保留 llama-server.exe、其 import 相依 DLL、ggml-cpu-* CPU backend、
  * ggml-vulkan.dll GPU backend 與授權檔；其餘工具 exe/dll 不打包。
  * Vulkan 包與 CPU 包核心檔案逐檔相同，只多 ggml-vulkan.dll
- * （8,511,488 bytes，zip 內約 2.5 MB），故單包內建 CPU+GPU，
+ * （8,630,784 bytes，zip 內約 2.5 MB），故單包內建 CPU+GPU，
  * 不必兩份、使用者不用另外下載 GPU 版（#98）。
  * 產出：vendor/llama.cpp/（二進位 + NOTICE-llama.cpp.txt +
  * LICENSE-LLVM-OpenMP + manifest.json 逐檔 SHA-256）。
@@ -31,11 +31,11 @@ const ROOT = path.join(__dirname, '..');
 const VENDOR_DIR = path.join(ROOT, 'vendor', 'llama.cpp');
 
 const RUNTIME = {
-  version: 'b13642',
-  assetName: 'llama-b13642-bin-win-vulkan-x64.zip',
-  url: 'https://github.com/ggml-org/llama.cpp/releases/download/b13642/llama-b13642-bin-win-vulkan-x64.zip',
-  sha256: 'bc28e0f0d391e16449a807cea6ff3ab49b036aaab85c621f5e629d81a30db3b8',
-  sizeBytes: 31158122,
+  version: 'b13865',
+  assetName: 'llama-b13865-bin-win-vulkan-x64.zip',
+  url: 'https://github.com/ggml-org/llama.cpp/releases/download/b13865/llama-b13865-bin-win-vulkan-x64.zip',
+  sha256: 'de6308c8e95f087e4cd9189b1e26eb731738677f6e312f9fbd008eed10121305',
+  sizeBytes: 31264196,
   license: 'MIT',
   source: 'https://github.com/ggml-org/llama.cpp'
 };

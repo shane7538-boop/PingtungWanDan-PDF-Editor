@@ -134,12 +134,13 @@ pub fn read_file_base64(path: String) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub fn write_file_base64(path: String, base64: String) -> Result<String, String> {
+pub fn write_file_base64(path: String, base64: String, cad_script: Option<bool>) -> Result<String, String> {
     util::guard_write_path(&path)?;
-    util::guard_renderer_write_path(&path)?;
     let bytes = STANDARD
         .decode(&base64)
         .map_err(|e| format!("檔案內容解碼失敗：{}", e))?;
+    util::guard_renderer_write_path_cad(&path,
+        if cad_script.unwrap_or(false) { Some(&bytes) } else { None })?;
     if let Some(parent) = Path::new(&path).parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)
@@ -154,13 +155,14 @@ pub fn write_file_base64(path: String, base64: String) -> Result<String, String>
 /// 只建新檔、永不覆寫（圖片轉 CAD 等）：目標已存在就回錯，
 /// 由前端自動改新檔名重試；原圖與任何既有檔案都不會被刪/被蓋。
 #[tauri::command]
-pub fn write_file_base64_no_overwrite(path: String, base64: String) -> Result<String, String> {
+pub fn write_file_base64_no_overwrite(path: String, base64: String, cad_script: Option<bool>) -> Result<String, String> {
     util::guard_write_path(&path)?;
-    util::guard_renderer_write_path(&path)?;
     use std::io::Write;
     let bytes = STANDARD
         .decode(&base64)
         .map_err(|e| format!("檔案內容解碼失敗：{}", e))?;
+    util::guard_renderer_write_path_cad(&path,
+        if cad_script.unwrap_or(false) { Some(&bytes) } else { None })?;
     if let Some(parent) = Path::new(&path).parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)
@@ -446,11 +448,23 @@ pub async fn ocr_status() -> Value {
 }
 
 #[tauri::command]
-pub async fn ocr_recognize_cli(base64: String, mime: String) -> Result<Value, String> {
+pub async fn ocr_recognize_cli(
+    base64: String,
+    mime: String,
+    lang: Option<String>,
+    whitelist: Option<String>,
+    psm: Option<u32>,
+) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let bytes = util::base64_decode(&base64)
             .map_err(|e| format!("圖片內容解碼失敗：{}", e))?;
-        ocr::recognize_cli(&bytes, &mime)
+        ocr::recognize_cli_params(
+            &bytes,
+            &mime,
+            lang.as_deref(),
+            whitelist.as_deref(),
+            psm,
+        )
     })
     .await
     .map_err(|e| format!("OCR 工作失敗：{}", e))?

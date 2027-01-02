@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob:; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:">
-<title>PWD-Editor v12.10.49</title>
+<title>PWD-Editor v12.10.50</title>
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -11,7 +11,7 @@
 
 <header id="ribbon">
   <div id="titlebar">
-    <span id="appicon" title="PWD-Editor v12.10.49"><span id="appname" class="sr">PWD-Editor v12.10.49</span><span class="app-logo" aria-hidden="true"></span></span>
+    <span id="appicon" title="PWD-Editor v12.10.50"><span id="appname" class="sr">PWD-Editor v12.10.50</span><span class="app-logo" aria-hidden="true"></span></span>
     <span id="brand" data-no-i18n><b>PWD-Editor</b></span>
     <div id="quick-access" aria-label="快速存取工具列">
       <button class="qa-btn" data-act="open" title="開啟（Ctrl+O）"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-open"/></svg><span class="sr">開啟</span></button>
@@ -102,9 +102,18 @@
       <div id="side-form" class="side-pane"><p class="hint pad">開啟 PDF 後列出表單欄位。</p></div>
       <div id="side-ocr" class="side-pane">
         <div class="pad">
-          <div class="hint">OCR 結果（繁體中文+英文，離線辨識）。辨識後另存，文字層會寫進 PDF 可搜尋。</div>
-          <textarea id="ocr-text" rows="14" placeholder="尚無 OCR 結果"></textarea>
-          <div class="row"><button id="btn-ocr-copy">複製 OCR 文字</button><button id="btn-ocr-correct">校正低信心字</button></div><div class="hint" id="ocr-meta"></div>
+          <div class="hint">OCR 萬用辨識結果（Rich TextBox，可直接編輯）。低信心字黃底，點字定位原圖；校正後寫回，另存文字層可搜尋。</div>
+          <div class="row wrap ocr-rich-tools">
+            <button id="btn-ocr-font-down" title="縮小字級">A-</button>
+            <button id="btn-ocr-font-up" title="放大字級">A+</button>
+            <button id="btn-ocr-bold" title="粗體">粗體</button>
+            <button id="btn-ocr-copy">複製全部</button>
+            <button id="btn-ocr-search">搜尋</button>
+          </div>
+          <div id="ocr-rich" class="ocr-rich" contenteditable="true" spellcheck="false" aria-label="OCR 辨識結果 Rich TextBox"></div>
+          <textarea id="ocr-text" rows="14" placeholder="尚無 OCR 結果" hidden></textarea>
+          <div class="row wrap"><button id="btn-ocr-apply" class="primary">校正完成，寫回文字層</button><button id="btn-ocr-correct">校正低信心字</button></div>
+          <div class="hint" id="ocr-meta"></div>
         </div>
       </div>
       <div id="side-compare" class="side-pane">
@@ -136,7 +145,7 @@
   <section id="viewer-wrap">
     <div id="welcome">
       <div class="welcome-head"><span class="app-logo app-logo-welcome" aria-hidden="true"></span>
-        <div><h1>PWD-Editor v12.10.49</h1>
+        <div><h1>PWD-Editor v12.10.50</h1>
         <p>完全離線、不需登入。把 PDF 拖到這裡，或從下方開啟/建立。</p></div>
       </div>
       <div class="welcome-actions">
@@ -175,10 +184,12 @@
   </aside>
   <aside id="props" hidden>
     <div id="props-resize" title="拖曳調整寬度"></div>
-    <div id="props-head"><span>屬性</span><span class="props-badge"></span>
+    <div id="props-head"><span class="props-grip" aria-hidden="true">⠿</span><span>屬性</span><span class="props-badge"></span>
+      <button id="props-pin" title="釘選屬性視窗（停靠右側）" aria-pressed="false"><svg class="ic ic-xs" aria-hidden="true"><use href="#i-pin"/></svg></button>
       <button id="props-close" title="關閉屬性窗格"><svg class="ic ic-xs" aria-hidden="true"><use href="#i-close"/></svg></button></div>
     <div id="props-body"><p class="hint">選取一個註解或欄位來編輯屬性。</p></div>
   </aside>
+  <button id="props-tab" hidden title="屬性（滑過或點一下浮出）" aria-label="開啟屬性視窗"><span>屬性</span></button>
 </div>
 
 <footer id="statusbar">
@@ -278,6 +289,7 @@
 <script src="../../node_modules/jszip/dist/jszip.min.js"></script>
 <script src="../../node_modules/qrcode-generator/dist/qrcode.js"></script>
 <script src="../content-rewrite.js"></script>
+<script src="../redact-core.js"></script>
 <script src="../barcode.js"></script>
 <script src="../v8-core.js"></script>
 <script src="../v9-core.js"></script>
@@ -301,11 +313,13 @@
 <script src="../measure-core.js"></script>
 <script src="../callout-core.js"></script>
 <script src="../stamp-core.js"></script>
+<script src="../style-palette-core.js"></script>
 <script src="../search-core.js"></script>
 <script src="../chat-rich-core.js"></script>
 <script src="../core2.js"></script>
 <script src="../core3.js"></script>
 <script src="../v6-core.js"></script>
+<script src="../ocr-core.js"></script>
 <script src="../v7-core.js"></script>
 <script src="../image-core.js"></script>
 <script src="bridge.js"></script>

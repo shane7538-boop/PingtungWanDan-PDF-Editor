@@ -136,8 +136,10 @@ function equipment() {
     if(((x-150)/70)**2+((y-45)/18)**2<1) img.set(x,y,[60,60,160]);
   return img;
 }
-const eq = C.imageToBlockDxf(equipment(), { detail: 35, targetWidthMm: 840, name: 'RK75PE' });
-check('基本形狀為預設方式', eq.stats.mode === 'basic', JSON.stringify(eq.stats.shapes));
+const eq = C.imageToBlockDxf(equipment(), { detail: 35, targetWidthMm: 840, name: 'RK75PE', mode:'basic', kind:'equipment' });
+check('基本形狀只作設備選項', eq.stats.mode === 'basic', JSON.stringify(eq.stats.shapes));
+check('預設正常描線', C.traceImageToBlock(equipment(),{detail:35}).stats.mode==='trace');
+check('通用不套設備範本', C.traceImageToBlock(equipment(),{detail:35,mode:'basic',kind:'general'}).stats.mode==='trace');
 check('基本形狀含矩形部件與底座梯形', eq.stats.shapes.rect >= 1 && eq.stats.shapes.polygon >= 1, JSON.stringify(eq.stats.shapes));
 check('基本形狀含真圓或橢圓', eq.stats.shapes.circle + eq.stats.shapes.ellipse >= 1, JSON.stringify(eq.stats.shapes));
 check('基本形狀圖層分部件', eq.dxf.includes('BLOCK-BODY') && /BLOCK-(PIPE|PART|ROUND)/.test(eq.dxf));
@@ -148,7 +150,7 @@ check('不用歪多邊形湊部件', eq.stats.shapes.polygon <= 1, JSON.stringif
 check('閥門真圓加輻條', eq.stats.shapes.circle >= 2 && eq.stats.shapes.line >= 4, JSON.stringify(eq.stats.shapes));
 check('筒身/杯身橢圓蓋', eq.stats.shapes.ellipse >= 1, JSON.stringify(eq.stats.shapes));
 const eqLabel = C.imageToBlockDxf(equipment(), { detail: 35, targetWidthMm: 840, name: 'EQ2',
-  aiSpec: { detail: 35, labelText: 'RK2' } });
+  mode:'basic',kind:'equipment',aiSpec: { detail: 35, labelText: 'RK2' } });
 check('script 含圖層顏色與 TEXT', eq.script.includes('BLOCK-VALVE') && eq.script.includes('CIRCLE'));
 check('DXF 含 CIRCLE/ELLIPSE/LINE 基本圖元', /CIRCLE|ELLIPSE/.test(eq.dxf));
 check('script 可在 AutoCAD 畫基本形狀', eq.script.includes('-LAYER') && eq.script.includes('PLINE') &&
@@ -159,12 +161,12 @@ const spec2 = C.parseAiAssistSpec({detail:35, parts:[{kind:'body',layer:'BODY'},
 check('AI 規格部件圖層', spec2.parts.body === 'BODY' && spec2.parts.round === 'VALVE');
 let partThrew=false; try{C.parseAiAssistSpec({detail:35,parts:[{kind:'body',layer:'BODY',x:1}]});}catch(e){partThrew=/不得含座標/.test(e.message);}
 check('AI 部件規格含座標拒絕', partThrew);
-const eqAi = C.traceImageToBlock(equipment(), { detail:35, targetWidthMm:840,
+const eqAi = C.traceImageToBlock(equipment(), { detail:35, targetWidthMm:840, mode:'basic', kind:'equipment',
   aiSpec:{detail:35, parts:[{kind:'body',layer:'BODY'}]} });
 check('AI 部件圖層套用主體', eqAi.block.entities.some(e=>e.layer==='BODY'));
-check('UI 基本形狀與 script 輸出選項', app.includes('icb-mode') && app.includes('本地 AI＋AutoCAD script（不簡化，全部部件）') &&
+check('UI 基本形狀與 script 輸出選項', app.includes('icb-mode') && app.includes('本地 AI 基本形狀（選項，示意非精確）') &&
   app.includes('icb-output') && app.includes('r.script'));
-for (const k of ['轉換方式','輸出格式','DXF 圖塊＋AutoCAD script','本地 AI＋AutoCAD script（不簡化，全部部件）','不簡化（全部部件）','本地 AI 輔助'])
+for (const k of ['轉換方式','輸出格式','DXF 圖塊＋AutoCAD script','不簡化（全部部件）','本地 AI 輔助'])
   check('英俄同步 ' + k, !!i18n.DICT.en[k] && !!i18n.DICT.ru[k]);
 
 
@@ -185,21 +187,21 @@ const spec3 = C.parseAiAssistSpec(aiParts);
 check('AI 逐部件規格保留全部部件', spec3.partList.length === 11 && spec3.partList.every(pt=>pt.box) && spec3.noSimplify);
 const badBox = C.parseAiAssistSpec({detail:95,parts:[{kind:'body',shape:'rect',box:[900,900,100,100]}]});
 check('AI 無效 box 丟棄不假造', badBox.partList[0].box === null);
-const fullAi = C.imageToBlockDxf(equipment(), { detail: 95, targetWidthMm: 840, name: 'RK75PE', aiSpec: aiParts });
+const fullAi = C.imageToBlockDxf(equipment(), { detail: 95, targetWidthMm: 840, name: 'RK75PE', mode:'basic', kind:'equipment', aiSpec: aiParts });
 check('本地 AI 部件全畫出不簡化', fullAi.stats.aiParts === 11 && fullAi.stats.noSimplify &&
   fullAi.stats.entities > eq.stats.entities, fullAi.stats.entities + ' vs ' + eq.stats.entities);
 check('AI 部件 script 含真圓橢圓文字圖層', fullAi.script.includes('CIRCLE') && fullAi.script.includes('ELLIPSE') &&
   fullAi.script.includes('RK75PE') && fullAi.script.includes('BLOCK-PIPE'));
 check('AI 部件 DXF 含全部圖層', ['BLOCK-CUP','BLOCK-BODY','BLOCK-PIPE','BLOCK-VALVE','BLOCK-EQUIP','BLOCK-BASE','BLOCK-LABEL']
   .every(L => fullAi.dxf.includes(L)));
-const fullMeasured = C.traceImageToBlock(equipment(), { detail: 95, targetWidthMm: 840 });
-const simpMeasured = C.traceImageToBlock(equipment(), { detail: 35, targetWidthMm: 840 });
+const fullMeasured = C.traceImageToBlock(equipment(), { detail: 95, targetWidthMm: 840, mode:'basic', kind:'equipment' });
+const simpMeasured = C.traceImageToBlock(equipment(), { detail: 35, targetWidthMm: 840, mode:'basic', kind:'equipment' });
 check('程式量測不簡化保留更多圖元', fullMeasured.stats.noSimplify &&
   fullMeasured.stats.entities >= simpMeasured.stats.entities,
   fullMeasured.stats.entities + ' vs ' + simpMeasured.stats.entities);
 check('UI 本地 AI 輔助接線', app.includes('imageCadAiSpec') && app.includes('icb-ai') &&
   app.includes("cfg.engine === 'api'") && app.includes('aiSpec'));
-check('UI 預設不簡化與 DXF+script', app.includes('value="95" selected') && app.includes('value="both" selected'));
+check('UI 預設描線 DXF AI未勾', app.includes('value="trace" selected') && app.includes('value="dxf" selected') && !app.includes('id="icb-ai" type="checkbox" checked'));
 
 // wang 指定 script 圖樣式：主體一個乾淨形狀+橢圓蓋、底座梯形，細節部件全保留（不拆碎主體）
 const bodyRects = fullAi.block.entities.filter(e=>e.layer==='BLOCK-BODY'&&e.type==='polyline');
@@ -249,5 +251,47 @@ check('擷取不到像素明說不產空檔',
 for (const k of ['轉成 CAD 圖塊…', '選取此圖片', '此圖片無法擷取像素，無法轉成 CAD 圖塊'])
   check('英俄同步 ' + k, !!i18n.DICT.en[k] && !!i18n.DICT.ru[k]);
 
+/* #464 圖塊 DXF 全黑同修：VPORT 對準範圍、EXTMIN/MAX、owner 非 0 */
+const farBlockDxf = C.blockToDxf({ name: 'TESTBLK', entities: [
+  { type: 'polyline', layer: 'WALL', closed: true,
+    points: [[5000,3000],[8000,3000],[8000,6000]] },
+  { type: 'circle', layer: 'MECH', cx: 6500, cy: 4500, r: 500 }] });
+check('#464 圖塊 DXF 含 VPORT/EXTMIN 且視埠中心對準',
+  farBlockDxf.includes('VPORT') && farBlockDxf.includes('$EXTMIN') &&
+  farBlockDxf.includes('12\n6500') && farBlockDxf.includes('22\n4500'));
+check('#464 圖塊 DXF 圖元 owner 非 0',
+  !farBlockDxf.includes('330\n0\n100\nAcDbEntity'));
+
+const badges=canvas(330,330); for(let r=0;r<3;r++)for(let c=0;c<3;c++)for(let y=0;y<330;y++)for(let x=0;x<330;x++) if(Math.hypot(x-(60+c*105),y-(60+r*105))<42) badges.set(x,y,[200,80,120]);
+const br=C.traceImageToBlock(badges,{detail:95,targetWidthMm:100});
+check('#525 九圓徽章辨出', br.stats.quality.circles>=9, JSON.stringify(br.stats.quality));
+check('#525 相似度守門', br.stats.quality.score>0.5 && !br.stats.quality.warn);
+check('#524 scr 純文字放行守衛接線', mainJs.includes('isCadScriptText') && bridgeJs.includes('cadScript') && icbFlow.includes('cadScript: true') && icbFlow.includes('scriptError'));
+check('#525 完成預覽與覆蓋率', icbFlow.includes('icb-result-preview') && icbFlow.includes('輪廓覆蓋約'));
+// Egg W 複驗回歸：Electron 守衛實際執行（舊版註解標頭被自己擋下）
+const guardFn = eval('(' + mainJs.match(/function isCadScriptText\(bytes\) \{[\s\S]*?\n\}/)[0]
+  .replace('function isCadScriptText', 'function') + ')');
+const ownScript = C.blockToScript({ name: 'X', entities: [
+  { type: 'circle', layer: 'OUTLINE', cx: 1, cy: 2, r: 3 },
+  { type: 'text', layer: 'ANNOTATION', x: 1, y: 2, height: 5, text: 'RK-75 (PE) hello' }] });
+check('#524 自家 script 過 Electron 守衛', guardFn(Buffer.from(ownScript)) === true);
+check('#524 MZ 偽裝 .scr 擋下', guardFn(Buffer.concat([Buffer.from('MZ'), Buffer.alloc(32, 0x90)])) === false);
+check('#524 任意 CAD 指令擋下', guardFn(Buffer.from('; PWD-Editor\nSTART\nCALC\n')) === false &&
+  guardFn(Buffer.from('; PWD-Editor\nSHELL\n')) === false);
+check('#524 無標記擋下', guardFn(Buffer.from('CIRCLE\n1,2\n3\n')) === false);
+// DXF 嚴格結構（OpenCAD 空白回歸）
+const strictDxf = C.blockToDxf(br.block);
+check('#525/#464 DXF 含 VPORT/BLOCK_RECORD/HANDSEED/EXTMIN',
+  strictDxf.includes('VPORT') && strictDxf.includes('BLOCK_RECORD') && strictDxf.includes('$HANDSEED') && strictDxf.includes('$EXTMIN'));
+/* root owner 330->0 只應有 6 個：VPORT/LTYPE/STYLE/LAYER/BLOCK_RECORD
+   五張表頭＋OBJECTS 根字典；圖元/BLOCK/INSERT owner 全指向 BLOCK_RECORD */
+check('#525/#464 DXF owner 不全為 0', (strictDxf.match(/\n330\n0\n/g) || []).length <= 6,
+  '330->0=' + (strictDxf.match(/\n330\n0\n/g) || []).length);
+check('#525 純數字圖塊名加前綴',
+  C.traceImageToBlock(badges, { detail: 65, name: '123456' }).block.name === 'B_123456');
+check('#525 basic 有 AI 仍警告示意',
+  C.traceImageToBlock(badges, { detail: 65, mode: 'basic', kind: 'equipment',
+    aiSpec: { detail: 65, parts: [{ kind: 'body', shape: 'rect', box: [10, 10, 80, 80] }] } })
+    .stats.quality.warn === true);
 console.log(`\nimage-cad-block: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
