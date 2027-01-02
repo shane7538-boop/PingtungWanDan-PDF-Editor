@@ -241,7 +241,7 @@ function makeEnv(prefs) {
     }
   };
   const sandbox = {
-    window, document, console,
+    window, document, console, confirm: () => window._confirm !== false,
     localStorage: { setItem() {}, getItem: () => null },
     setInterval: () => 1, clearInterval() {}, setTimeout, clearTimeout
   };
@@ -407,6 +407,10 @@ const ctxEvent = target => ({
   let ev = ctxEvent(env.btns.btnEdit);
   env.fireDoc('contextmenu', ev);
   let menu = env.menu;
+  check('右鍵預設緊湊短選單（無滑桿、有更多顯示設定）',
+    menu.hidden === false && !menu.innerHTML.includes('data-rcm-btn="icon"') &&
+    menu.innerHTML.includes('更多顯示設定'));
+  menu._buttons.find(b => b.dataset.rcmKind === 'more').fire('click');
   check('右鍵按鈕開逐顆選單（名稱/雙滑桿/快捷/跟隨/連動/恢復/同群組）',
     ev.prevented && menu.hidden === false &&
     menu.innerHTML.includes('這顆按鈕') && menu.innerHTML.includes('編輯文字') &&
@@ -490,6 +494,7 @@ const ctxEvent = target => ({
   /* 跟隨全域勾選清除 */
   ev = ctxEvent(env.btns.btnSelect);
   env.fireDoc('contextmenu', ev);
+  env.menu._buttons.find(b => b.dataset.rcmKind === 'more').fire('click');
   follow = env.menu._inputs.find(i => 'data-rcm-follow' in i.attrs);
   check('已調過的按鈕跟隨全域未勾選', follow.checked === false);
   follow.checked = true;
@@ -499,6 +504,7 @@ const ctxEvent = target => ({
   /* 分割箭頭→主按鈕；面板空白→全域；快速存取列不攔截 */
   ev = ctxEvent(env.arrow);
   env.fireDoc('contextmenu', ev);
+  env.menu._buttons.find(b => b.dataset.rcmKind === 'more').fire('click');
   check('右鍵分割箭頭調整所屬主按鈕',
     env.menu.innerHTML.includes('編輯文字') &&
     env.menu.innerHTML.includes('這顆按鈕'));
@@ -516,6 +522,7 @@ const ctxEvent = target => ({
   /* 小按鈕滑桿範圍 + 文字模式停用滑桿 */
   ev = ctxEvent(env.btns.btnHl);
   env.fireDoc('contextmenu', ev);
+  env.menu._buttons.find(b => b.dataset.rcmKind === 'more').fire('click');
   iconSlider = env.menu._inputs.find(i => i.attrs['data-rcm-btn'] === 'icon');
   check('小按鈕圖示滑桿 10–32 step1 初始12（#330）',
     iconSlider.min === '10' && iconSlider.max === '32' &&
@@ -523,12 +530,14 @@ const ctxEvent = target => ({
   RD.apply({ ribbonLabelMode: 'iconOnly' });
   ev = ctxEvent(env.btns.btnHl);
   env.fireDoc('contextmenu', ev);
+  env.menu._buttons.find(b => b.dataset.rcmKind === 'more').fire('click');
   check('僅圖示模式文字滑桿停用並註明',
     env.menu._inputs.find(i => i.attrs['data-rcm-btn'] === 'label').disabled &&
     env.menu.innerHTML.includes('僅圖示模式'));
   RD.apply({ ribbonLabelMode: 'textOnly' });
   ev = ctxEvent(env.btns.btnHl);
   env.fireDoc('contextmenu', ev);
+  env.menu._buttons.find(b => b.dataset.rcmKind === 'more').fire('click');
   check('僅文字模式圖示滑桿停用並註明',
     env.menu._inputs.find(i => i.attrs['data-rcm-btn'] === 'icon').disabled &&
     env.menu.innerHTML.includes('僅文字模式'));
@@ -571,6 +580,80 @@ const ctxEvent = target => ({
   check('動態注入按鈕掃描補鍵並套用已存設定',
     dyn.dataset.rbKey === 'comment:act:v8ActionWizard#1' &&
     dyn.style['--rb-btn-icon'] === '44px');
+
+
+  /* ---------- 逐顆顯示方式：大/小/僅圖示/僅文字 ---------- */
+  env = makeEnv({}); RD = env.RD;
+  let ev2 = ctxEvent(env.btns.btnSelect);
+  env.fireDoc('contextmenu', ev2);
+  check('右鍵選單有顯示方式四選項＋重設此顆/全部',
+    ['large','small','iconOnly','textOnly'].every(mo =>
+      env.menu._buttons.some(b => b.dataset.rcmBtnMode === mo)) &&
+    env.menu.innerHTML.includes('顯示方式') &&
+    env.menu.innerHTML.includes('重設此按鈕') &&
+    env.menu.innerHTML.includes('重設全部'));
+  check('目前方式打勾（大按鈕）',
+    env.menu.innerHTML.includes('aria-checked="true"') &&
+    RD.currentBtnMode(env.btns.btnSelect, 'home:tool:select#1') === 'large');
+  env.menu._buttons.find(b => b.dataset.rcmBtnMode === 'small').fire('click');
+  check('切小按鈕即時生效（rb-sm）且保存',
+    env.btns.btnSelect._classes.has('rb-sm') &&
+    !env.btns.btnSelect._classes.has('rb-lg') &&
+    env.saved[env.saved.length - 1].prefs.ribbonButtonModes
+      ['home:tool:select#1'] === 'small');
+  check('其他按鈕不受影響', env.btns.btnEdit._classes.has('rb-lg'));
+  env.menu._buttons.find(b => b.dataset.rcmBtnMode === 'iconOnly').fire('click');
+  check('僅圖示：回原廠大小＋藏字 class＋title 補名稱',
+    env.btns.btnSelect._classes.has('rb-lg') &&
+    env.btns.btnSelect._classes.has('rb-mode-icon-only') &&
+    env.btns.btnSelect.attrs.title === '選取工具');
+  env.menu._buttons.find(b => b.dataset.rcmBtnMode === 'textOnly').fire('click');
+  check('僅文字：藏圖示 class',
+    env.btns.btnSelect._classes.has('rb-mode-text-only') &&
+    !env.btns.btnSelect._classes.has('rb-mode-icon-only'));
+  RD.setButtonMode('comment:tool:highlight#1', 'large', { name: '螢光標示' });
+  check('小按鈕切大按鈕', env.btns.btnHl._classes.has('rb-lg'));
+  /* 重開：新環境帶已存 prefs 還原 */
+  const savedModes = JSON.parse(JSON.stringify(
+    env.window.AppBridge.store.prefs.ribbonButtonModes));
+  const env2 = makeEnv({ ribbonButtonModes: savedModes });
+  env2.RD.applyFromPrefs();
+  check('重開保留逐顆顯示方式',
+    env2.btns.btnSelect._classes.has('rb-mode-text-only') &&
+    env2.btns.btnHl._classes.has('rb-lg') &&
+    env2.RD.buttonModes()['home:tool:select#1'] === 'textOnly');
+  /* 重設此顆 / 全部（全部先確認，取消不動） */
+  ev2 = ctxEvent(env.btns.btnSelect);
+  env.fireDoc('contextmenu', ev2);
+  env.menu._buttons.find(b => b.dataset.rcmKind === 'btn-mode-reset').fire('click');
+  check('重設此按鈕回原廠',
+    !RD.buttonModes()['home:tool:select#1'] &&
+    env.btns.btnSelect._classes.has('rb-lg') &&
+    !env.btns.btnSelect._classes.has('rb-mode-text-only'));
+  env.window._confirm = false;
+  ev2 = ctxEvent(env.btns.btnHl);
+  env.fireDoc('contextmenu', ev2);
+  env.menu._buttons.find(b => b.dataset.rcmKind === 'btn-mode-reset-all').fire('click');
+  check('重設全部取消確認不動', !!RD.buttonModes()['comment:tool:highlight#1']);
+  env.window._confirm = true;
+  ev2 = ctxEvent(env.btns.btnHl);
+  env.fireDoc('contextmenu', ev2);
+  env.menu._buttons.find(b => b.dataset.rcmKind === 'btn-mode-reset-all').fire('click');
+  check('重設全部回原廠並保存空表',
+    Object.keys(RD.buttonModes()).length === 0 &&
+    env.btns.btnHl._classes.has('rb-sm') &&
+    Object.keys(env.saved[env.saved.length - 1].prefs.ribbonButtonModes).length === 0);
+  check('壞模式/壞鍵清理',
+    Object.keys(RD.sanitizeButtonModes({
+      'home:tool:select#1': 'iconOnly', 'home:tool:x#1': 'huge',
+      'bad key': 'large' })).join() === 'home:tool:select#1' &&
+    Object.keys(V8.sanitizeRibbonButtonModes({
+      'home:tool:select#1': 'small', 'x': 'large' })).join() ===
+      'home:tool:select#1');
+  check('CSS 逐顆僅圖示/僅文字優先於全域與窄視窗藏字',
+    css.includes('#ribbon .rb-mode-icon-only .rb-label{display:none!important}') &&
+    css.includes('.rb-mode-text-only .rb-label{display:-webkit-box}') &&
+    css.includes('body.ribbon-label-text-only #ribbon .rb-mode-icon-only .ic'));
 
   console.log('\nribbon-button-size-test: ' + pass + ' passed, ' + fail + ' failed');
   process.exit(fail ? 1 : 0);

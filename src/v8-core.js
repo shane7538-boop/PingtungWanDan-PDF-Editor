@@ -333,6 +333,18 @@
     });
     return out;
   }
+  function sanitizeRibbonButtonModes(obj) {
+    var out = {};
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return out;
+    var re = /^[A-Za-z0-9_-]+:(tool|act|pane|id|btn):[^:#\s]{1,80}#\d{1,3}$/;
+    Object.keys(obj).slice(0, 600).forEach(function (k) {
+      if (re.test(k) &&
+          ['large', 'small', 'iconOnly', 'textOnly'].indexOf(obj[k]) >= 0) {
+        out[k] = obj[k];
+      }
+    });
+    return out;
+  }
   function mergePrefs(saved) {
     var out = prefDefaults();
     if (saved && typeof saved === 'object') {
@@ -354,6 +366,8 @@
       out.defaultFontFamily = normalizeFontId(out.defaultFontFamily);
       if (out.ribbonButtonSizes !== undefined)
         out.ribbonButtonSizes = sanitizeRibbonButtonSizes(out.ribbonButtonSizes);
+      if (out.ribbonButtonModes !== undefined)
+        out.ribbonButtonModes = sanitizeRibbonButtonModes(out.ribbonButtonModes);
     }
     return out;
   }
@@ -965,7 +979,7 @@
     PREF_CATEGORIES: PREF_CATEGORIES,
     prefDefaults: prefDefaults, mergePrefs: mergePrefs,
     sanitizeImportedPrefs: sanitizeImportedPrefs,
-    sanitizeRibbonButtonSizes: sanitizeRibbonButtonSizes, SENSITIVE_PREF_KEYS: SENSITIVE_PREF_KEYS,
+    sanitizeRibbonButtonSizes: sanitizeRibbonButtonSizes, sanitizeRibbonButtonModes: sanitizeRibbonButtonModes, SENSITIVE_PREF_KEYS: SENSITIVE_PREF_KEYS,
     prefCategoriesWithSettings: prefCategoriesWithSettings,
     macroVariables: macroVariables, expandMacroVars: expandMacroVars,
     ACTION_TYPES: ACTION_TYPES, actionType: actionType,
