@@ -4522,17 +4522,22 @@ function drawAnn(ctx, a) {
       const selKeys = window.TableUI && window.TableUI.selectionFor
         ? window.TableUI.selectionFor(a.id) : null;
       if (selKeys && selKeys.length) {
+        /* #551 選取指示不可蓋住框線/底色：舊版每格藍色填色＋貼邊藍框，
+           改框線顏色被藍框完全遮住、底色被染色，看起來改色沒生效。
+           改為格內內縮虛線框、不填色，實際框線與底色即時可見。 */
         selKeys.forEach(k => {
           const p = TC.parseKey(k);
           if (!tbl.cells[p.r] || !tbl.cells[p.r][p.c]) return;
           const rect = TC.cellRect(tbl, p.r, p.c);
-          ctx.fillStyle = 'rgba(47,111,237,.18)';
-          poly([[rect.x, rect.y], [rect.x + rect.w, rect.y],
-            [rect.x + rect.w, rect.y + rect.h], [rect.x, rect.y + rect.h]], true, 1);
+          const inset = Math.min(3 / Math.max(scale, 0.3),
+            rect.w / 4, rect.h / 4);
           ctx.save();
-          ctx.strokeStyle = '#2f6fed'; ctx.lineWidth = 1.6;
-          const pts = [[rect.x, rect.y], [rect.x + rect.w, rect.y],
-            [rect.x + rect.w, rect.y + rect.h], [rect.x, rect.y + rect.h]]
+          ctx.strokeStyle = '#2f6fed'; ctx.lineWidth = 1.4;
+          ctx.setLineDash([5, 3]);
+          const pts = [[rect.x + inset, rect.y + inset],
+            [rect.x + rect.w - inset, rect.y + inset],
+            [rect.x + rect.w - inset, rect.y + rect.h - inset],
+            [rect.x + inset, rect.y + rect.h - inset]]
             .map(q => pdfToView(q[0], q[1]));
           ctx.beginPath();
           pts.forEach((q, i) => i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]));
