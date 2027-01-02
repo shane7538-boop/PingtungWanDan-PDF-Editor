@@ -12320,7 +12320,7 @@ Object.assign(actions, {
       '<canvas id="icb-preview" width="360" height="220" style="border:1px solid #999;background:#fff;max-width:100%"></canvas></div>' +
       '<div class="row"><label>圖塊寬度 mm</label><input id="icb-width" type="number" value="100" min="1" max="100000"></div>' +
       '<div class="row"><label>圖塊名稱</label><input id="icb-name" type="text" value="' + esc(baseName) + '"></div>' +
-      '<p class="hint">不要簡化：本地 AI 逐一列出筒身/收集杯/管路/閥門/泵浦/底座/標籤與小配件，程式量測補齊，以矩形/直線/真圓/橢圓分圖層畫成 CAD 圖塊並產生 AutoCAD script，不描照片陰影。' +
+      '<p class="hint">預設正常描線（輪廓＋內部線）；本地 AI 基本形狀只作選項，產出為示意非精確，且只用於水處理設備類型。' +
       '背景單純、對比清楚的圖案效果最好；照片陰影會影響輪廓。轉換完成後會跳出存檔視窗。</p>' +
       '<p class="hint">原圖只讀取，不會刪除或覆寫；存檔位置若已有同名檔案，會自動改用新檔名，不覆寫任何檔案。</p>',
       '確定', () => drawImageCadPreview(f));
@@ -12354,7 +12354,11 @@ Object.assign(actions, {
       ctx.drawImage(img, 0, 0, cw, ch);
       const pixels = ctx.getImageData(0, 0, cw, ch);
       let aiSpec = null, aiNote = '';
-      if (icbAi && icbMode === 'basic') {
+      if (icbAi && icbMode !== 'basic')
+        aiNote = 'AI 輔助只用於基本形狀選項，描線模式未使用 AI';
+      else if (icbMode === 'basic' && icbKind !== 'equipment')
+        aiNote = '通用物體不套設備範本，已改用正常描線';
+      if (icbAi && icbMode === 'basic' && icbKind === 'equipment') {
         status('本地 AI 逐部件辨識中（不簡化）：' + f.name);
         const ai = await imageCadAiSpec(canvas);
         aiSpec = ai.spec; aiNote = ai.note;
@@ -12396,15 +12400,24 @@ Object.assign(actions, {
       }
       saved = saved || savedScript;
       if (!saved) {
-        status('圖片轉圖塊：已取消存檔，檔案尚未儲存');
-        await showModal('圖片轉 CAD 圖塊', '<p>已取消存檔，圖塊檔案尚未儲存。</p>');
+        if (scriptError) {
+          status('圖片轉圖塊失敗：' + scriptError);
+          await showModal('圖片轉圖塊失敗',
+            '<p>AutoCAD script 存檔失敗，圖塊檔案尚未儲存：' + esc(scriptError) + '</p>');
+        } else {
+          status('圖片轉圖塊：已取消存檔，檔案尚未儲存');
+          await showModal('圖片轉 CAD 圖塊', '<p>已取消存檔，圖塊檔案尚未儲存。</p>');
+        }
         return;
       }
       status('已轉出圖塊 ' + r.block.name + '：外形 ' + r.stats.outline + ' 條、細節 ' +
         r.stats.detail + ' 條，' + r.stats.widthMm + '×' + r.stats.heightMm + ' mm → ' + saved);
       const diag = window.CadCore.createDiagnostics();
-      diag.add('approx', 'raster-to-shapes', '照片內容已轉為基本形狀',
-        '顏色、陰影、材質與照片細節不保留；圖塊是基本形狀示意，不是工程尺寸。',
+      diag.add('approx', 'raster-to-shapes',
+        r.stats.mode === 'basic' ? '照片內容已轉為基本形狀' : '照片內容已描線轉換',
+        r.stats.mode === 'basic'
+          ? '顏色、陰影、材質與照片細節不保留；圖塊是基本形狀示意，不是工程尺寸。'
+          : '顏色、陰影、材質與照片細節不保留；圖塊為輪廓描線，不是工程尺寸。',
         { count: (r.block.entities || []).length });
       if (sc < 1)
         diag.add('approx', 'image-downscaled', '原圖已縮小後辨識',
@@ -12416,15 +12429,22 @@ Object.assign(actions, {
         diag.add('info', 'ai-note', '本地 AI 使用情形', aiNote + '。');
       if (r.stats.quality && r.stats.quality.warn)
         diag.add('approx', 'image-cad-quality', '相似度警告',
-          '相似度約 ' + Math.round(r.stats.quality.score * 100) + '%，' + r.stats.quality.suggestion + '。');
+          (r.stats.quality.score == null ? '' :
+            '輪廓覆蓋約 ' + Math.round(r.stats.quality.score * 100) + '%，') +
+          r.stats.quality.suggestion + '。');
       if (scriptError)
         diag.add('skipped', 'cad-script-failed', 'script 未存',
           '圖塊檔已存，AutoCAD script 存檔失敗：' + scriptError);
+      else if (icbOutput === 'both' && !savedScript)
+        diag.add('skipped', 'cad-script-cancelled', 'script 未存',
+          '圖塊檔已存，AutoCAD script 已取消存檔，未儲存。');
       if (icbOutput === 'dwg' && !saved.endsWith('.dwg'))
         diag.add('normalized', 'dwg-fallback-dxf', 'DWG 改存 DXF',
           '沒有可用的 ODA File Converter 封裝 DWG，已誠實改存 DXF，內容相同。ODA 非會員僅供非商業用途，商業使用需其授權。');
       await showModal('圖片轉圖塊完成',
         '<p>圖塊檔案已儲存到：</p><p style="word-break:break-all"><b>' + esc(saved) + '</b></p>' +
+        '<p class="hint">轉換方式：' + (r.stats.mode === 'basic'
+          ? '本地 AI 基本形狀（選項，示意非精確）' : '描線細節（預設，正常描線）') + '</p>' +
         '<p class="hint">圖塊「' + esc(r.block.name) + '」：外形 ' + r.stats.outline + ' 條、細節 ' +
         r.stats.detail + ' 條，尺寸 ' + r.stats.widthMm + '×' + r.stats.heightMm +
         ' mm。在 CAD 開啟 DXF 後可用 INSERT 插入此圖塊；script 檔在 AutoCAD 輸入 SCRIPT 選檔即可畫出。</p>' +
@@ -12437,8 +12457,8 @@ Object.assign(actions, {
             { label: 'script 檔案', value: savedScript && savedScript !== saved ? savedScript : '' },
             { label: '圖塊名稱', value: r.block.name },
             { label: '轉換方式', translateValue: true,
-              value: icbMode === 'trace' ? '描線細節（輪廓＋內部線）'
-                : '本地 AI＋AutoCAD script（不簡化，全部部件）' },
+              value: r.stats.mode === 'basic' ? '本地 AI 基本形狀（選項，示意非精確）'
+                : '描線細節（預設，正常描線）' },
             { label: '細節量', value: detail },
             { label: '外形線條數', value: r.stats.outline },
             { label: '細節線條數', value: r.stats.detail },
@@ -12446,8 +12466,10 @@ Object.assign(actions, {
             { label: '備註', value: aiNote || '', translateValue: true }
           ] }) +
         '<div class="row"><canvas id="icb-result-preview" width="360" height="220" style="border:1px solid #999;background:#fff;max-width:100%"></canvas></div>' +
-        '<p class="hint">相似度約 ' + Math.round(((r.stats.quality || {}).score || 0) * 100) + '% / ' +
-        ((r.stats.quality || {}).circles || 0) + ' circles</p>' +
+        '<p class="hint">' + ((r.stats.quality || {}).score == null
+          ? '基本形狀示意非精確'
+          : '輪廓覆蓋約 ' + Math.round(r.stats.quality.score * 100) + '% / ' +
+            ((r.stats.quality || {}).circles || 0) + ' 個圓') + '</p>' +
         '<div class="row"><button id="icb-open-folder" type="button">開啟所在資料夾</button></div>',
         '完成', { onShow: () => {
           bindConversionLossActions();
@@ -12456,6 +12478,12 @@ Object.assign(actions, {
             g.strokeStyle = '#1565c0';
             for (const e of r.block.entities) {
               if (e.type === 'circle') { g.beginPath(); g.arc(e.cx * sc2, pc.height - e.cy * sc2, e.r * sc2, 0, 6.29); g.stroke(); }
+              else if (e.type === 'ellipse') { g.beginPath();
+                g.ellipse(e.cx * sc2, pc.height - e.cy * sc2, Math.max(1, e.rx * sc2),
+                  Math.max(1, e.ry * sc2), -(e.angle || 0), 0, 6.29); g.stroke(); }
+              else if (e.type === 'text') { g.fillStyle = '#1565c0';
+                g.font = Math.max(8, (e.height || 10) * sc2) + 'px sans-serif';
+                g.fillText(e.text || '', e.x * sc2, pc.height - e.y * sc2); }
               else if (e.points && e.points.length > 1) { g.beginPath();
                 e.points.forEach((pt, i) => i ? g.lineTo(pt[0] * sc2, pc.height - pt[1] * sc2) : g.moveTo(pt[0] * sc2, pc.height - pt[1] * sc2));
                 if (e.closed) g.closePath(); g.stroke(); }

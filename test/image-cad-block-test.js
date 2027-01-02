@@ -256,6 +256,29 @@ const br=C.traceImageToBlock(badges,{detail:95,targetWidthMm:100});
 check('#525 九圓徽章辨出', br.stats.quality.circles>=9, JSON.stringify(br.stats.quality));
 check('#525 相似度守門', br.stats.quality.score>0.5 && !br.stats.quality.warn);
 check('#524 scr 純文字放行守衛接線', mainJs.includes('isCadScriptText') && bridgeJs.includes('cadScript') && icbFlow.includes('cadScript: true') && icbFlow.includes('scriptError'));
-check('#525 完成預覽與相似度', icbFlow.includes('icb-result-preview') && icbFlow.includes('相似度約'));
+check('#525 完成預覽與覆蓋率', icbFlow.includes('icb-result-preview') && icbFlow.includes('輪廓覆蓋約'));
+// Egg W 複驗回歸：Electron 守衛實際執行（舊版註解標頭被自己擋下）
+const guardFn = eval('(' + mainJs.match(/function isCadScriptText\(bytes\) \{[\s\S]*?\n\}/)[0]
+  .replace('function isCadScriptText', 'function') + ')');
+const ownScript = C.blockToScript({ name: 'X', entities: [
+  { type: 'circle', layer: 'OUTLINE', cx: 1, cy: 2, r: 3 },
+  { type: 'text', layer: 'ANNOTATION', x: 1, y: 2, height: 5, text: 'RK-75 (PE) hello' }] });
+check('#524 自家 script 過 Electron 守衛', guardFn(Buffer.from(ownScript)) === true);
+check('#524 MZ 偽裝 .scr 擋下', guardFn(Buffer.concat([Buffer.from('MZ'), Buffer.alloc(32, 0x90)])) === false);
+check('#524 任意 CAD 指令擋下', guardFn(Buffer.from('; PWD-Editor\nSTART\nCALC\n')) === false &&
+  guardFn(Buffer.from('; PWD-Editor\nSHELL\n')) === false);
+check('#524 無標記擋下', guardFn(Buffer.from('CIRCLE\n1,2\n3\n')) === false);
+// DXF 嚴格結構（OpenCAD 空白回歸）
+const strictDxf = C.blockToDxf(br.block);
+check('#525 DXF 含 BLOCK_RECORD/HANDSEED/EXTMIN',
+  strictDxf.includes('BLOCK_RECORD') && strictDxf.includes('$HANDSEED') && strictDxf.includes('$EXTMIN'));
+check('#525 DXF owner 不全為 0', (strictDxf.match(/\n330\n0\n/g) || []).length <= 5,
+  '330->0=' + (strictDxf.match(/\n330\n0\n/g) || []).length);
+check('#525 純數字圖塊名加前綴',
+  C.traceImageToBlock(badges, { detail: 65, name: '123456' }).block.name === 'B_123456');
+check('#525 basic 有 AI 仍警告示意',
+  C.traceImageToBlock(badges, { detail: 65, mode: 'basic', kind: 'equipment',
+    aiSpec: { detail: 65, parts: [{ kind: 'body', shape: 'rect', box: [10, 10, 80, 80] }] } })
+    .stats.quality.warn === true);
 console.log(`\nimage-cad-block: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

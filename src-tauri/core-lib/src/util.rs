@@ -589,16 +589,75 @@ fn final_component(path: &str) -> &str {
 
 /// #524 .scr 只放行自家純文字 CAD script（標記開頭、無 NUL/MZ、行限指令）
 pub fn is_cad_script_text(bytes: &[u8]) -> bool {
-    if bytes.is_empty() || bytes.contains(&0)
+    if bytes.is_empty() || bytes.len() > 16 * 1024 * 1024 || bytes.contains(&0)
         || (bytes.len() > 1 && bytes[0] == 0x4d && bytes[1] == 0x5a) { return false; }
     let Ok(text) = std::str::from_utf8(bytes) else { return false };
     if !text.starts_with("; PWD-Editor") { return false; }
-    text.lines().all(|l| {
-        let t = l.trim();
-        t.is_empty() || t.starts_with(';')
-            || ["-UNITS","-LAYER","CIRCLE","ELLIPSE","TEXT","LINE","PLINE","ZOOM","C","M","N","S"].contains(&t)
-            || t.chars().all(|c| c.is_ascii_alphanumeric() || ".,-_ ".contains(c) || ('\u{4e00}'..='\u{9fff}').contains(&c))
-    })
+    // 狀態機文法（與 Electron isCadScriptText 一致）：只認自家
+    // blockToScript 指令序列，任意 CAD 指令（START/SHELL）擋下；
+    // TEXT 標籤只在參數位置放行任意單行文字。
+    fn is_num(t: &str) -> bool {
+        let t = t.strip_prefix('-').unwrap_or(t);
+        let mut parts = t.splitn(2, '.');
+        let int = parts.next().unwrap_or("");
+        !int.is_empty() && int.chars().all(|c| c.is_ascii_digit())
+            && parts.next().map_or(true, |f| !f.is_empty() && f.chars().all(|c| c.is_ascii_digit()))
+    }
+    fn is_pt(t: &str) -> bool {
+        let mut p = t.splitn(2, ',');
+        match (p.next(), p.next()) { (Some(a), Some(b)) => is_num(a) && is_num(b), _ => false }
+    }
+    fn is_layer(t: &str) -> bool {
+        !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'
+            || ('\u{4e00}'..='\u{9fff}').contains(&c))
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    let mut i = 0usize;
+    macro_rules! next { () => {{ let v = lines.get(i).map(|l| l.trim()); i += 1; v }}; }
+    while i < lines.len() {
+        let t = next!().unwrap_or("");
+        if t.is_empty() || t.starts_with(';') { continue; }
+        match t {
+            "-UNITS" => {
+                for _ in 0..6 {
+                    match next!() { Some(v) if v.chars().all(|c| c.is_ascii_digit()) && !v.is_empty()
+                        || v == "N" || v == "Y" => {}, _ => return false }
+                }
+            }
+            "-LAYER" => match next!() {
+                Some("M") => {
+                    if !is_layer(next!().unwrap_or("")) || next!() != Some("C")
+                        || !next!().map_or(false, |v| !v.is_empty() && v.chars().all(|c| c.is_ascii_digit()))
+                        || next!() != Some("") || next!() != Some("") { return false; }
+                }
+                Some("S") => {
+                    if !is_layer(next!().unwrap_or("")) || next!() != Some("") { return false; }
+                }
+                _ => return false,
+            },
+            "CIRCLE" => if !is_pt(next!().unwrap_or("")) || !is_num(next!().unwrap_or("")) { return false; },
+            "ELLIPSE" => if !is_pt(next!().unwrap_or("")) || !is_pt(next!().unwrap_or(""))
+                || !is_num(next!().unwrap_or("")) { return false; },
+            "TEXT" => {
+                if !is_pt(next!().unwrap_or("")) || !is_num(next!().unwrap_or(""))
+                    || !is_num(next!().unwrap_or("")) || i >= lines.len() { return false; }
+                i += 1; // 標籤單行任意文字
+            }
+            "LINE" => if !is_pt(next!().unwrap_or("")) || !is_pt(next!().unwrap_or(""))
+                || next!() != Some("") { return false; },
+            "PLINE" => {
+                let mut n = 0;
+                loop {
+                    match next!() { Some(v) if is_pt(v) => n += 1,
+                        Some("C") | Some("") => break, _ => return false }
+                }
+                if n == 0 { return false; }
+            }
+            "ZOOM" => if next!() != Some("E") || next!() != Some("") { return false; },
+            _ => return false,
+        }
+    }
+    true
 }
 pub fn guard_renderer_write_path(path: &str) -> Result<(), String> {
     guard_renderer_write_path_cad(path, None)
@@ -659,6 +718,15 @@ mod tests {
         assert!(guard_renderer_write_path_cad("a.scr", Some(b"; PWD-Editor script\nCIRCLE\n1,2\n3\n")).is_ok());
         assert!(guard_renderer_write_path_cad("a.scr", Some(b"MZevil")).is_err());
         assert!(guard_renderer_write_path("a.scr").is_err());
+        // 自家完整 script（含註解標頭、圖層、標籤標點）放行
+        assert!(guard_renderer_write_path_cad("a.scr", Some(
+            b"; PWD-Editor basic-shape AutoCAD script (mm)\n-UNITS\n2\n4\n1\n4\n0\nN\n-LAYER\nM\nOUTLINE\nC\n7\n\n\n-LAYER\nS\nOUTLINE\n\nTEXT\n1.0,2.0\n5.0\n0\nRK-75 (PE) hello\nZOOM\nE\n\n")).is_ok());
+        // 任意 CAD 指令與偽裝內容擋下
+        for evil in ["; PWD-Editor\nSTART\nCALC\n", "; PWD-Editor\nSHELL\n",
+                     "; PWD-Editor\nCIRCLE\n1,2\n3\nSTART\n",
+                     "CIRCLE\n1,2\n3\n"] {
+            assert!(guard_renderer_write_path_cad("a.scr", Some(evil.as_bytes())).is_err(), "{}", evil);
+        }
         assert!(guard_renderer_read_path("C:\\data\\pdf-editor-tw-store.json").is_err());
         assert!(guard_renderer_read_path("C:\\docs\\a.pdf").is_ok());
     }

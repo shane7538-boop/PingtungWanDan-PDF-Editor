@@ -696,7 +696,7 @@
     });
     var score = fg ? Math.min(1, area / fg) : 0;
     return { score: +score.toFixed(3), circles: circles,
-      warn: score < 0.5, suggestion: score < 0.5 ? '相似度偏低，建議改用描線細節模式' : '' };
+      warn: score < 0.5, suggestion: score < 0.5 ? '輪廓覆蓋偏低，細節可能遺失，建議提高細節量或換對比清楚的圖片' : '' };
   }
   function traceImageToBlock(img, opts) {
     opts = opts || {};
@@ -718,6 +718,7 @@
     var targetW = opts.targetWidthMm > 0 ? opts.targetWidthMm : 100;
     var name = String(opts.name || 'IMAGE_BLOCK').toUpperCase()
       .replace(/[^A-Z0-9_]/g, '_').replace(/^_+|_+$/g, '') || 'IMAGE_BLOCK';
+    if (/^[0-9]/.test(name)) name = 'B_' + name; // 純數字圖塊名嚴格 CAD 可能丟棄
 
     // 背景色：四角取樣平均
     var bg = [0, 0, 0], bn = 0;
@@ -787,7 +788,7 @@
           detail: basic.entities.length - 1, entities: basic.entities.length,
           points: basic.entities.reduce(function (n, e) { return n + (e.points ? e.points.length : 1); }, 0),
           lines: basic.shapes.line, arcs: basic.shapes.circle + basic.shapes.ellipse,
-          aiAssist: !!aiSpec, kind: kind, quality: { score: 0.5, circles: 0, warn: !aiSpec, suggestion: !aiSpec ? 'AI 基本形狀為示意，相似度未保證，建議描線模式' : '' }, widthMm: +(bw * scale).toFixed(2),
+          aiAssist: !!aiSpec, kind: kind, quality: { score: null, circles: 0, warn: true, suggestion: 'AI 基本形狀為示意非精確，建議描線模式' }, widthMm: +(bw * scale).toFixed(2),
           heightMm: +(bh * scale).toFixed(2), sourceWidth: w, sourceHeight: h } };
     }
     var eps = detail >= 85 ? 0.6 : 9 - detail * 0.08; // 不簡化：描線也保留全部細節
@@ -870,54 +871,92 @@
   /* 自帶 DXF 寫入（不依賴 PDF 轉 CAD 的 dxf-core，該功能取消也不受影響）：
      HEADER(mm)＋圖層表＋BLOCK 定義（LWPOLYLINE）＋模型空間 INSERT。 */
   function blockToDxf(block) {
+    /* #525 嚴格 CAD 相容：補齊 LTYPE/STYLE/LAYER/BLOCK_RECORD 表、
+       owner handle 指向對應 BLOCK_RECORD、$EXTMIN/$EXTMAX/$HANDSEED
+       與 OBJECTS 根字典（同 cad-core dxfDocument 慣例）；缺這些
+       OpenCAD 類嚴格檢視器會丟棄 INSERT、畫面空白。 */
     var handle = 0x10;
     function H() { return (handle++).toString(16).toUpperCase(); }
     var out = [];
     function pair(c, v) { out.push(String(c), String(v)); }
     function section(name) { pair(0, 'SECTION'); pair(2, name); }
     function endsec() { pair(0, 'ENDSEC'); }
-    section('HEADER');
-    pair(9, '$ACADVER'); pair(1, 'AC1021');
-    pair(9, '$INSUNITS'); pair(70, 4); // 4 = mm
-    pair(9, '$MEASUREMENT'); pair(70, 1);
-    endsec();
+    var bname = /^[0-9]/.test(block.name || '') ? 'B_' + block.name : (block.name || 'IMAGE_BLOCK');
     var layerSet = [['0', 7]];
     block.entities.forEach(function (e) {
       if (!layerSet.some(function (L) { return L[0] === e.layer; }))
         layerSet.push([e.layer, /VALVE|ROUND/.test(e.layer) ? 1 : /PIPE|LABEL/.test(e.layer) ? 5 : /CUP/.test(e.layer) ? 4 : /DETAIL|PART|BODY|BASE/.test(e.layer) ? 8 : 7]);
     });
+    // 圖面範圍（EXTMIN/EXTMAX，缺了部分檢視器拒載或縮到看不見）
+    var minX = 0, minY = 0, maxX = 0, maxY = 0, hasExt = false;
+    function ext(x, y) { if (!isFinite(x) || !isFinite(y)) return;
+      if (!hasExt) { minX = maxX = x; minY = maxY = y; hasExt = true; }
+      else { minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+             minY = Math.min(minY, y); maxY = Math.max(maxY, y); } }
+    block.entities.forEach(function (e) {
+      if (e.type === 'circle') { ext(e.cx - e.r, e.cy - e.r); ext(e.cx + e.r, e.cy + e.r); }
+      else if (e.type === 'ellipse') { var rr = Math.max(e.rx || 0, e.ry || 0);
+        ext(e.cx - rr, e.cy - rr); ext(e.cx + rr, e.cy + rr); }
+      else if (e.type === 'text') ext(e.x, e.y);
+      else (e.points || []).forEach(function (p) { ext(p[0], p[1]); });
+    });
     section('TABLES');
-    pair(0, 'TABLE'); pair(2, 'LAYER'); pair(5, H()); pair(330, 0);
-    pair(100, 'AcDbSymbolTable'); pair(70, layerSet.length);
+    function tableHead(name, count) {
+      var th = H();
+      pair(0, 'TABLE'); pair(2, name); pair(5, th); pair(330, 0);
+      pair(100, 'AcDbSymbolTable'); pair(70, count);
+      return th;
+    }
+    var ltypeTable = tableHead('LTYPE', 1);
+    pair(0, 'LTYPE'); pair(5, H()); pair(330, ltypeTable);
+    pair(100, 'AcDbSymbolTableRecord'); pair(100, 'AcDbLinetypeTableRecord');
+    pair(2, 'Continuous'); pair(70, 0); pair(3, 'Continuous'); pair(72, 65);
+    pair(73, 0); pair(40, 0);
+    pair(0, 'ENDTAB');
+    var styleTable = tableHead('STYLE', 1);
+    pair(0, 'STYLE'); pair(5, H()); pair(330, styleTable);
+    pair(100, 'AcDbSymbolTableRecord'); pair(100, 'AcDbTextStyleTableRecord');
+    pair(2, 'Standard'); pair(70, 0); pair(40, 0); pair(41, 1); pair(50, 0);
+    pair(71, 0); pair(42, 2.5); pair(3, 'txt'); pair(4, '');
+    pair(0, 'ENDTAB');
+    var layerTable = tableHead('LAYER', layerSet.length);
     layerSet.forEach(function (L) {
-      pair(0, 'LAYER'); pair(5, H()); pair(330, 0);
+      pair(0, 'LAYER'); pair(5, H()); pair(330, layerTable);
       pair(100, 'AcDbSymbolTableRecord'); pair(100, 'AcDbLayerTableRecord');
       pair(2, L[0]); pair(70, 0); pair(62, L[1]); pair(6, 'Continuous');
     });
     pair(0, 'ENDTAB');
+    var blockRecTable = tableHead('BLOCK_RECORD', 3);
+    var rec = {};
+    ['*Model_Space', '*Paper_Space', bname].forEach(function (bn) {
+      rec[bn] = H();
+      pair(0, 'BLOCK_RECORD'); pair(5, rec[bn]); pair(330, blockRecTable);
+      pair(100, 'AcDbSymbolTableRecord'); pair(100, 'AcDbBlockTableRecord');
+      pair(2, bn); pair(70, 0);
+    });
+    pair(0, 'ENDTAB');
     endsec();
     section('BLOCKS');
-    // *Model_Space / *Paper_Space 空定義（CAD 相容慣例）
-    ['*Model_Space', '*Paper_Space'].forEach(function (n) {
-      pair(0, 'BLOCK'); pair(5, H()); pair(330, 0);
+    function blockBegin(name, owner) {
+      pair(0, 'BLOCK'); pair(5, H()); pair(330, owner);
       pair(100, 'AcDbEntity'); pair(8, '0'); pair(100, 'AcDbBlockBegin');
-      pair(2, n); pair(70, 0); pair(10, 0); pair(20, 0); pair(30, 0); pair(3, n); pair(1, '');
-      pair(0, 'ENDBLK'); pair(5, H()); pair(330, 0);
+      pair(2, name); pair(70, 0);
+      pair(10, 0); pair(20, 0); pair(30, 0); pair(3, name); pair(1, '');
+    }
+    function blockEnd(owner) {
+      pair(0, 'ENDBLK'); pair(5, H()); pair(330, owner);
       pair(100, 'AcDbEntity'); pair(8, '0'); pair(100, 'AcDbBlockEnd');
-    });
-    pair(0, 'BLOCK'); pair(5, H()); pair(330, 0);
-    pair(100, 'AcDbEntity'); pair(8, '0'); pair(100, 'AcDbBlockBegin');
-    pair(2, block.name); pair(70, 0);
-    pair(10, 0); pair(20, 0); pair(30, 0); // 圖塊原點＝左下角
-    pair(3, block.name); pair(1, '');
+    }
+    blockBegin('*Model_Space', rec['*Model_Space']); blockEnd(rec['*Model_Space']);
+    blockBegin('*Paper_Space', rec['*Paper_Space']); blockEnd(rec['*Paper_Space']);
+    blockBegin(bname, rec[bname]);
     block.entities.forEach(function (e) {
       if (e.type === 'circle') {
-        pair(0, 'CIRCLE'); pair(5, H()); pair(330, 0);
+        pair(0, 'CIRCLE'); pair(5, H()); pair(330, rec[bname]);
         pair(100, 'AcDbEntity'); pair(8, e.layer); pair(100, 'AcDbCircle');
         pair(10, e.cx); pair(20, e.cy); pair(30, 0); pair(40, e.r); return;
       }
       if (e.type === 'ellipse') {
-        /* angle 為長軸方向時保留旋轉，不拉回水平/垂直（同 cad-core） */
         var major, minor, mx, my;
         if (e.angle != null && isFinite(e.angle)) {
           major = e.rx; minor = e.ry;
@@ -926,44 +965,60 @@
           major = Math.max(e.rx, e.ry); minor = Math.min(e.rx, e.ry);
           mx = e.rx >= e.ry ? major : 0; my = e.rx >= e.ry ? 0 : major;
         }
-        pair(0, 'ELLIPSE'); pair(5, H()); pair(330, 0);
+        pair(0, 'ELLIPSE'); pair(5, H()); pair(330, rec[bname]);
         pair(100, 'AcDbEntity'); pair(8, e.layer); pair(100, 'AcDbEllipse');
         pair(10, e.cx); pair(20, e.cy); pair(30, 0);
         pair(11, mx); pair(21, my); pair(31, 0);
         pair(40, major ? +(minor / major).toFixed(6) : 1); pair(41, 0); pair(42, 6.283185307179586); return;
       }
       if (e.type === 'text') {
-        pair(0, 'TEXT'); pair(5, H()); pair(330, 0);
+        pair(0, 'TEXT'); pair(5, H()); pair(330, rec[bname]);
         pair(100, 'AcDbEntity'); pair(8, e.layer); pair(100, 'AcDbText');
         pair(10, e.x); pair(20, e.y); pair(30, 0); pair(40, e.height || 10);
-        pair(1, e.text); pair(50, 0); return;
+        pair(1, String(e.text || '').replace(/[\r\n]+/g, ' ')); pair(50, 0); return;
       }
       if (e.type === 'line') {
-        pair(0, 'LINE'); pair(5, H()); pair(330, 0);
+        pair(0, 'LINE'); pair(5, H()); pair(330, rec[bname]);
         pair(100, 'AcDbEntity'); pair(8, e.layer); pair(100, 'AcDbLine');
         pair(10, e.points[0][0]); pair(20, e.points[0][1]); pair(30, 0);
         pair(11, e.points[1][0]); pair(21, e.points[1][1]); pair(31, 0); return;
       }
-      pair(0, 'LWPOLYLINE'); pair(5, H()); pair(330, 0);
+      pair(0, 'LWPOLYLINE'); pair(5, H()); pair(330, rec[bname]);
       pair(100, 'AcDbEntity'); pair(8, e.layer);
       pair(100, 'AcDbPolyline'); pair(90, e.points.length); pair(70, e.closed ? 1 : 0);
       e.points.forEach(function (pt, pi) {
         pair(10, pt[0]); pair(20, pt[1]);
-        if (e.bulges && e.bulges[pi]) pair(42, e.bulges[pi]); // 圓弧段
+        if (e.bulges && e.bulges[pi]) pair(42, e.bulges[pi]);
       });
     });
-    pair(0, 'ENDBLK'); pair(5, H()); pair(330, 0);
-    pair(100, 'AcDbEntity'); pair(8, '0'); pair(100, 'AcDbBlockEnd');
+    blockEnd(rec[bname]);
     endsec();
     section('ENTITIES');
-    pair(0, 'INSERT'); pair(5, H()); pair(330, 0);
+    pair(0, 'INSERT'); pair(5, H()); pair(330, rec['*Model_Space']);
     pair(100, 'AcDbEntity'); pair(8, '0'); pair(100, 'AcDbBlockReference');
-    pair(2, block.name);
+    pair(2, bname);
     pair(10, 0); pair(20, 0); pair(30, 0);
     pair(41, 1); pair(42, 1); pair(43, 1); pair(50, 0);
     endsec();
+    section('OBJECTS');
+    pair(0, 'DICTIONARY'); pair(5, H()); pair(330, 0);
+    pair(100, 'AcDbDictionary'); pair(281, 1);
+    endsec();
     pair(0, 'EOF');
-    return out.join('\n') + '\n';
+    var header = [];
+    function hpair(c, v) { header.push(String(c), String(v)); }
+    hpair(0, 'SECTION'); hpair(2, 'HEADER');
+    hpair(9, '$ACADVER'); hpair(1, 'AC1021');
+    hpair(9, '$DWGCODEPAGE'); hpair(3, 'ANSI_1252');
+    hpair(9, '$EXTMIN'); hpair(10, minX); hpair(20, minY); hpair(30, 0);
+    hpair(9, '$EXTMAX'); hpair(10, maxX); hpair(20, maxY); hpair(30, 0);
+    hpair(9, '$LIMMIN'); hpair(10, minX); hpair(20, minY);
+    hpair(9, '$LIMMAX'); hpair(10, maxX); hpair(20, maxY);
+    hpair(9, '$HANDSEED'); hpair(5, handle.toString(16).toUpperCase());
+    hpair(9, '$INSUNITS'); hpair(70, 4); // 4 = mm
+    hpair(9, '$MEASUREMENT'); hpair(70, 1);
+    hpair(0, 'ENDSEC');
+    return header.concat(out).join('\n') + '\n';
   }
 
 
@@ -972,15 +1027,16 @@
     var colors = { 'BLOCK-BASE': 8, 'BLOCK-BODY': 8, 'BLOCK-CUP': 4, 'BLOCK-PART': 8,
       'BLOCK-PIPE': 5, 'BLOCK-LABEL': 5, 'BLOCK-VALVE': 1, 'BLOCK-ROUND': 1,
       'BLOCK-EQUIP': 7, 'BLOCK-OUTLINE': 7, 'BLOCK-DETAIL': 8 };
+    function safeLayer(L) { return String(L || '0').replace(/[^A-Za-z0-9_\-\u4e00-\u9fff]/g, '_') || '0'; }
     var layers = [];
     block.entities.forEach(function (e) { if (layers.indexOf(e.layer) < 0) layers.push(e.layer); });
     var out = ['; PWD-Editor basic-shape AutoCAD script (mm)', '-UNITS', '2', '4', '1', '4', '0', 'N'];
     layers.forEach(function (L) {
-      out.push('-LAYER', 'M', L, 'C', String(colors[L] || 7), '', '');
+      out.push('-LAYER', 'M', safeLayer(L), 'C', String(colors[L] || 7), '', '');
     });
     function pt(p) { return p[0].toFixed(1) + ',' + p[1].toFixed(1); }
     block.entities.forEach(function (e) {
-      out.push('-LAYER', 'S', e.layer, '');
+      out.push('-LAYER', 'S', safeLayer(e.layer), '');
       if (e.type === 'circle') out.push('CIRCLE', pt([e.cx, e.cy]), e.r.toFixed(1));
       else if (e.type === 'ellipse') {
         if (e.angle != null && isFinite(e.angle)) {
@@ -993,7 +1049,7 @@
             pt(horiz ? [e.cx + e.rx, e.cy] : [e.cx, e.cy + e.ry]),
             (horiz ? e.ry : e.rx).toFixed(1));
         }
-      } else if (e.type === 'text') out.push('TEXT', pt([e.x, e.y]), (e.height || 10).toFixed(1), '0', e.text);
+      } else if (e.type === 'text') out.push('TEXT', pt([e.x, e.y]), (e.height || 10).toFixed(1), '0', String(e.text || '').replace(/[\r\n]+/g, ' '));
       else if (e.type === 'line') out.push('LINE', pt(e.points[0]), pt(e.points[1]), '');
       else {
         out.push('PLINE');
