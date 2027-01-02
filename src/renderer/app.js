@@ -77,7 +77,7 @@ function opts() {
   const fillOn = $('#opt-fill-on') && $('#opt-fill-on').checked;
   return {
     color: $('#opt-color').value,
-    size: parseInt($('#opt-size').value, 10) || 16,
+    size: Math.max(1, Math.min(500, parseFloat($('#opt-size').value) || 16)), /* #508 小數大小不截斷 */
     lineWidth: window.CalloutCore ? window.CalloutCore.clampLineWidth($('#opt-linewidth').value)
       : Math.max(0.1, Math.min(60, parseFloat($('#opt-linewidth').value) || 2)),
     opacity: Math.max(0, Math.min(100, parseInt($('#opt-opacity').value, 10) || 0)) / 100,

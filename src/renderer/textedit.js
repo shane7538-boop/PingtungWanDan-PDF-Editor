@@ -742,7 +742,7 @@ overlay.addEventListener('pointerup', (e) => {
   const rect = overlay.getBoundingClientRect();
   const vx2 = e.clientX - rect.left;
   const dragW = Math.abs(vx2 - textDrag.vx);
-  const size = parseInt($('#opt-size').value, 10) || 16;
+  const size = Math.max(1, Math.min(500, parseFloat($('#opt-size').value) || 16)); /* #508 小數不截斷 */
   const widthPt = dragW > 30 ? dragW / B.scale : 320;
   const block = {
     x: textDrag.px, y: textDrag.py - size * 1.4, w: widthPt, h: size * 1.4,

@@ -79,7 +79,7 @@ function applyPrefs(startup) {
     timer = setTimeout(() => { savePrefs().catch(() => {}); }, 300);
   };
   const map = { 'opt-color': ['defaultColor', v => v],
-    'opt-size': ['defaultFontSize', v => parseInt(v, 10) || null],
+    'opt-size': ['defaultFontSize', v => parseFloat(v) || null], /* #508 小數記住 */
     'opt-linewidth': ['defaultLineWidth', v => parseFloat(v) || null],
     'opt-linewidth-range': ['defaultLineWidth', v => parseFloat(v) || null],
     'opt-opacity': ['defaultOpacity', v => { const n = parseInt(v, 10); return isNaN(n) ? null : n; }],

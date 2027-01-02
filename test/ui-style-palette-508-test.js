@@ -105,6 +105,24 @@ app.whenReady().then(async () => {
     check('新增後七種且套用字級', await waitFor(
       `document.querySelectorAll('[data-style-id]').length===7 && document.querySelector('#opt-size').value==='27.5'`));
     check('已存本機', await ev(`(window.AppBridge.store.annStyles||[]).some(s=>s.name==='我的藍筆'&&s.size===27.5)`));
+    /* 複驗補：套用後實際畫文字，小數大小不得被 parseInt 截斷成 27 */
+    await ev(`window.AppBridge.setTool('text')`);
+    const pr = await ev(`(() => { const r = document.querySelector('#page-holder').getBoundingClientRect();
+      return { x: r.left, y: r.top, w: r.width, h: r.height }; })()`);
+    const tx1 = pr.x + pr.w * 0.25, ty1 = pr.y + pr.h * 0.25;
+    const tx2 = pr.x + pr.w * 0.65, ty2 = pr.y + pr.h * 0.4;
+    mouse('mouseDown', tx1, ty1); await sleep(80);
+    for (let i = 1; i <= 5; i++) { mouse('mouseMove', tx1 + (tx2 - tx1) * i / 5, ty1 + (ty2 - ty1) * i / 5); await sleep(50); }
+    mouse('mouseUp', tx2, ty2); await sleep(600);
+    await ev(`(() => { const ed = document.querySelector('.ann-editor, [contenteditable="true"]');
+      if (ed) { ed.focus(); document.execCommand('insertText', false, '小數字級'); } })()`);
+    await sleep(300);
+    wc.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+    wc.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+    await sleep(500);
+    check('新文字標註字級 27.5 不截斷', await ev(
+      `window.AppBridge.pages.flatMap(p => p.anns || []).some(a => a.text && a.text.includes('小數字級') && a.size === 27.5)`));
+    await ev(`window.AppBridge.setTool('select')`);
     /* 連點兩下直接編輯 */
     const c = await ev(`(() => { const el=[...document.querySelectorAll('[data-style-id]')].find(e=>e.textContent.includes('我的藍筆'));
       const r=el.getBoundingClientRect(); return {x:r.left+r.width/2,y:r.top+r.height/2}; })()`);
