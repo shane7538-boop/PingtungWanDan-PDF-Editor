@@ -1,0 +1,12 @@
+const assert=require('assert');const C=require('../src/style-palette-core.js');
+let n=0;const t=(name,fn)=>{fn();n++;console.log('ok',name)};
+t('frameBg default follow',()=>assert.strictEqual(C.normalizeStyle({}).frameBg,'follow'));
+t('transparent',()=>assert.strictEqual(C.normalizeStyle({frameBg:'transparent'}).frameBg,'transparent'));
+t('custom hex',()=>assert.strictEqual(C.normalizeStyle({frameBg:'#AABBCC'}).frameBg,'#aabbcc'));
+t('bad -> follow',()=>assert.strictEqual(C.normalizeStyle({frameBg:'red'}).frameBg,'follow'));
+t('resolve follow',()=>assert.strictEqual(C.resolveFrameBg('follow','#fff59d'),'#fff59d'));
+t('resolve transparent',()=>assert.strictEqual(C.resolveFrameBg('transparent','#fff'),'transparent'));
+t('resolve custom',()=>assert.strictEqual(C.resolveFrameBg('#123456','#fff'),'#123456'));
+t('text bg transparent kept',()=>assert.strictEqual(C.normalizeStyle({bgColor:'transparent'}).bgColor,'transparent'));
+t('store roundtrip',()=>{const l=C.mergeStyles([{id:'x',name:'x',frameBg:'transparent',bgColor:'transparent'}]);const d=C.diffForStore(l);const m=C.mergeStyles(d);assert.strictEqual(m.find(s=>s.id==='x').frameBg,'transparent')});
+console.log(n+'/9 frame-bg');

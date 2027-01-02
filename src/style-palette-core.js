@@ -17,6 +17,9 @@
     if (!isFinite(n)) n = fallback;
     return Math.max(min, Math.min(max, n));
   }
+  function frameBg(v){ if(v==='transparent'||v==='follow')return v; var h=hex(v,null); return h||'follow'; }
+  /* 框體背景解析：follow=跟隨樣式庫 fill，transparent=透明，#hex=自選 */
+  function resolveFrameBg(fb, libraryFill){ var v=frameBg(fb); if(v==='follow')return libraryFill||undefined; return v; }
   function normalizeStyle(raw, fallback) {
     var f = fallback || {};
     var r = raw || {};
@@ -34,7 +37,8 @@
       italic: r.italic != null ? !!r.italic : !!f.italic,
       underline: r.underline != null ? !!r.underline : !!f.underline,
       textColor: hex(r.textColor, hex(f.textColor, color)),
-      bgColor: hex(r.bgColor, hex(f.bgColor, '#ffffff'))
+      bgColor: (r.bgColor==='transparent'||(!r.bgColor&&f.bgColor==='transparent'))?'transparent':hex(r.bgColor,hex(f.bgColor,'#ffffff')),
+      frameBg: frameBg(r.frameBg!=null?r.frameBg:f.frameBg)
     };
   }
   var DEFAULTS = [
@@ -64,7 +68,7 @@
     }).map(function (s) { return normalizeStyle(s); });
   }
   var api = { DEFAULTS: DEFAULTS, normalizeStyle: normalizeStyle,
-    mergeStyles: mergeStyles, diffForStore: diffForStore, hex: hex };
+    mergeStyles: mergeStyles, diffForStore: diffForStore, hex: hex, frameBg: frameBg, resolveFrameBg: resolveFrameBg };
   global.StylePaletteCore = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -814,8 +814,8 @@ function bindScrollPageEdit(holder, idx) {
       const cst = window.CalloutCore
         ? window.CalloutCore.styleByName(B.calloutStyleName || '紅色') : { color: o.color };
       draft = { type: 'callout', points: [drag.start], ...r, text: '標註文字',
-        color: cst.color, borderColor: cst.color, fill: cst.fill, cloud: cst.cloud, dashed: cst.dashed, shape: cst.shape, borderStyle: cst.borderStyle, lineWidthMul: cst.lineWidthMul, textColor: cst.textColor,
-        styleName: cst.name, lineWidth: o.lineWidth, size: 12,
+        color: cst.color, borderColor: cst.color, fill: cst.fill, cloud: cst.cloud, dashed: cst.dashed, shape: cst.shape, borderStyle: cst.borderStyle, lineWidthMul: cst.lineWidthMul,
+        styleName: cst.name, lineWidth: o.lineWidth, ...(B.annStyleFields ? B.annStyleFields(o, cst) : { textColor: cst.textColor, size: 12 }),
         arrowStyle: (window.CalloutCore && window.CalloutCore.isNoLeaderShape(cst.shape)) ? 'none' : o.arrowStyle, arrowSize: o.arrowSize,
         leaderStyle: o.leaderStyle, leaderShape: o.leaderShape };
     }
