@@ -529,6 +529,14 @@ function bindScrollPageEdit(holder, idx) {
           ownsHistory: !res.created,
           grab: [px - B.annAnchor(res.ann)[0], py - B.annAnchor(res.ann)[1]] };
         startMoveDoc(drag);
+      } else if (res && res.kind === 'text' && !res.additive &&
+          tool === 'editobjects' && down &&
+          !(drag && drag.kind === 'marquee' &&
+            Math.hypot(drag.last[0] - px, drag.last[1] - py) >= 4)) {
+        /* #500 連續模式點文字按住拖移整組 */
+        drag = { kind: 'move', ann: null, last: [px, py], moved: false,
+          ownsHistory: false };
+        startMoveDoc(drag);
       }
       return;
     }
@@ -570,11 +578,13 @@ function bindScrollPageEdit(holder, idx) {
         }
         const additive = !hit && !!(e.shiftKey || e.ctrlKey || e.metaKey);
         const keepGroup = hit && B.multiSel && B.multiSel.has(hit.id) &&
-          (B.multiSel.size + (B.selectedVectors || []).length > 1);
+          (B.selectionObjectTotal ? B.selectionObjectTotal() > 1
+            : B.multiSel.size + (B.selectedVectors || []).length > 1);
         if (!additive && !keepGroup) {
           B.selectedId = hit ? hit.id : null;
           if (B.multiSel) B.multiSel.clear();
           if (B.selectVector) B.selectVector(idx, null);
+          if (B.setSelectedTextObjects) B.setSelectedTextObjects([]);
         } else if (keepGroup) B.selectedId = hit.id;
         if (hit) {
           B.pushHistory();

@@ -77,53 +77,108 @@
   }
   /* #490 內部擦除遮蓋（刪除圖片留的背景貼片/cover）不可選 */
   const isEraseCover = a => !!(a && (a._eraseCover || a._eraseRestored));
+  function selectedAnnWithPage() {
+    if (!window.AppBridge || B.selectedId == null) return null;
+    const pages = B.pages || [];
+    for (let i = 0; i < pages.length; i++) {
+      const a = (pages[i].anns || []).find(x => x.id === B.selectedId);
+      if (a) return isEraseCover(a) ? null : { ann: a, pageIdx: i };
+    }
+    return null;
+  }
   function selectedAnn() {
-    if (!window.AppBridge) return null;
-    const p = B.pages && B.pages[B.current];
-    if (!p || B.selectedId == null) return null;
-    const a = (p.anns || []).find(x => x.id === B.selectedId) || null;
-    return isEraseCover(a) ? null : a;
+    const sel = selectedAnnWithPage();
+    return sel ? sel.ann : null;
   }
   let handleLayer = null;
-  let lastHandleKey = null, lastHandleAnn = null;
-  function ensureLayer() {
-    if (handleLayer && document.body.contains(handleLayer)) return handleLayer;
-    handleLayer = document.createElement('div');
-    handleLayer.id = 'ux-handles';
-    handleLayer.style.cssText = 'position:absolute;inset:0;pointer-events:none;z-index:30;';
-    const holder = $('#page-holder');
-    if (holder) { holder.style.position = 'relative'; holder.appendChild(handleLayer); }
+  let lastHandleKey = null, lastHandleAnn = null, lastHandleHolder = null;
+  /* #501 控制點畫在選取物件實際所在的畫面：主頁/雙頁右頁/分割區/
+     連續捲動頁/分割連續頁。舊版只找目前頁、只畫主頁 holder，
+     在右頁/分割/連續選圖片把手畫到看不見處＝偶爾不出現。 */
+  function handleSurface(pageIdx) {
+    const pg = B.pages && B.pages[pageIdx];
+    if (!pg || !B.pageViewSize) return null;
+    const vs = B.pageViewSize(pg);
+    const mk = (holder, overlay, kind) => {
+      if (!holder || !overlay || holder.hidden) return null;
+      const r = overlay.getBoundingClientRect();
+      if (!r.width || !r.height) return null;
+      return { holder, overlay, kind, pageIdx,
+        scaleVal: r.width / Math.max(1, vs.w) };
+    };
+    const scrollHolder = document.querySelector(
+      '#scroll-view .scroll-page[data-idx="' + pageIdx + '"]');
+    if (scrollHolder) {
+      const s = mk(scrollHolder, scrollHolder.querySelector('canvas.ann'), 'scroll');
+      if (s) return s;
+    }
+    const splitHolders = document.querySelectorAll(
+      '.split-cont-page[data-idx="' + pageIdx + '"]');
+    for (const holder of splitHolders) {
+      const s = mk(holder, holder.querySelector('canvas.ann'), 'split-cont');
+      if (s) return s;
+    }
+    if (pageIdx === B.current) {
+      const s = mk($('#page-holder'), $('#overlay'), 'main');
+      if (s) return s;
+    }
+    if (B.secondPageIndex && pageIdx === B.secondPageIndex()) {
+      const s = mk($('#page-holder2'), $('#overlay2'), 'alt');
+      if (s) return s;
+    }
+    return null;
+  }
+  function ensureLayer(holder) {
+    if (!handleLayer) {
+      handleLayer = document.createElement('div');
+      handleLayer.id = 'ux-handles';
+      handleLayer.style.cssText = 'position:absolute;inset:0;pointer-events:none;z-index:30;';
+    }
+    if (holder && handleLayer.parentElement !== holder) {
+      /* 連續頁 holder 是 absolute 定位，不可改成 relative 破壞版面 */
+      if (getComputedStyle(holder).position === 'static')
+        holder.style.position = 'relative';
+      holder.appendChild(handleLayer);
+      lastHandleKey = null;
+    }
     return handleLayer;
   }
   function drawHandles() {
-    const layer = ensureLayer();
-    const a = selectedAnn();
-    if (!a || !['select','editobjects','editannot','callout'].includes(B.tool)) {
-      if (layer.innerHTML) layer.innerHTML = '';
-      lastHandleKey = null; lastHandleAnn = null;
+    const sel = selectedAnnWithPage();
+    const a = sel && sel.ann;
+    const surface = a ? handleSurface(sel.pageIdx) : null;
+    if (!a || !surface ||
+        !['select','editobjects','editannot','callout','editimage'].includes(B.tool)) {
+      if (handleLayer && handleLayer.innerHTML) handleLayer.innerHTML = '';
+      lastHandleKey = null; lastHandleAnn = null; lastHandleHolder = null;
       return;
     }
+    const layer = ensureLayer(surface.holder);
     const bb = bbox(a);
-    /* 定時重畫只在狀態真的變了才重建控制點：每 400ms 無條件重建會在
-       拖曳/懸停中把手換掉。物件身分也入 key，Undo 還原出新物件時
-       控制點閉包才不會指到舊物件。 */
-    const dims = B.curDims || {};
-    /* #490 key 含 CropBox 原點與旋轉：復原/重選後原點或角度變了
-       卻沿用舊控制點，框就與圖片位置不一致。 */
-    const key = [a.id, a.type, B.tool, B.current, B.scale, B.viewMode,
-      dims.w, dims.h, dims.rot, dims.ox || 0, dims.oy || 0,
+    const toView = (x, y) => B.pdfToViewAlt(x, y, B.pages[sel.pageIdx],
+      surface.scaleVal);
+    const tl0 = toView(bb.x, bb.y + bb.h);
+    const br0 = toView(bb.x + bb.w, bb.y);
+    /* 定時重畫只在狀態真的變了才重建控制點。key 含實際座標與
+       所在畫面：縮放渲染競態算出舊座標時，座標修正後 key 不同
+       會重畫，不沿用錯位把手（#501）。 */
+    const key = [a.id, a.type, B.tool, sel.pageIdx, surface.kind,
+      surface.scaleVal, B.viewMode,
       bb.x, bb.y, bb.w, bb.h, a.rotation || 0,
+      Math.round(tl0[0] * 10), Math.round(tl0[1] * 10),
+      Math.round(br0[0] * 10), Math.round(br0[1] * 10),
+      surface.overlay.clientWidth, surface.overlay.clientHeight,
       a.points ? a.points.length : 0].join('|');
-    if (key === lastHandleKey && a === lastHandleAnn && layer.children.length) return;
-    lastHandleKey = key; lastHandleAnn = a;
+    if (key === lastHandleKey && a === lastHandleAnn &&
+        surface.holder === lastHandleHolder && layer.children.length) return;
+    lastHandleKey = key; lastHandleAnn = a; lastHandleHolder = surface.holder;
     layer.innerHTML = '';
-    const tl = B.pdfToView(bb.x, bb.y + bb.h);
-    const br = B.pdfToView(bb.x + bb.w, bb.y);
+    const tl = [Math.min(tl0[0], br0[0]), Math.min(tl0[1], br0[1])];
+    const br = [Math.max(tl0[0], br0[0]), Math.max(tl0[1], br0[1])];
     const box = document.createElement('div');
     box.style.cssText = `position:absolute;left:${tl[0]}px;top:${tl[1]}px;width:${br[0] - tl[0]}px;height:${br[1] - tl[1]}px;border:1.5px solid #1565c0;pointer-events:none;`;
     layer.appendChild(box);
     const pts = [];
-    // 端點/頂點把手（points 為 [x, y] 陣列）
     if ((a.type === 'line' || a.type === 'arrow') && a.points && a.points.length >= 2) {
       pts.push({ kind: 'vertex', i: 0, x: ptX(a.points[0]), y: ptY(a.points[0]) },
                { kind: 'vertex', i: 1, x: ptX(a.points[1]), y: ptY(a.points[1]) });
@@ -138,27 +193,28 @@
        [bb.x, bb.y, 'sw'], [cx, bb.y, 's'], [bb.x + bb.w, bb.y, 'se']]
         .forEach(([x, y, dir]) => pts.push({ kind: 'resize', dir, x, y }));
       if (a.type !== 'table')
-        pts.push({ kind: 'rotate', x: cx, y: bb.y + bb.h + 24 / B.scale });
+        pts.push({ kind: 'rotate', x: cx, y: bb.y + bb.h + 24 / surface.scaleVal });
     }
     pts.forEach(pt => {
-      const v = B.pdfToView(pt.x, pt.y);
+      const v = toView(pt.x, pt.y);
       const h = document.createElement('div');
       const isRot = pt.kind === 'rotate';
       h.style.cssText = `position:absolute;left:${v[0] - 5}px;top:${v[1] - 5}px;width:10px;height:10px;background:${isRot ? '#ff9800' : '#fff'};border:1.5px solid #1565c0;border-radius:${isRot ? '50%' : '2px'};pointer-events:auto;cursor:${isRot ? 'grab' : ({n:'ns-resize',s:'ns-resize',e:'ew-resize',w:'ew-resize',ne:'nesw-resize',sw:'nesw-resize',nw:'nwse-resize',se:'nwse-resize'}[pt.dir] || 'nwse-resize')};z-index:31;`;
       h.title = isRot ? '拖曳旋轉' : '拖曳調整大小（上下左右/四角）';
       h.dataset.handleDir = pt.dir || pt.kind;
-      h.addEventListener('pointerdown', e => startHandleDrag(e, a, pt, bb));
+      h.addEventListener('pointerdown', e => startHandleDrag(e, a, pt, bb, surface));
       layer.appendChild(h);
     });
   }
-  function startHandleDrag(e, a, pt, bb0) {
+  function startHandleDrag(e, a, pt, bb0, surface) {
     e.preventDefault(); e.stopPropagation();
     const orig = JSON.parse(JSON.stringify(a));
     const ratio = bb0.h ? bb0.w / bb0.h : 1;
     let historyPushed = false; // 真的拖動了才寫歷史，點一下控制點不污染 Undo
     const move = ev => {
-      const rect = $('#overlay').getBoundingClientRect();
-      const pv = B.viewToPdf(ev.clientX - rect.left, ev.clientY - rect.top);
+      const rect = surface.overlay.getBoundingClientRect();
+      const pv = B.viewToPdfAlt(ev.clientX - rect.left, ev.clientY - rect.top,
+        B.pages[surface.pageIdx], surface.scaleVal);
       const p = { x: pv[0], y: pv[1] };
       if (!historyPushed) {
         if (Math.hypot(p.x - pt.x, p.y - pt.y) < 0.5) return;
@@ -208,12 +264,12 @@
           // callout 只改註解框，目標點 points[0] 不動
         }
       }
-      B.drawOverlay(); drawHandles();
+      if (B.refreshAnnSurfaces) B.refreshAnnSurfaces(); else { B.drawOverlay(); drawHandles(); }
     };
     const up = () => {
       document.removeEventListener('pointermove', move);
       document.removeEventListener('pointerup', up);
-      B.drawOverlay(); drawHandles(); B.updateProps();
+      if (B.refreshAnnSurfaces) B.refreshAnnSurfaces(); else { B.drawOverlay(); drawHandles(); } B.updateProps();
     };
     document.addEventListener('pointermove', move);
     document.addEventListener('pointerup', up);
@@ -672,6 +728,7 @@
     if (e.key === 'Escape') {
       if (B.tool !== 'select') B.setTool('select');
       B.selectedId = null; B.multiSel.clear(); B.selectedVector = null;
+      if (B.setSelectedTextObjects) B.setSelectedTextObjects([]);
       if (B.updateProps) B.updateProps();
       /* Esc 取消縮圖多選（wang 實機：多選無法取消、Esc 沒用。
          真因：Esc 只清註解/文字選取，沒清 thumbSel） */
@@ -705,6 +762,16 @@
       if (page && B.multiSel.size)
         (page.anns || []).filter(x => B.multiSel.has(x.id))
           .forEach(x => translate(x, dx, dy));
+      if (B.moveSelectedTexts) B.moveSelectedTexts(B.current, dx, dy);
+      B.drawOverlay(); drawHandles(); return;
+    }
+    if (!a && (B.selectedTexts || []).length && e.key.startsWith('Arrow')) {
+      e.preventDefault();
+      const step = e.shiftKey ? 10 : 1;
+      const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+      const dy = e.key === 'ArrowUp' ? step : e.key === 'ArrowDown' ? -step : 0;
+      B.pushHistory();
+      if (B.moveSelectionGroup) B.moveSelectionGroup(B.current, dx, dy, null);
       B.drawOverlay(); drawHandles(); return;
     }
     if (a && e.key.startsWith('Arrow')) {
@@ -714,7 +781,9 @@
       const dy = e.key === 'ArrowUp' ? step : e.key === 'ArrowDown' ? -step : 0;
       const page = B.pages && B.pages[B.current];
       B.pushHistory();
-      (page.anns || []).filter(x => B.multiSel.has(x.id) || x.id === a.id)
+      if ((B.selectedTexts || []).length && B.moveSelectionGroup)
+        B.moveSelectionGroup(B.current, dx, dy, a);
+      else (page.anns || []).filter(x => B.multiSel.has(x.id) || x.id === a.id)
         .forEach(x => translate(x, dx, dy));
       B.drawOverlay(); drawHandles();
     }
@@ -843,11 +912,18 @@
                 ny + (q[1] + (edit0.dy || 0) - bb0.y) * ky - (edit0.dy || 0)]) };
             } else patch = { dx, dy, scaleX:sx, scaleY:sy };
           }
-          if (!hitDir && group.length + groupAnns.length > 1) {
+          if (!hitDir && (group.length + groupAnns.length > 1 ||
+              (B.selectedTexts || []).length)) {
             const ddx = p.x - p0.x, ddy = p.y - p0.y;
             group.forEach(g => B.applyVectorEdit(g.pageIdx, g.shape, {
               dx: (g.edit0.dx || 0) + ddx, dy: (g.edit0.dy || 0) + ddy }));
             groupAnns.forEach(x => translate(x, ddx - lastDelta[0], ddy - lastDelta[1]));
+            if (B.materializeSelectedTexts) {
+              /* 首次移動文字轉成物件後加入 groupAnns，後續增量才跟得上 */
+              const made = B.materializeSelectedTexts(sv.pageIdx,
+                ddx - lastDelta[0], ddy - lastDelta[1]);
+              made.forEach(m => groupAnns.push(m.ann));
+            }
             lastDelta = [ddx, ddy];
           } else B.applyVectorEdit(sv.pageIdx, sh, patch);
           B.drawOverlay();
@@ -916,7 +992,8 @@
     }
     if (B.tool === 'editobjects' || B.tool === 'editimage') {
       e.preventDefault(); e.stopPropagation();
-      const pending = { startX: e.clientX, startY: e.clientY, startPdf: pdfPoint(e), down: true };
+      const pending = { startX: e.clientX, startY: e.clientY, startPdf: pdfPoint(e), down: true,
+        additive: !!(e.shiftKey || e.ctrlKey || e.metaKey) };
       const onUp = () => { pending.down = false; document.removeEventListener('pointerup', onUp); };
       document.addEventListener('pointerup', onUp);
       /* #465 編輯物件空白拖曳圈選；點一下仍走原本辨識編輯 */
@@ -991,7 +1068,11 @@
       const p = pdfPoint(e);
       const dx = p.x - objDrag.lastPdf.x, dy = p.y - objDrag.lastPdf.y;
       if (dx || dy) {
-        (objDrag.targets || []).forEach(a => translate(a, dx, dy));
+        /* #500 整組拖移含線條/文字/圖片/註解，不只拖註解 */
+        if (objDrag.groupMove && B.moveSelectionGroup)
+          B.moveSelectionGroup(objDrag.fromIdx == null ? B.current : objDrag.fromIdx,
+            dx, dy, (objDrag.targets || [])[0] || null);
+        else (objDrag.targets || []).forEach(a => translate(a, dx, dy));
         objDrag.lastPdf = p;
         B.drawOverlay(); if (objDrag.onMove) objDrag.onMove(); drawHandles();
       }
@@ -1274,6 +1355,66 @@
       return ix * iy >= im.w * im.h * 0.9;
     });
   }
+  async function createImageEditAnn(pageIdx, hit) {
+    const page = B.pages[pageIdx];
+    const dataUrl = await extractImageDataUrl(hit.page, hit.name);
+    /* #415 只是選取既有圖片不算編輯：不 pushHistory，記原圖指紋
+       供未編輯判定；真的拖曳移動時才寫歷史。 */
+    const ann = {
+      id: Date.now() + Math.random(), type: 'imageedit',
+      x: hit.x, y: hit.y, w: hit.w, h: hit.h,
+      orig: { x: hit.x, y: hit.y, w: hit.w, h: hit.h },
+      dataUrl, opacity: 1, rotation: 0,
+      origDataHash: dataUrl && window.ImageCore
+        ? window.ImageCore.dataUrlHash(dataUrl) : null
+    };
+    page.anns.push(ann);
+    captureImageBgPatch(pageIdx, ann);
+    return ann;
+  }
+  /* #500 圈選原文件圖片：轉成 imageedit 物件回傳給圈選邏輯加入多選，
+     不在此改選取/工具（舊版圈選根本不收原圖）。已刪除/已有代表
+     物件的圖片不重複建立。 */
+  async function selectImagesInRect(pageIdx, rect) {
+    const page = B.pages && B.pages[pageIdx];
+    if (!page || page.blank || page.imageDataUrl) return [];
+    let imgs = [];
+    try { imgs = await pageImages(pageIdx); } catch (e) { return []; }
+    const out = [];
+    const vs = B.pageViewSize ? B.pageViewSize(page) : null;
+    for (const im of imgs) {
+      if (!(im.x <= rect.x + rect.w && im.x + im.w >= rect.x &&
+            im.y <= rect.y + rect.h && im.y + im.h >= rect.y)) continue;
+      /* 全頁底圖：小框選不要誤選整張底圖（框住大半才選）。 */
+      if (vs && im.w * im.h > vs.w * vs.h * 0.9 &&
+          rect.w * rect.h < im.w * im.h * 0.5) continue;
+      if (erasedImageRect(page, im)) continue;
+      const existing = (page.anns || []).find(a =>
+        a.type === 'imageedit' && a.orig && !isEraseCover(a) &&
+        Math.abs(a.orig.x - im.x) <= 1 && Math.abs(a.orig.y - im.y) <= 1 &&
+        Math.abs(a.orig.w - im.w) <= 1 && Math.abs(a.orig.h - im.h) <= 1);
+      if (existing) { captureImageBgPatch(pageIdx, existing); out.push(existing); continue; }
+      out.push(await createImageEditAnn(pageIdx, im));
+    }
+    return out;
+  }
+  function selectImageAnn(ann, pageIdx, opts) {
+    /* #500 Shift/Ctrl 加選保留整組；編輯所有內容模式不切工具，
+       否則選完圖片就離開模式，無法再加選線條/文字。 */
+    if (opts.additive) {
+      if (B.multiSel.has(ann.id)) B.multiSel.delete(ann.id);
+      else B.multiSel.add(ann.id);
+      B.selectedId = ann.id;
+    } else if (B.multiSel.has(ann.id) && B.selectionObjectTotal &&
+        B.selectionObjectTotal() > 1) {
+      B.selectedId = ann.id;
+    } else {
+      if (B.selectVector) B.selectVector(pageIdx, null);
+      if (B.setSelectedTextObjects) B.setSelectedTextObjects([]);
+      B.selectedId = ann.id; B.multiSel.clear(); B.multiSel.add(ann.id);
+    }
+    if (!opts.keepTool && !opts.additive) B.setTool('select');
+  }
   async function editObjectAtPage(pageIdx, px, py, opts) {
     opts = opts || {};
     if (!B.pages.length) { B.status('請先開啟 PDF'); return null; }
@@ -1295,8 +1436,8 @@
       px >= a.x && px <= a.x + a.w && py >= a.y && py <= a.y + a.h);
     if (existing) {
       captureImageBgPatch(pageIdx, existing);
-      B.selectedId = existing.id; B.multiSel.clear(); B.multiSel.add(existing.id);
-      B.setTool('select'); redraw(); B.updateProps(); drawHandles();
+      selectImageAnn(existing, pageIdx, opts);
+      redraw(); B.updateProps(); drawHandles();
       B.status('已選取第 ' + (pageIdx + 1) + ' 頁圖片：拖曳移動、拉角縮放（Shift 等比例）、橘色把手旋轉、右鍵更多功能');
       if (opts.openEditor && window.ImageEditor) {
         window.ImageEditor.open(existing, opts.onCommit);
@@ -1317,23 +1458,13 @@
       B.status('此圖片已刪除（Ctrl+Z 可復原），存檔時真移除');
       return null;
     }
-    const dataUrl = await extractImageDataUrl(hit.page, hit.name);
-    /* #415 只是選取既有圖片不算編輯：不 pushHistory（snapshot 會標
-       dirty），記原圖指紋供未編輯判定；真的拖曳移動時才寫歷史。 */
-    const ann = {
-      id: Date.now() + Math.random(), type: 'imageedit',
-      x: hit.x, y: hit.y, w: hit.w, h: hit.h,
-      orig: { x: hit.x, y: hit.y, w: hit.w, h: hit.h },
-      dataUrl, opacity: 1, rotation: 0,
-      origDataHash: dataUrl && window.ImageCore
-        ? window.ImageCore.dataUrlHash(dataUrl) : null
-    };
-    page.anns.push(ann);
-    captureImageBgPatch(pageIdx, ann);
-    B.selectedId = ann.id; B.multiSel.clear(); B.multiSel.add(ann.id);
-    B.setTool('select');
+    const ann = await createImageEditAnn(pageIdx, hit);
+    const dataUrl = ann.dataUrl;
+    selectImageAnn(ann, pageIdx, opts);
     redraw(); B.updateProps(); drawHandles();
-    B.status(dataUrl
+    B.status(opts.additive
+      ? '已多選 ' + (B.selectionObjectTotal ? B.selectionObjectTotal() : B.multiSel.size) + ' 個物件，拖曳任一個一起移動'
+      : dataUrl
       ? '已選取第 ' + (pageIdx + 1) + ' 頁既有圖片：拖曳移動、拉角縮放、旋轉、右鍵取代/擷取/刪除（匯出時底層替換原圖）'
       : '已選取第 ' + (pageIdx + 1) + ' 頁圖片位置（無法擷取像素，可右鍵取代圖片或刪除）');
     if (opts.openEditor && window.ImageEditor) {
@@ -1351,13 +1482,20 @@
         scaleVal: B.scale,
         clientX: e.clientX,
         clientY: e.clientY,
-        pending
+        pending,
+        additive: !!(pending && pending.additive)
       });
-      if (res && res.kind === 'ann' && res.ann && pending) pending.recognizedAnn = true;
-      if (res && res.kind === 'ann' && res.ann && pending && pending.down) {
+      /* #500 點到物件拖移時圈選候選不得在放開時覆寫整組選取 */
+      if (res && pending) pending.recognizedAnn = true;
+      if (res && pending && pending.down && !res.additive &&
+          (res.ann || res.kind === 'text')) {
         objDrag = {
           startX: pending.startX, startY: pending.startY,
-          lastPdf: pending.startPdf, copyFrom: null, targets: [res.ann],
+          lastPdf: pending.startPdf, copyFrom: null,
+          targets: res.ann ? [res.ann] : [],
+          groupMove: true, fromIdx: B.current,
+          grab: res.ann ? [pending.startPdf.x - B.annAnchor(res.ann)[0],
+            pending.startPdf.y - B.annAnchor(res.ann)[1]] : null,
           started: false, historyPushed: false, onMove: null
         };
       }
@@ -1446,7 +1584,7 @@
 
   /* ---------- 雙擊註解編輯屬性 ---------- */
   document.addEventListener('dblclick', e => {
-    const scrollHolder = e.target.closest && e.target.closest('#scroll-view .scroll-page');
+    const scrollHolder = e.target.closest && e.target.closest('#scroll-view .scroll-page, .split-cont-page');
     if (e.target.id !== 'overlay' && e.target.id !== 'overlay2' && !scrollHolder) return;
     const pageIdx = e.target.id === 'overlay2' ? B.secondPageIndex()
       : scrollHolder ? Number(scrollHolder.dataset.idx || B.current) : B.current;
@@ -1471,9 +1609,19 @@
           if (window.ScrollView) window.ScrollView.refreshAnns(); } });
       return;
     }
+    /* #500 編輯所有內容：單點選文字物件，雙擊才原地編輯文字 */
+    if (B.tool === 'editobjects' && B.textObjectHit &&
+        B.textObjectHit(pageIdx, pv[0], pv[1]) && B.inlineEditAt) {
+      if (B.setSelectedTextObjects) B.setSelectedTextObjects([]);
+      B.inlineEditAt(pageIdx, pv[0], pv[1], { holder, scaleVal,
+        clientX: e.clientX, clientY: e.clientY,
+        onCommit: () => { B.drawOverlay();
+          if (window.ScrollView) window.ScrollView.refreshAnns(); } });
+      return;
+    }
     const a = selectedAnn();
     if (a) { B.updateProps(); B.status('在右側屬性面板編輯此物件，修改即時預覽'); }
   });
 
-  window.UxLayer = { drawHandles, showMenu, pageImages, editObjectAtPage };
+  window.UxLayer = { drawHandles, showMenu, pageImages, editObjectAtPage, selectImagesInRect };
 })();

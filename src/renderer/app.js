@@ -23,6 +23,120 @@ function setVectorSelection(list) {
   selectedVectors = (list || []).filter(x => x && x.shape);
   selectedVector = selectedVectors.length ? selectedVectors[selectedVectors.length - 1] : null;
 }
+/* #500 原文文字物件選取：只記選取狀態（不改文件、不標未存），
+   真的移動/刪除時才轉成 textblock 物件（eraseRect 擦原文）。
+   舊版文字不在選取模型內，圈選只選線條，拖移線動字不動。 */
+let selectedTexts = []; // [{pageIdx, block}]
+function textObjectKey(pageIdx, b) {
+  return pageIdx + '|' + [b.x, b.y, b.w, b.h].map(v => Math.round(v * 10)).join(',') +
+    '|' + String(b.text || '');
+}
+function cloneTextBlock(b) {
+  return { x: b.x, y: b.y, w: b.w, h: b.h, text: b.text || '',
+    fontSize: b.fontSize || 14, bold: !!b.bold, italic: !!b.italic,
+    lineHeight: b.lineHeight || 1.3, angle: b.angle || 0,
+    lines: (b.lines || []).map(l => ({ x: l.x, y: l.y, w: l.w,
+      size: l.size || b.fontSize || 14, text: l.text || '' })) };
+}
+function setSelectedTextObjects(list) {
+  const seen = new Set();
+  selectedTexts = (list || []).filter(x => {
+    if (!x || !x.block) return false;
+    const k = textObjectKey(x.pageIdx, x.block);
+    if (seen.has(k)) return false;
+    seen.add(k); return true;
+  });
+}
+function selectionObjectTotal() {
+  return selectedVectors.length + multiSel.size + selectedTexts.length;
+}
+/* 移動文字後取樣原字色/底色，避免彩色文字變黑、白底遮罩蓋彩底。 */
+async function sampleTextObjectColors(pageIdx, ann, block) {
+  try {
+    const pg = pages[pageIdx];
+    const TR = window.TranslateReplaceCore;
+    if (!pg || !TR || !TR.pickTextAndBackgroundColors) return;
+    const scale = 2;
+    const { canvas, vs } = await renderPageToCanvas(pg, scale);
+    const rect = { x: block.x * scale,
+      y: (vs.h - (block.y + block.h)) * scale,
+      w: block.w * scale, h: block.h * scale };
+    const ctx = canvas.getContext('2d');
+    const data = ctx.getImageData(
+      Math.max(0, Math.floor(rect.x)), Math.max(0, Math.floor(rect.y)),
+      Math.max(1, Math.min(canvas.width - Math.floor(rect.x), Math.ceil(rect.w))),
+      Math.max(1, Math.min(canvas.height - Math.floor(rect.y), Math.ceil(rect.h))));
+    const picked = TR.pickTextAndBackgroundColors(data);
+    if (!picked) return;
+    if (ann.color === '#000000' && picked.text) ann.color = picked.text;
+    if (ann.coverColor === '#ffffff' && picked.background)
+      ann.coverColor = picked.background;
+    if (typeof drawAnns === 'function') drawAnns();
+    if (window.App3Layer && window.App3Layer.redrawScrollAnns)
+      window.App3Layer.redrawScrollAnns();
+  } catch (_) {}
+}
+function materializeSelectedTexts(pageIdx, dx, dy) {
+  const made = [];
+  const keep = [];
+  for (const item of selectedTexts) {
+    if (pageIdx != null && item.pageIdx !== pageIdx) { keep.push(item); continue; }
+    const pg = pages[item.pageIdx];
+    if (!pg) continue;
+    const b = item.block;
+    const h = Math.max(b.h, (b.fontSize || 14) * 1.25);
+    const ann = { id: uid++, type: 'textblock',
+      x: b.x + (dx || 0), y: b.y + (dy || 0), w: b.w, h,
+      yTop: b.y + (dy || 0) + h,
+      text: b.text, size: b.fontSize || 14, color: '#000000',
+      bold: !!b.bold, italic: !!b.italic,
+      lineHeight: b.lineHeight || 1.3, lineSpacing: b.lineHeight || 1.3,
+      cover: true, bg: 'transparent', preserveBackground: true,
+      coverColor: '#ffffff',
+      coverRects: (b.lines && b.lines.length ? b.lines : [b]).map(l => ({
+        x: l.x - 0.5, y: (l.y != null ? l.y : b.y) -
+          ((l.size || b.fontSize || 14) * 0.25),
+        w: l.w + 1, h: (l.size || b.fontSize || 14) * 1.25 })),
+      eraseRect: { x: b.x - 2, y: b.y - 2, w: b.w + 4, h: b.h + 4 },
+      origAngle: b.angle || 0, opacity: 1 };
+    pg.anns = pg.anns || [];
+    pg.anns.push(ann);
+    multiSel.add(ann.id);
+    selectedId = ann.id;
+    made.push({ ann, pageIdx: item.pageIdx });
+    sampleTextObjectColors(item.pageIdx, ann, b);
+  }
+  selectedTexts = keep;
+  if (made.length) { markDirty(); buildAnnotList(); }
+  return made;
+}
+function moveSelectedTexts(pageIdx, dx, dy) {
+  if (!dx && !dy) return 0;
+  return materializeSelectedTexts(pageIdx, dx, dy).length;
+}
+function drawTextObjectSelection(ctx, pageIdx) {
+  const idx = pageIdx == null ? current : pageIdx;
+  const list = selectedTexts.filter(x => x.pageIdx === idx);
+  if (!list.length) return;
+  ctx.save();
+  ctx.strokeStyle = '#2f6fed'; ctx.setLineDash([6, 4]); ctx.lineWidth = 1.5;
+  ctx.fillStyle = 'rgba(47,111,237,.10)';
+  for (const item of list) {
+    const b = item.block;
+    const corners = [[b.x, b.y], [b.x + b.w, b.y],
+      [b.x + b.w, b.y + b.h], [b.x, b.y + b.h]]
+      .map(p => pdfToView(p[0], p[1]));
+    ctx.beginPath();
+    corners.forEach((c, i) => i ? ctx.lineTo(c[0], c[1]) : ctx.moveTo(c[0], c[1]));
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+  }
+  ctx.restore();
+}
+function textObjectHit(pageIdx, px, py) {
+  return selectedTexts.find(x => x.pageIdx === pageIdx &&
+    px >= x.block.x - 4 && px <= x.block.x + x.block.w + 4 &&
+    py >= x.block.y - 4 && py <= x.block.y + x.block.h + 4) || null;
+}
 let calloutStyleName = '紅色'; // #60 標註樣式庫目前選取
 let calloutArrowStyle = 'solid'; // #94 標註箭頭樣式預設（樣式庫/屬性同步）
 let calloutArrowSize = 1;
@@ -274,7 +388,7 @@ function restore(entry) {
     if (a.bytesB64) { a.bytes = Uint8Array.from(atob(a.bytesB64), c => c.charCodeAt(0)); delete a.bytesB64; }
   });
   current = pages.length ? Math.max(0, Math.min(s.current, pages.length - 1)) : 0;
-  selectedId = null; multiSel.clear(); setVectorSelection([]);
+  selectedId = null; multiSel.clear(); setVectorSelection([]); setSelectedTextObjects([]);
   recomputeDirty(); // #474 回到已存狀態清星號，離開已存狀態亮星號
   refreshAll(); buildFormPanel(); buildAnnotList(); renderOutline(); updateProps();
   refreshAnnSurfaces(); // #490 復原當下清選取框/連續頁殘影，不等定時器
@@ -304,7 +418,7 @@ async function switchDoc(i) {
     compareOtherSource = d.compare.other; compareDocRef = d;
   } else clearCompareState();
   selectedId = null; multiSel.clear(); selection = null; selectedBookmark = -1; selectedBookmarks.clear(); bookmarkAnchor = -1;
-  setVectorSelection([]); /* #475 向量選取不跨文件殘留，避免在新文件拖到舊形狀索引拆散內容 */
+  setVectorSelection([]); setSelectedTextObjects([]); /* #475 向量選取不跨文件殘留，避免在新文件拖到舊形狀索引拆散內容 */
   if (typeof disarmDrawingTool === 'function') disarmDrawingTool();
   updateDocTitle();
   $('#welcome').hidden = true; $('#viewer').hidden = false;
@@ -347,7 +461,7 @@ async function closeDoc(i) {
     activeDoc = -1; sources = []; pages = []; current = 0;
     undoStack = []; redoStack = []; extras = freshExtras(); formValues = {}; metadata = {};
     selectedId = null; multiSel.clear(); selection = null; selectedBookmark = -1; selectedBookmarks.clear(); bookmarkAnchor = -1;
-    setVectorSelection([]);
+    setVectorSelection([]); setSelectedTextObjects([]);
     docDirty = false; draftAnn = null; drag = null; clearCompareState();
     renderDocTabs(); buildThumbs(); buildFormPanel(); buildAnnotList();
     renderOutline(); updateProps();
@@ -1192,6 +1306,7 @@ function drawAnnsToCanvas(canvasEl, pageIdx, scaleVal, draft) {
        多選移動後原線還在（殘影）、新位置不畫，圈選也看不到高亮。 */
     drawVectorEditsPreview(ctx, pageIdx);
     drawVectorSelection(ctx, pageIdx);
+    drawTextObjectSelection(ctx, pageIdx);
     const selIds = new Set(multiSel);
     if (selectedId != null) selIds.add(selectedId);
     selIds.forEach(id => {
@@ -1716,7 +1831,7 @@ function selectVector(pageIdx, shape, opts) {
     registerVectorShape(pages[pageIdx], shape);
   } else {
     setVectorSelection([{ pageIdx, shape }]);
-    selectedId = null; multiSel.clear();
+    selectedId = null; multiSel.clear(); setSelectedTextObjects([]);
     registerVectorShape(pages[pageIdx], shape);
   }
   drawOverlay();
@@ -1773,6 +1888,51 @@ function vectorShapeIntersectsRect(sh, edit, r) {
   }
   return false;
 }
+
+/* #500 原文文字區塊清單：已被文字區塊/表格物件涵蓋的原文不再重複選，
+   否則圈選會同時選到物件與它底下的原文，移動時重複擦/重複畫。 */
+async function pageTextObjectBlocks(idx) {
+  const pg = pages[idx];
+  if (!pg || pg.blank || pg.imageDataUrl || !window.Core3) return [];
+  let blocks = [];
+  try {
+    const { items } = await pageText(pg);
+    blocks = window.Core3.groupTextBlocks(items);
+  } catch (e) { return []; }
+  const covered = (pg.anns || []).filter(a =>
+    ['textblock', 'cover', 'table', 'stamp'].includes(a.type))
+    .map(a => a.eraseRect || annBBox(a));
+  return blocks.filter(b => b.text && b.w > 0 && b.h > 0 &&
+    !covered.some(r => {
+      const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+      return cx >= r.x - 2 && cx <= r.x + r.w + 2 &&
+        cy >= r.y - 2 && cy <= r.y + r.h + 2;
+    })).map(cloneTextBlock);
+}
+function selectTextObject(pageIdx, block, additive) {
+  const item = { pageIdx, block: cloneTextBlock(block) };
+  if (additive) {
+    const k = textObjectKey(pageIdx, item.block);
+    const exists = selectedTexts.some(x =>
+      textObjectKey(x.pageIdx, x.block) === k);
+    setSelectedTextObjects(exists
+      ? selectedTexts.filter(x => textObjectKey(x.pageIdx, x.block) !== k)
+      : selectedTexts.concat([item]));
+  } else {
+    setSelectedTextObjects([item]);
+    setVectorSelection([]);
+    multiSel.clear();
+    selectedId = null;
+  }
+  drawOverlay();
+  if (pageIdx !== current && typeof renderSecondPage === 'function')
+    renderSecondPage();
+  if (window.ScrollView && window.ScrollView.refreshAnns)
+    window.ScrollView.refreshAnns();
+  if (typeof updateProps === 'function') updateProps();
+  return selectionObjectTotal();
+}
+
 async function marqueeSelectObjects(idx, rect, opts) {
   opts = opts || {};
   const pg = pages[idx];
@@ -1836,7 +1996,6 @@ async function marqueeSelectObjects(idx, rect, opts) {
       return coveredArea < b.w * b.h * 0.6;
     });
   }
-  if (!annHits.length && !vectorHits.length) return 0;
   /* #475 圈選完整包住一張壓平表格時整張辨認選取，不把底色/
      框線矩形逐個選進來（整組拖曳會漏掉文字、拆散表格）。
      只圈到一部分維持原有逐個向量選取。 */
@@ -1863,6 +2022,24 @@ async function marqueeSelectObjects(idx, rect, opts) {
     }
     if (!created) break;
   }
+  /* #500 圈選補收原文文字與原文件圖片：舊版只收註解+向量，
+     框到文字/圖片不選，整組拖移線動字不動、圖片留原地。 */
+  let textHits = [];
+  try {
+    textHits = (await pageTextObjectBlocks(idx))
+      .filter(b => rectsIntersect(b, rect))
+      .filter(b => !annHits.some(a => a.type === 'table' &&
+        rectsIntersect(annBBox(a), b)));
+  } catch (e) { textHits = []; }
+  let imageHits = [];
+  if (window.UxLayer && window.UxLayer.selectImagesInRect) {
+    try {
+      imageHits = await window.UxLayer.selectImagesInRect(idx, rect) || [];
+    } catch (e) { imageHits = []; }
+    for (const a of imageHits)
+      if (!annHits.includes(a)) annHits.push(a);
+  }
+  if (!annHits.length && !vectorHits.length && !textHits.length) return 0;
   if (opts.additive) {
     const haveVec = new Set(selectedVectors
       .filter(x => x.pageIdx === idx).map(x => x.shape.index));
@@ -1871,16 +2048,20 @@ async function marqueeSelectObjects(idx, rect, opts) {
       vectorHits.filter(sh => !haveVec.has(sh.index))
         .map(shape => ({ pageIdx: idx, shape }))));
     annHits.forEach(a => multiSel.add(a.id));
+    setSelectedTextObjects(selectedTexts.concat(
+      textHits.map(block => ({ pageIdx: idx, block }))));
   } else {
     setVectorSelection(vectorHits.map(shape => ({ pageIdx: idx, shape })));
     multiSel.clear();
     annHits.forEach(a => multiSel.add(a.id));
+    setSelectedTextObjects(textHits.map(block => ({ pageIdx: idx, block })));
   }
   selectedId = annHits.length ? annHits[annHits.length - 1].id
     : (opts.additive ? selectedId : null);
-  const total = selectedVectors.length + multiSel.size;
+  const total = selectionObjectTotal();
   status('已圈選多選 ' + total + ' 個物件（線條／箭頭 ' +
-    selectedVectors.length + '、註解 ' + multiSel.size +
+    selectedVectors.length + '、文字 ' + selectedTexts.length +
+    '、註解／圖片 ' + multiSel.size +
     '）：拖曳任一個一起移動，方向鍵整組移動，Delete 整組刪除，Shift 拖曳圈選加選');
   drawOverlay();
   if (idx !== current && typeof renderSecondPage === 'function') renderSecondPage();
@@ -1906,6 +2087,9 @@ function moveSelectionGroup(pageIdx, dx, dy, primaryAnn) {
         { dx: (cur.dx || 0) + dx, dy: (cur.dy || 0) + dy });
       moved++;
     });
+    /* #500 整組移動含原文文字：首次移動轉成文字區塊物件，
+       之後已在 multiSel 內由上方 anns 平移，不重複移動。 */
+    moved += moveSelectedTexts(pageIdx, dx, dy);
   }
   return moved;
 }
@@ -2206,7 +2390,7 @@ function createRecognizedTable(idx, det, opts) {
     w: det.rect.w, h: det.rect.h };
   ann._restoredData = window.TableCore.serialize(ann);
   pg.anns.push(ann);
-  if (!opts.additive) { setVectorSelection([]); multiSel.clear(); }
+  if (!opts.additive) { setVectorSelection([]); multiSel.clear(); setSelectedTextObjects([]); }
   multiSel.add(ann.id);
   selectedId = ann.id;
   drawOverlay();
@@ -2235,10 +2419,15 @@ async function smartEditObjectAt(idx, px, py, ctx) {
     if (ctx.additive) {
       if (multiSel.has(annHit.id)) multiSel.delete(annHit.id); else multiSel.add(annHit.id);
       selectedId = annHit.id;
-      status('已多選 ' + (selectedVectors.length + multiSel.size) + ' 個物件，拖曳任一個一起移動');
+      status('已多選 ' + selectionObjectTotal() + ' 個物件，拖曳任一個一起移動');
       return { kind: 'ann', ann: annHit, created: false, additive: true };
     }
-    setVectorSelection([]);
+    /* #500 已多選整組時點其中一個拖移不收合選取，整組一起移動 */
+    if (multiSel.has(annHit.id) && selectionObjectTotal() > 1) {
+      selectedId = annHit.id;
+      return { kind: 'ann', ann: annHit, created: false, group: true };
+    }
+    setVectorSelection([]); setSelectedTextObjects([]);
     selectedId = annHit.id; multiSel.clear(); multiSel.add(annHit.id);
     status('已選取既有物件（' + (ANN_LABEL[annHit.type] || annHit.type) + '），可按住拖曳移動');
     return { kind: 'ann', ann: annHit, created: false };
@@ -2252,10 +2441,10 @@ async function smartEditObjectAt(idx, px, py, ctx) {
       if (multiSel.has(legacyStamp.id)) multiSel.delete(legacyStamp.id);
       else multiSel.add(legacyStamp.id);
       selectedId = legacyStamp.id;
-      status('已多選 ' + (selectedVectors.length + multiSel.size) + ' 個物件，拖曳任一個一起移動');
+      status('已多選 ' + selectionObjectTotal() + ' 個物件，拖曳任一個一起移動');
       return { kind: 'ann', ann: legacyStamp, created: true, additive: true };
     }
-    setVectorSelection([]);
+    setVectorSelection([]); setSelectedTextObjects([]);
     selectedId = legacyStamp.id; multiSel.clear();
     multiSel.add(legacyStamp.id);
     status('已選取圖章，可拖曳移動、Delete 或右側屬性刪除，存檔時整顆移除');
@@ -2289,17 +2478,22 @@ async function smartEditObjectAt(idx, px, py, ctx) {
       return { kind: 'vector', shape: hitShape };
     }
   }
-  // 2. 偵測原文件文字區塊 → 原地編輯（最小區塊優先，避免大框搶命中）
+  // 2. #500 原文件文字區塊 → 選取成文字物件（最小區塊優先）；
+  // 單點選取可拖移/刪除/多選，雙擊才原地編輯文字內容。
   if (!pg.blank && !pg.imageDataUrl && window.Core3) {
     try {
-      const { items } = await pageText(pg);
-      const blocks = window.Core3.groupTextBlocks(items)
+      const blocks = (await pageTextObjectBlocks(idx))
         .filter(b => px >= b.x - 3 && px <= b.x + b.w + 3 && py >= b.y - 3 && py <= b.y + b.h + 3)
         .sort((a, b) => (a.w * a.h) - (b.w * b.h));
       if (blocks.length) {
-        status('偵測到「文字區塊」，進入原地編輯');
-        await inlineEditAt(idx, px, py, ctx);
-        return { kind: 'text' };
+        const already = textObjectHit(idx, px, py);
+        if (!ctx.additive && already && selectionObjectTotal() > 1)
+          return { kind: 'text', block: already.block, group: true };
+        selectTextObject(idx, blocks[0], !!ctx.additive);
+        status(ctx.additive
+          ? '已多選 ' + selectionObjectTotal() + ' 個物件，拖曳任一個一起移動'
+          : '已選取文字區塊：拖曳移動、Delete 刪除、雙擊編輯文字，Shift/Ctrl 點選可與線條/圖片一起多選');
+        return { kind: 'text', block: blocks[0], additive: !!ctx.additive };
       }
     } catch (e) { /* 文字解析失敗則續試向量/圖片 */ }
   }
@@ -2326,7 +2520,8 @@ async function smartEditObjectAt(idx, px, py, ctx) {
   // 4. 最後偵測圖片（維持既有 imageedit 選取與拖曳移動）
   if (window.UxLayer && window.UxLayer.editObjectAtPage) {
     const res = await window.UxLayer.editObjectAtPage(idx, px, py,
-      { openEditor: false, pending: ctx.pending, onCommit: ctx.onCommit });
+      { openEditor: false, pending: ctx.pending, onCommit: ctx.onCommit,
+        additive: !!ctx.additive, keepTool: true });
     return res ? Object.assign({ kind: 'image' }, res) : null;
   }
   return null;
@@ -2442,6 +2637,14 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
           ownsHistory: !res.created,
           grab: [px - annAnchor(res.ann)[0], py - annAnchor(res.ann)[1]] };
         startAltMoveDoc(drag);
+      } else if (res && res.kind === 'text' && !res.additive &&
+          wasTool === 'editobjects' && down &&
+          !(drag && drag.kind === 'marquee' &&
+            Math.hypot(drag.last[0] - px, drag.last[1] - py) >= 4)) {
+        /* #500 點文字按住拖移：ann=null 走整組移動（含文字轉物件） */
+        drag = { kind: 'move', ann: null, last: [px, py], moved: false, idx,
+          ownsHistory: false };
+        startAltMoveDoc(drag);
       }
       return;
     }
@@ -2478,11 +2681,11 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
         }
         const additive = !hit && !!(e.shiftKey || e.ctrlKey || e.metaKey);
         const keepGroup = hit && multiSel.has(hit.id) &&
-          (multiSel.size + selectedVectors.length > 1);
+          selectionObjectTotal() > 1;
         if (!additive && !keepGroup) {
           selectedId = hit ? hit.id : null;
           multiSel.clear();
-          setVectorSelection([]);
+          setVectorSelection([]); setSelectedTextObjects([]);
         } else if (keepGroup) selectedId = hit.id;
         if (hit) {
           pushHistory();
@@ -3081,6 +3284,7 @@ function drawOverlay() {
   });
   drawVectorEditsPreview(ctx);
   drawVectorSelection(ctx);
+  drawTextObjectSelection(ctx);
   /* crop 已是檢視範圍本身（#402），不再疊虛線框假裝裁切。 */
 }
 
@@ -6572,9 +6776,11 @@ function bindOverlay() {
         /* #465 拖已多選註解保留整組（線條+註解一起移動）；
            點未多選物件/空白才清舊多選。 */
         const keepGroup = tool === 'select' && hit && multiSel.has(hit.id) &&
-          (multiSel.size + selectedVectors.length > 1);
+          selectionObjectTotal() > 1;
         if (tool === 'select' && !keepGroup &&
-            !e.shiftKey && !e.ctrlKey && !e.metaKey) setVectorSelection([]);
+            !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+          setVectorSelection([]); setSelectedTextObjects([]);
+        }
         if (e.shiftKey && hit) {
           if (multiSel.has(hit.id)) multiSel.delete(hit.id); else multiSel.add(hit.id);
           selectedId = hit.id;
@@ -7077,7 +7283,7 @@ async function goPage(i) {
     updateProps();
     return;
   }
-  selectedId = null; multiSel.clear();
+  selectedId = null; multiSel.clear(); setSelectedTextObjects([]);
   selection = null; lastHighlight = null;
   $('#search-layer').innerHTML = '';
   resetZoomPadding();
@@ -7947,7 +8153,7 @@ async function deleteSelected() {
     if (ids.has(a.id) && !isEraseCoverAnn(a))
       targets.push({ ann: a, pageIdx: pi });
   }));
-  if (!targets.length && !selectedVectors.length) {
+  if (!targets.length && !selectedVectors.length && !selectedTexts.length) {
     status('請先用「選取」點選一個註解'); return;
   }
   if (store.prefs && store.prefs.confirmDelete) {
@@ -7955,6 +8161,16 @@ async function deleteSelected() {
     if (!okDel) return;
   }
   pushHistory();
+  /* #500 選取的原文文字刪除＝轉空擦除區塊，存檔真移除原文 */
+  const nText = selectedTexts.length;
+  if (nText) {
+    const made = materializeSelectedTexts(null, 0, 0);
+    made.forEach(({ ann }) => {
+      ann.text = '';
+      ann._eraseCover = true;
+      multiSel.delete(ann.id);
+    });
+  }
   const nVec = selectedVectors.length;
   selectedVectors.forEach(x => {
     if (pages[x.pageIdx]) applyVectorEdit(x.pageIdx, x.shape, { delete: true });
@@ -7984,7 +8200,7 @@ async function deleteSelected() {
     nAnn++;
   }
   selectedId = null; multiSel.clear();
-  setVectorSelection([]);
+  setVectorSelection([]); setSelectedTextObjects([]);
   buildAnnotList(); buildFormPanel(); updateProps();
   /* #490 同步刷新單頁/雙頁/分割/連續 overlay 與控制點：
      舊版只畫單頁＋非同步重渲染右頁，連續模式原圖與選取框
@@ -7992,8 +8208,9 @@ async function deleteSelected() {
   refreshAnnSurfaces();
   status(nBorder
     ? '圖章已刪除（文字與邊框整顆移除），存檔時真移除；Ctrl+Z 可復原'
-    : '已刪除 ' + (nAnn + nVec) + ' 個物件' +
+    : '已刪除 ' + (nAnn + nVec + nText) + ' 個物件' +
       (nVec ? '（向量線條／箭頭 ' + nVec + '）' : '') +
+      (nText ? '（文字 ' + nText + '）' : '') +
       '，存檔時真移除；Ctrl+Z 可復原');
 }
 
@@ -13031,7 +13248,7 @@ function bindUI() {
     else if (e.key === '-') setScale(scale / 1.2);
     else if (e.key === 'Delete' || e.key === 'Backspace') deleteSelected();
     else if (e.key === 'Escape') {
-      pendingPlace = null; selectedId = null; multiSel.clear(); setVectorSelection([]);
+      pendingPlace = null; selectedId = null; multiSel.clear(); setVectorSelection([]); setSelectedTextObjects([]);
       cancelPoly();
       clearTextSelection();
       drawOverlay(); updateProps();
@@ -13151,6 +13368,9 @@ window.AppBridge = {
   marqueeSelectObjects, marqueeDraftAnn, loadVectorShapes, hitTestPage, annBBox,
   recognizeFlattenedTableAt, detectFlattenedTableAt, createRecognizedTable,
   moveSelectionGroup, vectorDragHitItem,
+  get selectedTexts() { return selectedTexts.slice(); },
+  setSelectedTextObjects, moveSelectedTexts, materializeSelectedTexts,
+  textObjectHit, selectionObjectTotal, pageTextObjectBlocks,
   setMarqueeDraft: (rect) => { draftAnn = rect ? marqueeDraftAnn(rect) : null; drawOverlay(); },
   set selectedId(v) { selectedId = v; },
   get multiSel() { return multiSel; },
