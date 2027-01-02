@@ -175,10 +175,12 @@
   </aside>
   <aside id="props" hidden>
     <div id="props-resize" title="拖曳調整寬度"></div>
-    <div id="props-head"><span>屬性</span><span class="props-badge"></span>
+    <div id="props-head"><span class="props-grip" aria-hidden="true">⠿</span><span>屬性</span><span class="props-badge"></span>
+      <button id="props-pin" title="釘選屬性視窗（停靠右側）" aria-pressed="false"><svg class="ic ic-xs" aria-hidden="true"><use href="#i-pin"/></svg></button>
       <button id="props-close" title="關閉屬性窗格"><svg class="ic ic-xs" aria-hidden="true"><use href="#i-close"/></svg></button></div>
     <div id="props-body"><p class="hint">選取一個註解或欄位來編輯屬性。</p></div>
   </aside>
+  <button id="props-tab" hidden title="屬性（滑過或點一下浮出）" aria-label="開啟屬性視窗"><span>屬性</span></button>
 </div>
 
 <footer id="statusbar">

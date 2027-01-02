@@ -2864,3 +2864,43 @@ body.ai-win-dragging iframe{pointer-events:none}
    窄視窗切換時先開的暫藏（hidden 不動，關閉顯示中面板後自動還原）。 */
 #props.props-beside-ai{border-right:1px solid var(--border)}
 #props.panel-yielded,#ai-dock.panel-yielded{display:none!important}
+
+/* #499 屬性視窗浮動／釘住（wang 確認設計圖）：未釘選浮動圓角視窗
+   拖標題列移動、四邊四角拉伸、不擠壓頁面；釘選停靠右側全高、
+   頁面讓位（回到版面欄）；取消選取收合成右緣「屬性」標籤。 */
+#props.props-floating{position:absolute;bottom:auto;z-index:70;
+  border:1px solid var(--border);border-radius:14px;overflow:hidden;
+  display:flex;flex-direction:column;max-height:calc(100% - 16px);
+  box-shadow:0 18px 44px rgba(10,40,80,.30)}
+#props.props-floating[hidden]{display:none}
+#props.props-pinned{position:relative;top:auto;right:auto;bottom:auto;
+  z-index:auto;flex:none;border-radius:0;box-shadow:none;
+  display:flex;flex-direction:column}
+#props.props-pinned[hidden]{display:none}
+#props-head{cursor:move;user-select:none;touch-action:none;flex:none}
+#props-head button{cursor:pointer}
+.props-grip{color:var(--muted);letter-spacing:-2px;margin-right:2px}
+#props-pin{margin-left:6px;border:1px solid transparent;background:transparent;
+  padding:3px 5px;border-radius:6px;color:var(--muted)}
+#props-pin:hover{background:var(--btn-hover)}
+#props-pin.active{color:var(--accent-dark);background:var(--btn-active)}
+#props-pin:not(.active) svg{transform:rotate(45deg);opacity:.65}
+#props-body{flex:1;overflow-y:auto;min-height:0}
+.props-win-resize{position:absolute;z-index:3}
+#props.props-pinned .props-win-resize{display:none}
+.props-win-resize-n{top:0;left:10px;right:10px;height:6px;cursor:ns-resize}
+.props-win-resize-s{bottom:0;left:10px;right:10px;height:6px;cursor:ns-resize}
+.props-win-resize-e{right:0;top:10px;bottom:10px;width:6px;cursor:ew-resize}
+.props-win-resize-w{left:0;top:10px;bottom:10px;width:6px;cursor:ew-resize}
+.props-win-resize-ne{right:0;top:0;width:14px;height:14px;cursor:nesw-resize}
+.props-win-resize-nw{left:0;top:0;width:14px;height:14px;cursor:nwse-resize}
+.props-win-resize-se{right:0;bottom:0;width:16px;height:16px;cursor:nwse-resize;
+  background:linear-gradient(135deg,transparent 55%,var(--accent) 56%)}
+.props-win-resize-sw{left:0;bottom:0;width:14px;height:14px;cursor:nesw-resize}
+#props-tab{position:absolute;right:0;top:42%;z-index:69;
+  writing-mode:vertical-rl;letter-spacing:.35em;
+  background:#123a63;color:#fff;border:none;border-radius:10px 0 0 10px;
+  padding:14px 7px;font-size:13px;font-weight:700;cursor:pointer;
+  box-shadow:-6px 6px 18px rgba(10,40,80,.30)}
+#props-tab:hover{background:var(--accent-dark)}
+#props-tab[hidden]{display:none}

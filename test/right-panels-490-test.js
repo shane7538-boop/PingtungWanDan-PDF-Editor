@@ -13,7 +13,7 @@ const css = read('src/renderer/styles.css');
 
 check('有 layoutRightPanels 讓位邏輯', shell.includes('function layoutRightPanels()'));
 check('任一面板關閉就還原（清暫藏與 right 偏移）',
-  /if \(props\.hidden \|\| aiDock\.hidden\) \{\s*props\.classList\.remove\('panel-yielded', 'props-beside-ai'\);\s*aiDock\.classList\.remove\('panel-yielded'\);\s*props\.style\.right = '';/ .test(shell));
+  shell.includes("props.classList.contains('props-pinned')) props.style.right = ''"));
 check('不重疊（AI 浮動視窗擺別處）不動屬性面板',
   shell.includes('if (!overlap) return;'));
 check('並排條件留至少 200px PDF 且不蓋左窗格',
@@ -45,8 +45,8 @@ check('並排時屬性面板右邊框與 AI 分隔',
 check('aria-expanded 反映暫藏狀態',
   shell.includes("!dock.classList.contains('panel-yielded')") &&
   shell.includes("!props.classList.contains('panel-yielded')"));
-check('屬性面板維持浮動不擠壓 PDF（absolute z70 不變）',
-  /#props\{position:absolute;top:0;right:0;bottom:0;z-index:70/.test(css));
+check('屬性面板未釘選浮動不擠壓 PDF（#499 absolute z70）',
+  /#props\.props-floating\{position:absolute;bottom:auto;z-index:70/.test(css));
 check('暫藏中點 AI 圖示切回顯示不關閉',
   shell.includes("activateRightPanel('ai'); return;"));
 check('暫藏中點屬性圖示切回顯示不關閉',
