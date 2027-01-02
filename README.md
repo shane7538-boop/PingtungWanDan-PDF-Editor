@@ -144,6 +144,43 @@ npm run test:ui                        # UI 模擬真實輸入測試（Linux 加
 npm run build:win:electron-dev         # Electron 開發備援打包（未對外發版，勿散布）
 ```
 
+## 在 Windows 本地編譯（Tauri 正式版）
+
+不想下載未簽章的執行檔、或想自己改程式碼，可以在自己的 Windows 電腦上編譯。本地編譯出的執行檔沒有「從網路下載」的標記，在自己電腦上首次執行通常不會跳 SmartScreen 警告（防毒即時掃描仍會掃；若把成品上傳再下載、或傳給別人下載，警告會回來。要讓所有下載者都不跳警告，需要程式碼簽章憑證）。
+
+### 先安裝工具
+
+1. [Node.js 18+](https://nodejs.org/)（含 npm）
+2. [Rust](https://rustup.rs/)（安裝時選預設的 MSVC 工具鏈）
+3. [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)，安裝時勾選「使用 C++ 的桌面開發」工作負載
+4. WebView2 Runtime：Windows 11 內建；Windows 10 若沒有，請從 [Microsoft 官網](https://developer.microsoft.com/microsoft-edge/webview2/) 安裝
+
+也可以用 winget 一次裝好前三項（Build Tools 安裝後仍要在安裝程式裡確認 C++ 工作負載有勾選）：
+
+```powershell
+winget install OpenJS.NodeJS.LTS
+winget install Rustlang.Rustup
+winget install Microsoft.VisualStudio.2022.BuildTools
+```
+
+### 編譯步驟
+
+```powershell
+git clone https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor.git
+cd PingtungWanDan-PDF-Editor
+npm install                            # 安裝相依套件
+node scripts/download-assets.js        # 下載字型（未隨 repo 附帶）
+node scripts/fetch-llama-server.js     # 取得內建 llama.cpp（repo 不含二進位）
+npm run tauri:build                    # 編譯 Tauri 正式版（會自動準備前端）
+```
+
+編譯完成後：
+
+- 執行檔在 `src-tauri\target\release\`（`.exe`，可直接執行）
+- 安裝包在 `src-tauri\target\release\bundle\`（`nsis` 與 `msi`）
+
+第一次編譯要下載與編譯 Rust 相依套件，會花比較久；之後增量編譯就快很多。開發模式（改完即時預覽）用 `npm run tauri:dev`。
+
 ## 已知限制
 
 - OCR 為開源 Tesseract，準確率不如商業授權引擎
