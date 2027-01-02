@@ -204,10 +204,20 @@ function opts() {
     fontFamily: (store.prefs && store.prefs.defaultFontFamily) || null,
     textColor: (store.prefs && store.prefs.annTextColor) || null,
     bgColor: (store.prefs && store.prefs.annBgColor) || null,
+    frameBg: (store.prefs && store.prefs.annFrameBg) || 'follow',
     bold: !!(store.prefs && store.prefs.annBold),
     italic: !!(store.prefs && store.prefs.annItalic),
     underline: !!(store.prefs && store.prefs.annUnderline)
   };
+}
+/* 框體背景＋文字屬性全路徑：編輯樣式套用後所有框框/便籤一致 */
+function annStyleFields(o, cst) {
+  const fb = window.StylePaletteCore ? window.StylePaletteCore.resolveFrameBg(o.frameBg, cst && cst.fill) : undefined;
+  const out = { textColor: o.textColor || (cst && cst.textColor), size: o.textColor ? o.size : 12,
+    fontFamily: o.fontFamily || undefined, bgColor: o.bgColor || undefined,
+    bold: o.bold, italic: o.italic, underline: o.underline };
+  if (fb !== undefined) { out.bg = fb; out.fill = fb === 'transparent' ? null : fb; }
+  return out;
 }
 /* #497 線寬/箭頭大小欄位顯示格式化：所有寫入欄位的值先收斂到
    小數 2 位（0.10000000000000001 → '0.1'），設定當下不閃長小數。 */
@@ -1601,9 +1611,7 @@ async function altCreateAnn(pageIdx, kind, data) {
     const cst = window.CalloutCore.styleByName(calloutStyleName);
     const created = addAnn({ type: 'callout', points: [data.target], ...data.rect,
       text: '標註文字', color: cst.color, borderColor: cst.color, fill: cst.fill, cloud: cst.cloud,
-      dashed: cst.dashed, shape: cst.shape, borderStyle: cst.borderStyle, lineWidthMul: cst.lineWidthMul, textColor: o.textColor || cst.textColor, styleName: cst.name, lineWidth: o.lineWidth, size: o.textColor ? o.size : 12,
-      fontFamily: o.fontFamily || undefined, bgColor: o.bgColor || undefined,
-      bold: o.bold, italic: o.italic, underline: o.underline,
+      dashed: cst.dashed, shape: cst.shape, borderStyle: cst.borderStyle, lineWidthMul: cst.lineWidthMul, styleName: cst.name, lineWidth: o.lineWidth, ...annStyleFields(o, cst),
       arrowStyle: window.CalloutCore.isNoLeaderShape(cst.shape) ? 'none' : calloutArrowStyle, arrowSize: calloutArrowSize, indicator: window.CalloutCore.defaultIndicator(cst.shape),
       leaderStyle: calloutLeaderStyle, leaderShape: calloutLeaderShape }, pageIdx);
     inlineEditAnn(pageIdx, created, data.ctx || {});
@@ -1626,7 +1634,7 @@ async function altClickAnn(pageIdx, px, py, ctx) {
     return null;
   } else if (tool === 'note') {
     const ann = addAnn({ type: 'note', text: '', x: px, y: py - 100, w: 175, h: 100,
-      size: 12, color: '#d9b310', bg: '#fff59d' }, pageIdx);
+      color: '#d9b310', bg: '#fff59d', ...annStyleFields(o, { fill: '#fff59d', textColor: '#333333' }) }, pageIdx);
     selectedId = ann.id; drawOverlay();
     if (!store.prefs || store.prefs.notePopup !== false)
       inlineEditAnn(pageIdx, ann, ctx); // 原地打字，不跳窗（偏好 notePopup 可關）
@@ -3093,8 +3101,8 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
         const cst = window.CalloutCore.styleByName(calloutStyleName);
         altDraft = { type: 'callout', points: [drag.start], ...r, text: '標註文字',
           color: cst.color, borderColor: cst.color, fill: cst.fill, cloud: cst.cloud, dashed: cst.dashed,
-          shape: cst.shape, borderStyle: cst.borderStyle, lineWidthMul: cst.lineWidthMul, textColor: cst.textColor,
-          styleName: cst.name, lineWidth: o.lineWidth, size: 12,
+          shape: cst.shape, borderStyle: cst.borderStyle, lineWidthMul: cst.lineWidthMul,
+          styleName: cst.name, lineWidth: o.lineWidth, ...annStyleFields(o, cst),
           arrowStyle: window.CalloutCore.isNoLeaderShape(cst.shape) ? 'none' : calloutArrowStyle, arrowSize: calloutArrowSize, indicator: window.CalloutCore.defaultIndicator(cst.shape),
           leaderStyle: calloutLeaderStyle, leaderShape: calloutLeaderShape };
       }
@@ -7472,9 +7480,10 @@ function bindOverlay() {
         inlineNewText(current, px, py, { clientX: e.clientX, clientY: e.clientY });
         break;
       case 'note': {
+        const _o = opts(); const _f = annStyleFields(_o, { fill: '#fff59d', textColor: '#333333' });
         const ann = addAnn({ type: 'note', text: '', x: px, y: py - 100, w: 175, h: 100,
-          size: 12, color: '#d9b310', bg: '#fff59d',
-          richText: { bold: false, italic: false, color: '#333333', size: 12 } });
+          color: '#d9b310', bg: '#fff59d', ..._f,
+          richText: { bold: !!_f.bold, italic: !!_f.italic, color: _f.textColor, size: _f.size } });
         selectedId = ann.id; drawOverlay();
         if (!store.prefs || store.prefs.notePopup !== false)
           inlineEditAnn(current, ann, { clientX: e.clientX, clientY: e.clientY });
@@ -7614,8 +7623,8 @@ function bindOverlay() {
       const cst = window.CalloutCore.styleByName(calloutStyleName);
       draftAnn = { type: 'callout', points: [drag.target], ...r, text: '標註文字',
         color: cst.color, borderColor: cst.color, fill: cst.fill, cloud: cst.cloud, dashed: cst.dashed,
-        shape: cst.shape, borderStyle: cst.borderStyle, lineWidthMul: cst.lineWidthMul, textColor: cst.textColor,
-        styleName: cst.name, lineWidth: o.lineWidth, size: 12,
+        shape: cst.shape, borderStyle: cst.borderStyle, lineWidthMul: cst.lineWidthMul,
+        styleName: cst.name, lineWidth: o.lineWidth, ...annStyleFields(o, cst),
         arrowStyle: window.CalloutCore.isNoLeaderShape(cst.shape) ? 'none' : calloutArrowStyle, arrowSize: calloutArrowSize, indicator: window.CalloutCore.defaultIndicator(cst.shape),
         leaderStyle: calloutLeaderStyle, leaderShape: calloutLeaderShape };
       drawOverlay();

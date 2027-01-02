@@ -1089,7 +1089,7 @@ function applyStyle(p) {
   set('#opt-linewidth', p.width); set('#opt-opacity', p.opacity);
   B.store.prefs = B.store.prefs || {};
   Object.assign(B.store.prefs, { defaultFontFamily: p.fontFamily,
-    annTextColor: p.textColor, annBgColor: p.bgColor,
+    annTextColor: p.textColor, annBgColor: p.bgColor, annFrameBg: p.frameBg,
     annBold: p.bold, annItalic: p.italic, annUnderline: p.underline });
   if (window.api && window.api.storeSet)
     window.api.storeSet({ prefs: B.store.prefs }).catch(() => {});
@@ -1115,7 +1115,13 @@ async function editStyleDialog(style, isNew) {
     /* 文字大小可自己輸入任意數字（wang 指定），不只選單 */
     row('文字大小', '<input id="se-size" type="number" min="1" max="500" step="0.5" value="' + style.size + '"> pt') +
     colorRow('文字顏色', 'se-textcolor', style.textColor) +
-    colorRow('文字背景色', 'se-bgcolor', style.bgColor) +
+    colorRow('文字背景色', 'se-bgcolor', style.bgColor === 'transparent' ? '#ffffff' : style.bgColor) +
+    row('文字背景透明', '<input id="se-bg-transparent" type="checkbox"' + (style.bgColor === 'transparent' ? ' checked' : '') + '> 透明') +
+    '<h5>框體背景</h5>' +
+    row('框體背景', '<select id="se-frame-mode">' +
+      [['follow','跟隨樣式庫'],['transparent','透明'],['custom','自選顏色']].map(m =>
+        '<option value="' + m[0] + '"' + (((style.frameBg === 'follow' || style.frameBg === 'transparent') ? style.frameBg : 'custom') === m[0] ? ' selected' : '') + '>' + m[1] + '</option>').join('') + '</select>') +
+    colorRow('框體顏色', 'se-framecolor', (style.frameBg && style.frameBg[0] === '#') ? style.frameBg : '#fff9c4') +
     '<div class="row">' +
     ['bold|B 粗體', 'italic|I 斜體', 'underline|U 底線'].map(t => {
       const k = t.split('|')[0];
@@ -1128,7 +1134,9 @@ async function editStyleDialog(style, isNew) {
     id: style.id, name: $('#se-name').value, color: $('#se-color-hex').value,
     width: $('#se-width').value, opacity: $('#se-opacity').value,
     fontFamily: $('#se-font').value, size: $('#se-size').value,
-    textColor: $('#se-textcolor-hex').value, bgColor: $('#se-bgcolor-hex').value,
+    textColor: $('#se-textcolor-hex').value,
+    bgColor: $('#se-bg-transparent').checked ? 'transparent' : $('#se-bgcolor-hex').value,
+    frameBg: $('#se-frame-mode').value === 'custom' ? $('#se-framecolor-hex').value : $('#se-frame-mode').value,
     bold: document.querySelector('[data-se-toggle="bold"]').classList.contains('active'),
     italic: document.querySelector('[data-se-toggle="italic"]').classList.contains('active'),
     underline: document.querySelector('[data-se-toggle="underline"]').classList.contains('active')
@@ -1138,7 +1146,7 @@ async function editStyleDialog(style, isNew) {
       const paint = () => {
         const p = read(), t = $('#se-preview-text'), box = $('#se-preview');
         if (!t) return;
-        box.style.background = p.bgColor;
+        box.style.background = p.frameBg === 'transparent' ? 'transparent' : (p.frameBg && p.frameBg[0] === '#' ? p.frameBg : (p.bgColor === 'transparent' ? 'transparent' : p.bgColor));
         box.style.borderColor = p.color;
         t.style.color = p.textColor;
         t.style.fontSize = Math.min(42, Math.max(10, p.size)) + 'px';
