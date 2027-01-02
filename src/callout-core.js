@@ -73,8 +73,88 @@
     edge(x, y + h, x, y, -1, 0);
     return pts;
   }
-  /* 形狀取樣點：rect/rounded/pill/oval/cloud，畫面與匯出共用 */
-  function shapePoints(x, y, w, h, shape) {
+  /* #510 漫畫對話框：本體與突出尖尾同一條封閉路徑，尖尾就是指示，
+     不再另外畫獨立引線/箭頭。tip 為尖端（標註 points[0]，即使用者
+     先點的目標/之後拖曳的把手），可位在任意方向、任意距離：
+     尾巴基部落在最靠近尖端的那條本體邊上，拉長/縮短/換邊都連著。
+     尖端被拖進本體或太靠近時，往外推到最短尾巴長度，尖尾不消失、
+     路徑不自交。座標 y 向上（PDF）或向下（圖片編輯器）皆可。 */
+  function isSpeechShape(shape) { return shape === 'speech'; }
+  var SPEECH_MIN_TAIL = 16;
+  function speechBodyVertices(x, y, w, h) {
+    var c = Math.max(0, Math.min(18, w / 4, h / 4));
+    return [[x + c, y], [x + w - c, y], [x + w, y + c], [x + w, y + h - c],
+      [x + w - c, y + h], [x + c, y + h], [x, y + h - c], [x, y + c]];
+  }
+  function clampSpeechTip(x, y, w, h, tip) {
+    var cx = x + w / 2, cy = y + h / 2;
+    var tx = tip && isFinite(tip[0]) ? tip[0] : x + w * 0.3;
+    var ty = tip && isFinite(tip[1]) ? tip[1] : y + h + 30;
+    var inside = tx > x && tx < x + w && ty > y && ty < y + h;
+    if (inside) {
+      var dx = tx - cx, dy = ty - cy;
+      if (!dx && !dy) dy = 1;
+      var t = Math.min(dx ? (w / 2) / Math.abs(dx) : Infinity,
+        dy ? (h / 2) / Math.abs(dy) : Infinity);
+      var bx = cx + dx * t, by = cy + dy * t;
+      var bl = Math.hypot(dx, dy) || 1;
+      return [bx + dx / bl * SPEECH_MIN_TAIL, by + dy / bl * SPEECH_MIN_TAIL];
+    }
+    /* 本體外但離邊太近：沿「最近邊點 -> 尖端」推到最短長度 */
+    var nx = Math.max(x, Math.min(x + w, tx));
+    var ny = Math.max(y, Math.min(y + h, ty));
+    var d = Math.hypot(tx - nx, ty - ny);
+    if (d >= SPEECH_MIN_TAIL) return [tx, ty];
+    if (d > 0.01) return [nx + (tx - nx) / d * SPEECH_MIN_TAIL,
+      ny + (ty - ny) / d * SPEECH_MIN_TAIL];
+    var ex = tx - cx, ey = ty - cy, el = Math.hypot(ex, ey) || 1;
+    return [tx + ex / el * SPEECH_MIN_TAIL, ty + ey / el * SPEECH_MIN_TAIL];
+  }
+  function speechPoints(x, y, w, h, tip) {
+    var V = speechBodyVertices(x, y, w, h);
+    var T = clampSpeechTip(x, y, w, h, tip);
+    /* 四條主邊（切角之間）：下、右、上、左，索引對應 V 的起點 */
+    var mainEdges = [0, 2, 4, 6];
+    var best = null;
+    mainEdges.forEach(function (i) {
+      var p = V[i], q = V[(i + 1) % V.length];
+      var dx = q[0] - p[0], dy = q[1] - p[1];
+      var len2 = dx * dx + dy * dy || 1;
+      var s = Math.max(0, Math.min(1,
+        ((T[0] - p[0]) * dx + (T[1] - p[1]) * dy) / len2));
+      var px = p[0] + dx * s, py = p[1] + dy * s;
+      var d = Math.hypot(T[0] - px, T[1] - py);
+      if (!best || d < best.d)
+        best = { i: i, s: s, d: d, len: Math.sqrt(len2), ux: dx / Math.sqrt(len2),
+          uy: dy / Math.sqrt(len2), px: px, py: py };
+    });
+    var half = Math.max(7, Math.min(20, Math.min(w, h) * 0.14,
+      best.len / 2 - 1));
+    var center = best.s * best.len;
+    center = Math.max(half, Math.min(best.len - half, center));
+    var b1 = [V[best.i][0] + best.ux * (center - half),
+              V[best.i][1] + best.uy * (center - half)];
+    var b2 = [V[best.i][0] + best.ux * (center + half),
+              V[best.i][1] + best.uy * (center + half)];
+    var out = [];
+    V.forEach(function (v, i) {
+      out.push(v);
+      if (i === best.i) { out.push(b1); out.push(T); out.push(b2); }
+    });
+    return out.filter(function (p, i) {
+      var q = out[(i + 1) % out.length];
+      return Math.hypot(p[0] - q[0], p[1] - q[1]) > 0.01;
+    });
+  }
+  /* 漫畫框文字區：本體內縮，置中排版不貼邊、不進尖尾 */
+  function speechTextBox(x, y, w, h) {
+    var ix = Math.min(16, w * 0.12), iy = Math.min(12, h * 0.16);
+    return { x: x + ix, y: y + iy, w: Math.max(10, w - ix * 2),
+      h: Math.max(10, h - iy * 2) };
+  }
+  /* 形狀取樣點：rect/rounded/pill/oval/cloud，畫面與匯出共用。
+     speech 另帶 tip（尖尾尖端）；沒給 tip 時尖尾預設朝上。 */
+  function shapePoints(x, y, w, h, shape, tip) {
     if (shape === 'cloud') return cloudPoints(x, y, w, h, 7);
     if (shape === 'oval') {
       var pts = [], cx = x + w / 2, cy = y + h / 2;
@@ -82,12 +162,7 @@
         pts.push([cx + Math.cos(t) * w / 2, cy + Math.sin(t) * h / 2]); }
       return pts;
     }
-    if (shape === 'speech') {
-      var bh = h * 0.82, r2 = Math.min(16, w / 4, bh / 3);
-      return [[x + r2, y], [x + w - r2, y], [x + w, y + r2], [x + w, y + bh - r2],
-        [x + w - r2, y + bh], [x + w * 0.42, y + bh], [x + w * 0.28, y + h],
-        [x + w * 0.34, y + bh], [x + r2, y + bh], [x, y + bh - r2], [x, y + r2]];
-    }
+    if (shape === 'speech') return speechPoints(x, y, w, h, tip);
     if (shape === 'thought') {
       var tp = [], tcx = x + w / 2, tcy = y + h * 0.44;
       for (var ti = 0; ti < 72; ti++) { var ta = ti / 72 * Math.PI * 2;
@@ -220,6 +295,8 @@
   }
   var api = { STYLES: STYLES, styleByName: styleByName,
     cloudPoints: cloudPoints, shapePoints: shapePoints, leaderPoints: leaderPoints,
+    isSpeechShape: isSpeechShape, speechPoints: speechPoints,
+    clampSpeechTip: clampSpeechTip, speechTextBox: speechTextBox,
     ARROW_STYLES: ARROW_STYLES, LEADER_STYLES: LEADER_STYLES, LEADER_SHAPES: LEADER_SHAPES,
     normalizeLeaderShape: normalizeLeaderShape,
     normalizeArrowStyle: normalizeArrowStyle,

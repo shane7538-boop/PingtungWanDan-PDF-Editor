@@ -113,7 +113,7 @@
     const key = [a.id, a.type, B.tool, B.current, B.scale, B.viewMode,
       dims.w, dims.h, dims.rot, dims.ox || 0, dims.oy || 0,
       bb.x, bb.y, bb.w, bb.h, a.rotation || 0,
-      a.points ? a.points.length : 0].join('|');
+      a.points ? a.points.flat().join(',') : 0].join('|');
     if (key === lastHandleKey && a === lastHandleAnn && layer.children.length) return;
     lastHandleKey = key; lastHandleAnn = a;
     layer.innerHTML = '';
@@ -139,13 +139,17 @@
         .forEach(([x, y, dir]) => pts.push({ kind: 'resize', dir, x, y }));
       if (a.type !== 'table')
         pts.push({ kind: 'rotate', x: cx, y: bb.y + bb.h + 24 / B.scale });
+      /* #510 漫畫尖尾/標註目標把手：拖它拉伸縮短、任意換方向 */
+      if (a.type === 'callout' && a.points && a.points[0])
+        pts.push({ kind: 'callout-tip', x: ptX(a.points[0]), y: ptY(a.points[0]) });
     }
     pts.forEach(pt => {
       const v = B.pdfToView(pt.x, pt.y);
       const h = document.createElement('div');
       const isRot = pt.kind === 'rotate';
-      h.style.cssText = `position:absolute;left:${v[0] - 5}px;top:${v[1] - 5}px;width:10px;height:10px;background:${isRot ? '#ff9800' : '#fff'};border:1.5px solid #1565c0;border-radius:${isRot ? '50%' : '2px'};pointer-events:auto;cursor:${isRot ? 'grab' : ({n:'ns-resize',s:'ns-resize',e:'ew-resize',w:'ew-resize',ne:'nesw-resize',sw:'nesw-resize',nw:'nwse-resize',se:'nwse-resize'}[pt.dir] || 'nwse-resize')};z-index:31;`;
-      h.title = isRot ? '拖曳旋轉' : '拖曳調整大小（上下左右/四角）';
+      const isTip = pt.kind === 'callout-tip';
+      h.style.cssText = `position:absolute;left:${v[0] - 5}px;top:${v[1] - 5}px;width:10px;height:10px;background:${isRot || isTip ? '#ff9800' : '#fff'};border:1.5px solid #1565c0;border-radius:${isRot || isTip ? '50%' : '2px'};pointer-events:auto;cursor:${isRot ? 'grab' : ({n:'ns-resize',s:'ns-resize',e:'ew-resize',w:'ew-resize',ne:'nesw-resize',sw:'nesw-resize',nw:'nwse-resize',se:'nwse-resize'}[pt.dir] || 'nwse-resize')};z-index:31;`;
+      h.title = isRot ? '拖曳旋轉' : isTip ? '拖曳尖尾拉伸縮短、換方向方位' : '拖曳調整大小（上下左右/四角）';
       h.dataset.handleDir = pt.dir || pt.kind;
       h.addEventListener('pointerdown', e => startHandleDrag(e, a, pt, bb));
       layer.appendChild(h);
@@ -165,7 +169,13 @@
         B.pushHistory(); // 此時 a 尚未被本次拖曳修改，快照即拖動前狀態
         historyPushed = true;
       }
-      if (pt.kind === 'end1') { a.x1 = p.x; a.y1 = p.y; }
+      if (pt.kind === 'callout-tip') {
+        a.points[0] = (B.isSpeechAnn && B.isSpeechAnn(a) &&
+            window.CalloutCore && window.CalloutCore.clampSpeechTip)
+          ? window.CalloutCore.clampSpeechTip(a.x, a.y, a.w, a.h, [p.x, p.y])
+          : [p.x, p.y];
+      }
+      else if (pt.kind === 'end1') { a.x1 = p.x; a.y1 = p.y; }
       else if (pt.kind === 'end2') { a.x2 = p.x; a.y2 = p.y; }
       else if (pt.kind === 'vertex') { a.points[pt.i] = [p.x, p.y]; }
       else if (pt.kind === 'rotate') {

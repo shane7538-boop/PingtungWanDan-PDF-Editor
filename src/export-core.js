@@ -129,6 +129,15 @@
         lines[maxLines - 1] = lines[maxLines - 1].slice(0, 40) + '…（內容過長已截斷）';
       }
     }
+    /* #510 固定高度文字區（漫畫框）：縮字放進框內並垂直置中，不溢出 */
+    if (rich.maxH) {
+      while (lines.length * lh > rich.maxH && size > 7) {
+        size = Math.max(7, size * 0.85);
+        lh = size * (rich.lineSpacing || 1.35);
+        lines = maxWidth ? wrapLines(font, text, size, maxWidth) : lines;
+      }
+      yTop -= Math.max(0, (rich.maxH - lines.length * lh) / 2);
+    }
     // 打字機無固定寬度也要畫背景/邊框：以最長行寬為準；透明背景不畫
     var bgW = maxWidth || Math.max.apply(null, [0].concat(lines.map(function (ln) {
       return font.widthOfTextAtSize(ln, size); })));
@@ -632,7 +641,12 @@
         // #60 標註：引線折線+箭頭、雲朵/填滿/虛線樣式，存入 PDF 內容
         var CC = windowCalloutCore();
         var tp = ann.points && ann.points[0];
-        if (tp && CC) {
+        var cst2 = CC && CC.styleByName ? CC.styleByName(ann.styleName) : null;
+        var annShape0 = ann.shape || (ann.cloud ? 'cloud'
+          : (cst2 && cst2.shape) || 'rect');
+        /* #510 漫畫對話框尖尾一體成形，不匯出獨立引線/箭頭 */
+        var isSpeech2 = annShape0 === 'speech';
+        if (!isSpeech2 && tp && CC) {
           var lp = CC.leaderPoints(tp, ann, ann.leaderShape);
           var leaderStyle = CC.normalizeLeaderStyle
             ? CC.normalizeLeaderStyle(ann.leaderStyle) : 'solid';
@@ -701,22 +715,23 @@
             drawCalloutHead(page, PDFLib, lp[lp.length-1], ang2, 'solid',
               head, color, op, ann, lw);
           }
-        } else if (tp) {
+        } else if (!isSpeech2 && tp) {
           page.drawLine({ start: { x: tp[0], y: tp[1] }, end: { x: ann.x, y: ann.y + ann.h / 2 }, thickness: lw, color: color, opacity: op });
         }
-        var calloutFill = ann.bg === 'transparent' ? null : (ann.bg || ann.fill || null);
+        var calloutFill = ann.bg === 'transparent' ? null
+          : (ann.bg || ann.fill || (cst2 && cst2.fill) || null);
         var fillC = calloutFill ? hexToRgb(PDFLib, calloutFill) : PDFLib.rgb(1, 1, 1);
         var calloutBorder = ann.borderColor === 'none' ? null : color; // #341 圖框與箭頭同色
-        var annShape = ann.shape || (ann.cloud ? 'cloud' : 'rect');
+        var annShape = annShape0;
         if (CC && CC.shapePoints && (annShape !== 'rect' || ann.borderStyle === 'double')) {
-          var pts = CC.shapePoints(ann.x, ann.y, ann.w, ann.h, annShape);
+          var pts = CC.shapePoints(ann.x, ann.y, ann.w, ann.h, annShape, tp);
           var path = pts.map(function (q, i) {
             return (i ? 'L' : 'M') + ' ' + q[0].toFixed(1) + ' ' + (-q[1]).toFixed(1);
           }).join(' ') + ' Z';
           var bs2 = ann.borderStyle || (ann.dashed ? 'dashed' : 'solid');
           page.drawSvgPath(path, { x: 0, y: 0, color: fillC,
             borderColor: (calloutBorder && bs2 === 'solid' || calloutBorder && bs2 === 'double') ? calloutBorder : undefined,
-            borderWidth: calloutBorder && (bs2 === 'solid' || bs2 === 'double') ? lw * (ann.lineWidthMul || 1) : 0,
+            borderWidth: calloutBorder && (bs2 === 'solid' || bs2 === 'double') ? lw * (ann.lineWidthMul || (cst2 && cst2.lineWidthMul) || 1) : 0,
             opacity: ann.bg === 'transparent' ? 0 : (calloutFill ? 0.85 * op : op), borderOpacity: op });
           if (calloutBorder && (bs2 === 'dashed' || bs2 === 'dotted')) {
             var segLen = bs2 === 'dotted' ? 2 : 7, gapLen = bs2 === 'dotted' ? 4 : 5;
@@ -727,7 +742,7 @@
                 var t1 = sd / sl, t2 = Math.min(sd + segLen, sl) / sl;
                 page.drawLine({ start: { x: p1[0] + (p2[0] - p1[0]) * t1, y: p1[1] + (p2[1] - p1[1]) * t1 },
                   end: { x: p1[0] + (p2[0] - p1[0]) * t2, y: p1[1] + (p2[1] - p1[1]) * t2 },
-                  thickness: lw * (ann.lineWidthMul || 1), color: calloutBorder, opacity: op });
+                  thickness: lw * (ann.lineWidthMul || (cst2 && cst2.lineWidthMul) || 1), color: calloutBorder, opacity: op });
               }
             }
           }
@@ -761,7 +776,13 @@
             borderColor: calloutBorder || undefined, borderWidth: calloutBorder ? lw : 0,
             opacity: ann.bg === 'transparent' ? 0 : (calloutFill ? 0.85 * op : op), borderOpacity: op });
         }
-        drawTextBlock(page, font, PDFLib, ann.text, ann.x + 8, ann.y + ann.h - 6,
+        if (isSpeech2 && CC && CC.speechTextBox) {
+          var tb2 = CC.speechTextBox(ann.x, ann.y, ann.w, ann.h);
+          drawTextBlock(page, font, PDFLib, ann.text, tb2.x, tb2.y + tb2.h,
+            ann.size || 12, ann.textColor || (cst2 && cst2.textColor) || ann.color || '#000000', tb2.w,
+            { bold: ann.bold, italic: ann.italic, align: 'center', maxH: tb2.h,
+              lineSpacing: ann.lineSpacing || ann.lineHeight, opacity: op });
+        } else drawTextBlock(page, font, PDFLib, ann.text, ann.x + 8, ann.y + ann.h - 6,
           ann.size || 12, ann.textColor || (calloutFill && !ann.shape ? '#ffffff' : (ann.color || '#000000')), ann.w - 16,
           { bold: ann.bold, italic: ann.italic, align: ann.align, lineSpacing: ann.lineSpacing || ann.lineHeight, opacity: op });
         break;

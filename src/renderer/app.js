@@ -1291,6 +1291,24 @@ function hitTestPage(pageIdx, px, py) {
 }
 /* #91 箭頭標註：只認文字框本身（不含引線目標到框之間的空白），
    點既有框原地編輯、點空白才新增，避免疊新框。 */
+/* #510 漫畫對話框判定（含舊資料只有 styleName、沒 shape） */
+function isSpeechAnn(a) {
+  if (!a || a.type !== 'callout') return false;
+  if (a.shape) return a.shape === 'speech';
+  const st = window.CalloutCore ? window.CalloutCore.styleByName(a.styleName) : null;
+  return !!(st && st.shape === 'speech');
+}
+/* 標註引線目標/漫畫尖尾尖端命中：拖它改指向（尖尾拉伸縮短換方向） */
+function hitCalloutTip(pageIdx, px, py) {
+  const anns = (pages[pageIdx] && pages[pageIdx].anns) || [];
+  for (let i = anns.length - 1; i >= 0; i--) {
+    const a = anns[i];
+    if (a.type !== 'callout' || !a.points || !a.points[0]) continue;
+    if (Math.hypot(a.points[0][0] - px, a.points[0][1] - py) <
+        14 / Math.max(scale, 0.5)) return a;
+  }
+  return null;
+}
 function hitCalloutBox(pageIdx, px, py) {
   const anns = (pages[pageIdx] && pages[pageIdx].anns) || [];
   for (let i = anns.length - 1; i >= 0; i--) {
@@ -2451,6 +2469,18 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
       redrawFn();
       return;
     }
+    if (tool === 'select' || tool === 'editannot') {
+      /* #510 右頁/分割拖漫畫尖尾（或標註目標）改指向，不整顆移動 */
+      const tipHit = hitCalloutTip(idx, px, py);
+      if (tipHit) {
+        selectedId = tipHit.id; multiSel.clear(); pushHistory();
+        drag = { kind: 'callout-leader', ann: tipHit, moved: false, idx };
+        redrawFn(); updateProps();
+        status(isSpeechAnn(tipHit) ? '拖曳尖尾拉伸縮短、換方向方位'
+          : '拖曳標註目標改指向');
+        return;
+      }
+    }
     if (tool === 'textsel' || tool === 'select') {
       // 與主頁一致：選擇工具點到註解=選註解，沒點到=拖曳選文字。
       // 舊版右頁/分割區 select 只選註解，wang 實機選不到字（連續同病見 app3）。
@@ -2570,7 +2600,16 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
   ov.addEventListener('dblclick', async (e) => {
     if (polyPoints && polyPoints.pageIdx === getIdx()) {
       e.preventDefault(); e.stopPropagation();
-      await finishPoly();
+      await finishPoly(); return;
+    }
+    if (!['select', 'editannot', 'callout'].includes(tool)) return;
+    const idx = getIdx(); if (idx < 0) return;
+    const { px, py } = pos(e);
+    const hit = hitCalloutBox(idx, px, py);
+    if (hit) {
+      selectedId = hit.id; multiSel.clear(); redrawFn(); updateProps();
+      inlineEditAnn(idx, hit, { holder: holderFn(), scaleVal: scale,
+        clientX: e.clientX, clientY: e.clientY, onCommit: () => redrawFn() });
     }
   });
   ov.addEventListener('pointermove', (e) => {
@@ -2612,7 +2651,9 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
       return;
     }
     if (drag.kind === 'callout-leader') {
-      drag.ann.points[0] = [px, py]; drag.moved = true; drawOverlay();
+      drag.ann.points[0] = (isSpeechAnn(drag.ann) && window.CalloutCore.clampSpeechTip)
+        ? window.CalloutCore.clampSpeechTip(drag.ann.x, drag.ann.y, drag.ann.w, drag.ann.h, [px, py])
+        : [px, py]; drag.moved = true; redrawFn();
     } else if (drag.kind === 'move') {
       if (drag.docBound) return;
       /* 點一下已多選線（未拖動）要在放開時收合單選，
@@ -2648,6 +2689,7 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
         const cst = window.CalloutCore.styleByName(calloutStyleName);
         altDraft = { type: 'callout', points: [drag.start], ...r, text: '標註文字',
           color: cst.color, borderColor: cst.color, fill: cst.fill, cloud: cst.cloud, dashed: cst.dashed,
+          shape: cst.shape, borderStyle: cst.borderStyle, lineWidthMul: cst.lineWidthMul, textColor: cst.textColor,
           styleName: cst.name, lineWidth: o.lineWidth, size: 12,
           arrowStyle: calloutArrowStyle, arrowSize: calloutArrowSize,
           leaderStyle: calloutLeaderStyle, leaderShape: calloutLeaderShape };
@@ -2672,6 +2714,10 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
     if (!drag) return;
     const d = drag; drag = null;
     const { px, py } = pos(e);
+    if (d.kind === 'callout-leader') {
+      if (!d.moved) undoStack.pop();
+      redrawFn(); updateProps(); return;
+    }
     if (d.kind === 'move') {
       if (d.docBound) { drag = d; return; }
       if (!d.moved && d.ownsHistory !== false) undoStack.pop();
@@ -2821,6 +2867,27 @@ function drawSecondPageAnns(pg, vs, cssW, cssH, dpr) {
       a.points.forEach((pt, i) => i ? ctx.lineTo(X(pt[0]), Y(pt[1])) : ctx.moveTo(X(pt[0]), Y(pt[1])));
       if (a.type === 'polygon') ctx.closePath();
       ctx.stroke();
+    } else if (isSpeechAnn(a) && window.CalloutCore) {
+      /* #510 縮圖/右頁簡化繪製同樣一體尖尾、文字置中 */
+      const pts = window.CalloutCore.shapePoints(a.x, a.y, a.w, a.h, 'speech',
+        a.points && a.points[0]);
+      ctx.beginPath();
+      pts.forEach((q, i) => i ? ctx.lineTo(X(q[0]), Y(q[1])) : ctx.moveTo(X(q[0]), Y(q[1])));
+      ctx.closePath();
+      ctx.fillStyle = a.bg && a.bg !== 'transparent' ? a.bg : (a.fill || '#ffffff');
+      ctx.fill();
+      ctx.strokeStyle = a.color || '#212121';
+      ctx.lineWidth = (a.lineWidth || 2) * (a.lineWidthMul || 1.5) * k;
+      ctx.stroke();
+      const tb = window.CalloutCore.speechTextBox(a.x, a.y, a.w, a.h);
+      ctx.fillStyle = a.textColor || '#212121';
+      ctx.font = ((a.size || 12) * k) + 'px "Noto Sans TC", sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      const lines = String(a.text || '').split('\n');
+      lines.forEach((line, li) => ctx.fillText(line, X(a.x + a.w / 2),
+        Y(a.y + a.h / 2) + (li - (lines.length - 1) / 2) * (a.size || 12) * 1.3 * k,
+        tb.w * k));
+      ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
     } else if (['text', 'typewriter', 'textblock', 'cover', 'note', 'callout', 'stamp', 'placeholder', 'proof'].includes(a.type) && (a.text || a.type === 'cover' || a.type === 'textblock')) {
       /* #408 譯文底色透明、字色為原文字顏色：只以原底色緊貼遮原文，
          不整塊填色、不預設白色 */
@@ -3217,8 +3284,14 @@ function drawAnn(ctx, a) {
     rich = rich || {};
     ctx.save();
     ctx.fillStyle = color; ctx.textBaseline = 'top';
-    ctx.font = (rich.italic ? 'italic ' : '') + (rich.bold ? 'bold ' : '') + (size * scale) + 'px ' + annFontCss(rich.fontFamily);
-    const lines = maxW ? wrapCanvas(ctx, text, maxW * scale) : String(text || '').split('\n');
+    const setFont = () => { ctx.font = (rich.italic ? 'italic ' : '') + (rich.bold ? 'bold ' : '') + (size * scale) + 'px ' + annFontCss(rich.fontFamily); };
+    setFont();
+    let lines = maxW ? wrapCanvas(ctx, text, maxW * scale) : String(text || '').split('\n');
+    /* #510 固定高度文字區（漫畫框）：放不下先縮字，不溢出框線 */
+    while (rich.maxH && lines.length * size * (rich.lineSpacing || 1.35) > rich.maxH && size > 7) {
+      size = Math.max(7, size * 0.85); setFont();
+      lines = maxW ? wrapCanvas(ctx, text, maxW * scale) : lines;
+    }
     // 打字機無固定寬度也要畫背景/邊框：以最長行寬為準
     const bgW = maxW ? maxW * scale
       : Math.max(0, ...lines.map(ln => ctx.measureText(ln).width));
@@ -3234,6 +3307,7 @@ function drawAnn(ctx, a) {
     } else {
       const v = pdfToView(x, yTop);
       ctx.translate(v[0], v[1]); ctx.rotate(rotRad);
+      if (rich.maxH) oy0 = Math.max(0, (rich.maxH * scale - totalH) / 2);
     }
     if (rich.bg && rich.bg !== 'transparent' && bgW) { ctx.fillStyle = rich.bg; ctx.fillRect(ox0 - 3, oy0 - 3, bgW + 6, totalH + 6); ctx.fillStyle = color; }
     if (rich.borderColor && bgW) { ctx.strokeStyle = rich.borderColor;
@@ -3534,8 +3608,11 @@ function drawAnn(ctx, a) {
     case 'callout': {
       const st = window.CalloutCore ? window.CalloutCore.styleByName(a.styleName) : null;
       const col = a.color || (st && st.color) || '#d32f2f';
+      const shape0 = a.shape || (a.cloud ? 'cloud' : (st && st.shape) || 'rect');
+      /* #510 漫畫對話框：突出尖尾一體成形就是指示，不畫獨立引線/箭頭 */
+      const isSpeech = isSpeechAnn(a);
       ctx.strokeStyle = col; ctx.fillStyle = col;
-      if (a.points && a.points[0] && window.CalloutCore) {
+      if (!isSpeech && a.points && a.points[0] && window.CalloutCore) {
         const lp = window.CalloutCore.leaderPoints(a.points[0], a, a.leaderShape);
         const leaderStyle = window.CalloutCore.normalizeLeaderStyle(a.leaderStyle);
         ctx.save();
@@ -3590,14 +3667,15 @@ function drawAnn(ctx, a) {
           const v3 = pdfToView(lp[lp.length-1][0], lp[lp.length-1][1]);
           arrowHead(v3, Math.atan2(v3[1] - v2[1], v3[0] - v2[0]), 'solid');
         }
-      } else if (a.points && a.points[0]) lineSeg(a.points[0], [a.x, a.y + a.h / 2]);
+      } else if (!isSpeech && a.points && a.points[0]) lineSeg(a.points[0], [a.x, a.y + a.h / 2]);
       const fill = a.bg === 'transparent' ? null
         : a.bg ? a.bg : (a.fill !== undefined ? a.fill : (st && st.fill));
       const cloud = a.cloud !== undefined ? a.cloud : (st && st.cloud);
       const dashed = a.dashed !== undefined ? a.dashed : (st && st.dashed);
-      const shape = a.shape || (cloud ? 'cloud' : (st && st.shape) || 'rect');
+      const shape = shape0;
       const borderPts = window.CalloutCore
-        ? window.CalloutCore.shapePoints(a.x, a.y, a.w, a.h, shape) : rectPts();
+        ? window.CalloutCore.shapePoints(a.x, a.y, a.w, a.h, shape,
+            a.points && a.points[0]) : rectPts();
       if (fill) { ctx.fillStyle = fill; poly(borderPts, true, 0.85); }
       else if (a.bg !== 'transparent') { ctx.fillStyle = '#ffffff'; poly(borderPts, true, 1); }
       if (a.borderColor !== 'none') {
@@ -3611,7 +3689,14 @@ function drawAnn(ctx, a) {
         if (bs === 'double' && window.CalloutCore)
           poly(window.CalloutCore.shapePoints(a.x + 3, a.y + 3, a.w - 6, a.h - 6, shape), false);
       }
-      textAt(a.text, a.x + 8, a.y + a.h - 6, a.size || 12,
+      if (isSpeech && window.CalloutCore.speechTextBox) {
+        const tb = window.CalloutCore.speechTextBox(a.x, a.y, a.w, a.h);
+        textAt(a.text, tb.x, tb.y + tb.h, a.size || 12,
+          a.textColor || (st && st.textColor) || col, tb.w,
+          { bold: a.bold, italic: a.italic, underline: a.underline, align: 'center',
+            maxH: tb.h, lineSpacing: a.lineSpacing || a.lineHeight,
+            fontFamily: a.fontFamily });
+      } else textAt(a.text, a.x + 8, a.y + a.h - 6, a.size || 12,
         a.textColor || (st && st.textColor) || (fill ? '#ffffff' : col), a.w - 16,
         { bold: a.bold, italic: a.italic, underline: a.underline, align: a.align,
           lineSpacing: a.lineSpacing || a.lineHeight, fontFamily: a.fontFamily });
@@ -5090,7 +5175,7 @@ function updateProps() {
           chk('prop-fcomb', '梳狀欄位', a.comb) + '</div>') +
         prow('最大字數', '<input id="prop-fmaxlen" type="number" min="0" value="' + (a.maxLength || 0) + '">') : '');
   const appearanceRows =
-    (hasColor ? prow('顏色', '<input id="prop-color" type="color" value="' + (a.color || '#d32f2f') + '"' + (a.type === 'callout' ? ' title="箭頭、引線與圖框共用同一個顏色"' : '') + '>') : '') +
+    (hasColor ? prow('顏色', '<input id="prop-color" type="color" value="' + (a.color || '#d32f2f') + '"' + (a.type === 'callout' ? ' title="' + (isSpeechAnn(a) ? '對話框與尖尾共用同一個顏色' : '箭頭、引線與圖框共用同一個顏色') + '"' : '') + '>') : '') +
     (hasOpacity ? prow('不透明度', two(
         '<input id="prop-opacity" type="range" min="10" max="100" value="' + Math.round((a.opacity == null ? 1 : a.opacity) * 100) + '">',
         '<input id="prop-opacity-num" type="number" min="10" max="100" value="' + Math.round((a.opacity == null ? 1 : a.opacity) * 100) + '" title="不透明度 %">')) +
@@ -5110,7 +5195,9 @@ function updateProps() {
           '<input id="prop-fill-opacity-num" type="number" min="0" max="100" value="' + Math.round((a.fillOpacity == null ? 0.5 : a.fillOpacity) * 100) + '" title="填滿不透明度 %（可自訂）">'))
       : '');
   const arrowRows =
-    (['arrow', 'callout'].includes(a.type)
+    (isSpeechAnn(a)
+      ? prow('尖尾', '<span class="hint">拖曳尖端把手拉伸縮短、任意換方向方位</span>')
+      : ['arrow', 'callout'].includes(a.type)
       ? prow(a.type === 'arrow' ? '終點箭頭' : '箭頭樣式',
           '<select id="prop-arrow-style" title="箭頭樣式（隨選即時生效）">' +
           window.CalloutCore.ARROW_STYLES
@@ -5171,7 +5258,7 @@ function updateProps() {
           (/^[#][0-9a-f]{6}$/i.test(a.borderColor || '') ||
             (['callout','note','stamp','placeholder'].includes(a.type) && a.borderColor !== 'none'))) +
         (a.type === 'callout'
-          ? '<span class="hint">與箭頭同色</span>'
+          ? '<span class="hint">' + (isSpeechAnn(a) ? '與尖尾同色' : '與箭頭同色') + '</span>'
           : '<input id="prop-border-color" type="color" value="' +
             (/^#[0-9a-f]{6}$/i.test(a.borderColor || '') ? a.borderColor
               : a.type === 'note' ? '#d9b310'
@@ -5195,7 +5282,7 @@ function updateProps() {
     sections = S('圖片', imageRows + appearanceRows) + S('內容', contentRows + textRows);
   else if (cat === '便籤／標註')
     sections = S('內容', contentRows + textRows) +
-      S(a.type === 'callout' ? '引線（標註）' : '引線', arrowRows) +
+      S(isSpeechAnn(a) ? '漫畫對話框' : a.type === 'callout' ? '引線（標註）' : '引線', arrowRows) +
       S('外觀', appearanceRows + lineRows);
   else if (cat === '表單欄位')
     sections = S('欄位', fieldRows + textRows);
@@ -6712,9 +6799,16 @@ function bindOverlay() {
   });
   ov.addEventListener('dblclick', async e => {
     if (polyPoints) { finishPoly(); return; }
-    if (!['select', 'textsel'].includes(tool) || !pages.length) return;
+    if (!['select', 'textsel', 'editannot', 'callout'].includes(tool) || !pages.length) return;
     const [vx, vy] = overlayPos(e);
     const [px, py] = viewToPdf(vx, vy);
+    const hit = hitCalloutBox(current, px, py);
+    if (hit) {
+      selectedId = hit.id; multiSel.clear(); drawOverlay(); updateProps();
+      inlineEditAnn(current, hit, { clientX: e.clientX, clientY: e.clientY });
+      return;
+    }
+    if (!['select', 'textsel'].includes(tool)) return;
     const lines = await getTextLines(curPage());
     const caret = caretFromPoint(lines, px, py);
     if (caret) setTextSelection(wordSelectionAt(lines, caret));
@@ -6746,7 +6840,9 @@ function bindOverlay() {
     if (!drag) return;
     const o = opts();
     if (drag.kind === 'callout-leader') {
-      drag.ann.points[0] = [px, py]; drag.moved = true; drawOverlay();
+      drag.ann.points[0] = (isSpeechAnn(drag.ann) && window.CalloutCore.clampSpeechTip)
+        ? window.CalloutCore.clampSpeechTip(drag.ann.x, drag.ann.y, drag.ann.w, drag.ann.h, [px, py])
+        : [px, py]; drag.moved = true; drawOverlay();
     } else if (drag.kind === 'move') {
       if (drag.docBound) return; // document 追蹤處理，避免重複移動
       const [dx, dy] = dragLockDeltaFor(drag, px, py, e.shiftKey); drag.last = [px, py];
@@ -6782,6 +6878,7 @@ function bindOverlay() {
       const cst = window.CalloutCore.styleByName(calloutStyleName);
       draftAnn = { type: 'callout', points: [drag.target], ...r, text: '標註文字',
         color: cst.color, borderColor: cst.color, fill: cst.fill, cloud: cst.cloud, dashed: cst.dashed,
+        shape: cst.shape, borderStyle: cst.borderStyle, lineWidthMul: cst.lineWidthMul, textColor: cst.textColor,
         styleName: cst.name, lineWidth: o.lineWidth, size: 12,
         arrowStyle: calloutArrowStyle, arrowSize: calloutArrowSize,
         leaderStyle: calloutLeaderStyle, leaderShape: calloutLeaderShape };
@@ -13194,7 +13291,7 @@ window.AppBridge = {
   opts, addAnnToPage: (ann, i) => addAnn(ann, i),
   addAnnNoHistory: (ann, i) => addAnn(ann, i, { noHistory: true }),
   snapshotState: () => snapshot(), restoreState: (j) => restore(j),
-  altCreateAnn, altClickAnn, drawAnnsToCanvas, drawAltOverlay, viewToPdfAlt, hitTestPage, hitCalloutBox, smartEditObjectAt, detectLegacyStampAt, leaveRestoredCover,
+  altCreateAnn, altClickAnn, drawAnnsToCanvas, drawAltOverlay, viewToPdfAlt, hitTestPage, hitCalloutBox, hitCalloutTip, isSpeechAnn, smartEditObjectAt, detectLegacyStampAt, leaveRestoredCover,
   handlePolyClick, polyDraftAnn, polyDraftWithPreview, lineSnapPoint,
   dragLockDeltaFor, finishPoly,
   get polyPoints() { return polyPoints; },

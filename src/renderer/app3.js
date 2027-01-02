@@ -540,6 +540,19 @@ function bindScrollPageEdit(holder, idx) {
       refreshScrollAnns(idx);
       return;
     }
+    if ((tool === 'select' || tool === 'editannot') && B.hitCalloutTip) {
+      const tipHit = B.hitCalloutTip(idx, px, py);
+      if (tipHit) {
+        B.selectedId = tipHit.id;
+        if (B.multiSel) B.multiSel.clear();
+        B.pushHistory();
+        drag = { kind: 'callout-leader', ann: tipHit, moved: false };
+        refreshScrollAnns(idx); B.updateProps();
+        B.status(B.isSpeechAnn && B.isSpeechAnn(tipHit)
+          ? '拖曳尖尾拉伸縮短、換方向方位' : '拖曳標註目標改指向');
+        return;
+      }
+    }
     if (tool === 'textsel' || tool === 'select') {
       // 與主頁一致：選擇工具點到註解=選註解，沒點到=拖曳選文字。
       // 舊版連續（單/雙）select 只選註解，wang 實機選不到字。
@@ -675,7 +688,19 @@ function bindScrollPageEdit(holder, idx) {
   ov.addEventListener('dblclick', async (e) => {
     if (B.polyPoints && B.polyPoints.pageIdx === idx && B.finishPoly) {
       e.preventDefault(); e.stopPropagation();
-      await B.finishPoly();
+      await B.finishPoly(); return;
+    }
+    const tool = B.tool;
+    if (!['select', 'editannot', 'callout'].includes(tool) || !B.hitCalloutBox) return;
+    const { px, py } = pos(e);
+    const hit = B.hitCalloutBox(idx, px, py);
+    if (hit) {
+      B.selectedId = hit.id;
+      if (B.multiSel) B.multiSel.clear();
+      refreshScrollAnns(idx); B.updateProps();
+      B.inlineEditAnn(idx, hit, { holder, scaleVal: scrollScale,
+        clientX: e.clientX, clientY: e.clientY,
+        onCommit: () => refreshScrollAnns(idx) });
     }
   });
   ov.addEventListener('pointermove', (e) => {
@@ -702,6 +727,15 @@ function bindScrollPageEdit(holder, idx) {
       const r = rectFrom(drag.start, [px, py]);
       refreshScrollAnns(idx,
         (r.w > 2 || r.h > 2) && B.marqueeDraftAnn ? B.marqueeDraftAnn(r) : null);
+      return;
+    }
+    if (drag.kind === 'callout-leader') {
+      drag.ann.points[0] = (B.isSpeechAnn && B.isSpeechAnn(drag.ann) &&
+          window.CalloutCore && window.CalloutCore.clampSpeechTip)
+        ? window.CalloutCore.clampSpeechTip(drag.ann.x, drag.ann.y,
+            drag.ann.w, drag.ann.h, [px, py])
+        : [px, py];
+      drag.moved = true; refreshScrollAnns(idx);
       return;
     }
     if (drag.kind === 'move') {
@@ -793,6 +827,10 @@ function bindScrollPageEdit(holder, idx) {
       refreshScrollAnns(idx);
       B.updateProps();
       return;
+    }
+    if (d.kind === 'callout-leader') {
+      if (!d.moved && B.undoStack) B.undoStack.pop();
+      refreshScrollAnns(idx); B.updateProps(); return;
     }
     if (d.kind === 'pan') return;
     if (d.kind === 'marquee') {
