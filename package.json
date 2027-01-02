@@ -56,7 +56,8 @@
     "test:ui:right-panels-490": "xvfb-run -a npx electron --no-sandbox test/ui-right-panels-490-test.js",
     "test:ui:preflight488": "xvfb-run -a npx electron --no-sandbox test/ui-translate-model-preflight-488-test.js",
     "test:ui:arrow489": "xvfb-run -a npx electron --no-sandbox test/ui-arrow-linewidth-489-test.js",
-    "test:ui:redact124": "xvfb-run -a npx electron --no-sandbox test/ui-redact-124-test.js"
+    "test:ui:redact124": "xvfb-run -a npx electron --no-sandbox test/ui-redact-124-test.js",
+    "test:ui:legacy-redact": "xvfb-run -a npx electron --no-sandbox test/ui-legacy-redact-124-test.js"
   },
   "dependencies": {
     "@cantoo/fontkit": "^2.0.12",
