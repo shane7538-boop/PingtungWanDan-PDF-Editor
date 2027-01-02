@@ -54,6 +54,7 @@ function applyPrefs(startup) {
   }
   if (window.RibbonDisplay) window.RibbonDisplay.apply(p);
   if (window.I18n) window.I18n.apply(p);
+  if (window.__relocalizeMeasureLabels) window.__relocalizeMeasureLabels(); // #539
   if (window.__syncLangQuick) window.__syncLangQuick(p.uiLanguage || 'system');
   const stampSel = $('#opt-stamp');
   if (stampSel && p.stampDefault && Array.from(stampSel.options).some(o => o.value === p.stampDefault))

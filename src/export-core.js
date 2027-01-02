@@ -1109,7 +1109,9 @@
         if (ann.text && mp.length) {
           var lx2 = ann.measureKind === 'measureAngle' && mp.length >= 2 ? mp[1][0] : mp.reduce(function (s, q) { return s + q[0]; }, 0) / mp.length;
           var ly2 = ann.measureKind === 'measureAngle' && mp.length >= 2 ? mp[1][1] : mp.reduce(function (s, q) { return s + q[1]; }, 0) / mp.length;
-          page.drawRectangle({ x: lx2 - 4, y: ly2 - 4, width: font.widthOfTextAtSize(ann.text, 11) + 8, height: 18, color: PDFLib.rgb(1, 1, 1), opacity: 0.85 });
+          var lbg = ann.labelBg === 'transparent' || ann.labelBg === 'none' ? null
+            : /^#[0-9a-f]{6}$/i.test(ann.labelBg || '') ? ann.labelBg : '#ffffff';
+          if (lbg) page.drawRectangle({ x: lx2 - 4, y: ly2 - 4, width: font.widthOfTextAtSize(ann.text, 11) + 8, height: 18, color: hexToRgb(PDFLib, lbg), opacity: 0.85 });
           page.drawText(ann.text, { x: lx2, y: ly2, size: 11, font: font, color: color });
         }
         break;
