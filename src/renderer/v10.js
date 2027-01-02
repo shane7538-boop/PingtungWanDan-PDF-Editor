@@ -157,24 +157,8 @@ aiPane.innerHTML =
   '<section class="ai-tab-panel" role="tabpanel" id="ai-tab-summary" aria-labelledby="ai-tabbtn-summary">' +
   /* #453 寬面板左右分欄：左設定、右結果填滿 */
   '<div class="ai-split"><div class="ai-split-side">' +
-  /* wang 2026-12-31：AI/Google 翻譯可選（共用偏好，翻譯取代同步） */
-  '<div class="ai-engine-pair" role="radiogroup" aria-label="翻譯方式">' +
-  '<span>翻譯方式</span>' +
-  '<label><input type="radio" name="ai-translate-engine" value="ai" checked>' +
-  '<span>AI 模型</span></label>' +
-  '<label><input type="radio" name="ai-translate-engine" value="google">' +
-  '<span>Google 翻譯</span></label>' +
-  '<label><input type="radio" name="ai-translate-engine" value="bing">' +
-  '<span>Microsoft Bing 翻譯</span></label></div>' +
-  '<p class="hint" id="ai-google-note" hidden>Google 翻譯是免費線上服務、免金鑰；要翻譯的文字會送到 Google，機密文件請改用 AI 模型（本機）。</p>' +
-  '<p class="hint" id="ai-bing-note" hidden>Microsoft Bing 翻譯是免費線上服務；要翻譯的文字會送到 Microsoft，機密文件請改用 AI 模型（本機）。免金鑰走 Bing 網頁端點（非官方，可能限流或失效）；填 Azure 金鑰則走官方 API。</p>' +
-  '<div class="ai-bing-box" hidden>' +
-  '<div class="row"><label>Azure 金鑰（可選）</label>' +
-  '<input type="password" class="bing-key-input" id="ai-bing-key" style="flex:1;min-width:0" ' +
-  'placeholder="留空用免金鑰網頁端點（非官方）" autocomplete="off"></div>' +
-  '<div class="row"><label>Azure region（可選）</label>' +
-  '<input type="text" class="bing-region-input" id="ai-bing-region" style="flex:1;min-width:0" ' +
-  'placeholder="如 eastasia，全球資源可留空" autocomplete="off"></div></div>' +
+  /* #506 翻譯一顆按鈕：方式收進「翻譯」按鈕的 ▾ 下拉（見下方按鈕列），
+     不再攤一列三選一 radio 佔版面。 */
   /* #470 原始語言自動偵測＋目標語言一起；按鈕/選單寬窄自動排列 */
   '<div class="ai-lang-pair">' +
   '<label class="ai-lang-field"><span>原始語言</span><select id="ai-source-lang">' +
@@ -193,8 +177,18 @@ aiPane.innerHTML =
   '<textarea id="ai-paste-input" rows="4" style="width:100%" ' +
   'placeholder="貼上要翻譯的文字…（不用開文件也能翻）"></textarea>' +
   '<div class="ai-btn-row">' +
-  '<button id="ai-paste-translate">貼上並翻譯</button>' +
-  '<button id="ai-paste-run">翻譯貼上文字</button></div>' +
+  translateSplitHtml('ai-paste-run', 'ai-translate-engine-btn',
+    '翻譯貼上文字') +
+  '<button id="ai-paste-translate">貼上並翻譯</button></div>' +
+  '<p class="hint" id="ai-google-note" hidden>文字會送到 Google（免費線上、免金鑰），機密文件請用 AI 模型（本機）。</p>' +
+  '<p class="hint" id="ai-bing-note" hidden>文字會送到 Microsoft（免費線上）；免金鑰為非官方端點，可能限流或失效，機密文件請用 AI 模型（本機）。</p>' +
+  '<div class="ai-bing-box" hidden>' +
+  '<div class="row"><label>Azure 金鑰（可選）</label>' +
+  '<input type="password" class="bing-key-input" id="ai-bing-key" style="flex:1;min-width:0" ' +
+  'placeholder="留空用免金鑰網頁端點（非官方）" autocomplete="off"></div>' +
+  '<div class="row"><label>Azure region（可選）</label>' +
+  '<input type="text" class="bing-region-input" id="ai-bing-region" style="flex:1;min-width:0" ' +
+  'placeholder="如 eastasia，全球資源可留空" autocomplete="off"></div></div>' +
   '<p class="hint" id="ai-progress"></p>' +
   '<div class="row ai-sum-actions" style="flex-wrap:wrap;gap:6px">' +
   '<button id="ai-copy">複製結果</button>' +
@@ -600,7 +594,7 @@ $('#ai-source-lang').addEventListener('change', async (e) => {
     ? '自動偵測' : Llm.languageLabel(e.target.value)));
 });
 /* wang 2026-12-31：AI/Google 翻譯選擇。偏好 translateEngine 共用於
-   文字翻譯與翻譯取代，兩處 radio 同步；Google 為免費線上服務，
+   文字翻譯與翻譯取代，兩處「翻譯」按鈕同步（#506）；Google 為免費線上服務，
    文字會送到 Google（介面明示），AI 則走使用者選的模型。 */
 function translateEngine() {
   const p = (B.store && B.store.prefs) || {};
@@ -611,11 +605,100 @@ function bingCredentials() {
   const p = (B.store && B.store.prefs) || {};
   return { apiKey: p.bingApiKey || '', region: p.bingRegion || '' };
 }
+/* #506 翻譯一顆按鈕（split button）：主體「翻譯」直接用記住的
+   引擎翻譯，旁邊 ▾ 下拉選 AI 模型/Google/Bing，選了即記住、
+   文字翻譯與翻譯取代兩處同步；按鈕小標籤顯示目前引擎。 */
+const TRANSLATE_ENGINE_TAGS = { ai: 'AI', google: 'Google', bing: 'Bing' };
+function translateSplitHtml(mainId, arrowId, mainTitle) {
+  const eng = translateEngine();
+  const tags = { ai: 'AI', google: 'Google', bing: 'Bing' };
+  const item = (value, label) =>
+    '<button type="button" role="menuitemradio" ' +
+    'data-translate-engine-option="' + value + '" aria-checked="' +
+    (eng === value) + '"><span>' + label + '</span>' +
+    '<span class="ai-translate-check" aria-hidden="true">✓</span></button>';
+  return '<div class="ai-translate-split">' +
+    '<button type="button" class="ai-translate-main" id="' + mainId +
+    '" title="' + mainTitle + '"><span>翻譯</span>' +
+    '<span class="ai-translate-engine-tag" data-engine-tag>' +
+    tags[eng] + '</span></button>' +
+    '<button type="button" class="ai-translate-arrow" id="' + arrowId +
+    '" aria-haspopup="menu" aria-expanded="false" ' +
+    'aria-label="選擇翻譯方式" title="選擇翻譯方式">▾</button>' +
+    '<div class="ai-translate-menu" role="menu" aria-label="翻譯方式" hidden>' +
+    item('ai', 'AI 模型') + item('google', 'Google 翻譯') +
+    item('bing', 'Microsoft Bing 翻譯') + '</div></div>';
+}
+function closeTranslateMenus(except) {
+  document.querySelectorAll('.ai-translate-split').forEach(split => {
+    if (split === except) return;
+    const menu = split.querySelector('.ai-translate-menu');
+    const arrow = split.querySelector('.ai-translate-arrow');
+    if (menu) menu.hidden = true;
+    if (arrow) arrow.setAttribute('aria-expanded', 'false');
+  });
+}
+function bindTranslateSplitButtons(root) {
+  (root || document).querySelectorAll('.ai-translate-split')
+    .forEach(split => {
+      if (split.dataset.splitBound) return;
+      split.dataset.splitBound = '1';
+      const arrow = split.querySelector('.ai-translate-arrow');
+      const menu = split.querySelector('.ai-translate-menu');
+      const main = split.querySelector('.ai-translate-main');
+      const items = [...menu.querySelectorAll(
+        '[data-translate-engine-option]')];
+      const setOpen = (open) => {
+        if (open) closeTranslateMenus(split);
+        menu.hidden = !open;
+        arrow.setAttribute('aria-expanded', open ? 'true' : 'false');
+      };
+      arrow.addEventListener('click', () => setOpen(menu.hidden));
+      arrow.addEventListener('keydown', (e) => {
+        if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+        e.preventDefault(); setOpen(true);
+        const cur = items.findIndex(i =>
+          i.getAttribute('aria-checked') === 'true');
+        items[cur >= 0 ? cur : 0].focus();
+      });
+      items.forEach((it, idx) => {
+        it.addEventListener('click', async () => {
+          setOpen(false);
+          await setTranslateEngine(it.dataset.translateEngineOption);
+          if (main) main.focus();
+        });
+        it.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault(); it.click();
+          } else if (e.key === 'Escape') {
+            e.preventDefault(); setOpen(false); arrow.focus();
+          } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            e.preventDefault();
+            const n = (idx + (e.key === 'ArrowDown' ? 1 : -1) +
+              items.length) % items.length;
+            items[n].focus();
+          } else if (e.key === 'Home' || e.key === 'End') {
+            e.preventDefault();
+            items[e.key === 'Home' ? 0 : items.length - 1].focus();
+          }
+        });
+      });
+    });
+}
+document.addEventListener('click', (e) => {
+  if (!e.target.closest || !e.target.closest('.ai-translate-split'))
+    closeTranslateMenus(null);
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') closeTranslateMenus(null);
+});
 function syncTranslateEngineUI() {
   const eng = translateEngine();
-  document.querySelectorAll(
-    'input[name="ai-translate-engine"],input[name="ai-tr-translate-engine"]')
-    .forEach(r => { r.checked = r.value === eng; });
+  document.querySelectorAll('[data-engine-tag]')
+    .forEach(el => { el.textContent = TRANSLATE_ENGINE_TAGS[eng]; });
+  document.querySelectorAll('[data-translate-engine-option]')
+    .forEach(el => el.setAttribute('aria-checked',
+      el.dataset.translateEngineOption === eng ? 'true' : 'false'));
   const note = $('#ai-google-note');
   if (note) note.hidden = eng !== 'google';
   const trNote = $('#ai-tr-google-note');
@@ -670,11 +753,9 @@ function bindBingCredentialInputs() {
       });
     });
 }
-document.querySelectorAll('input[name="ai-translate-engine"]')
-  .forEach(r => r.addEventListener('change', () => {
-    if (r.checked) setTranslateEngine(r.value);
-  }));
+bindTranslateSplitButtons();
 bindBingCredentialInputs();
+syncTranslateEngineUI();
 /* Google/Bing 線上翻譯逐段呼叫後端（Electron IPC / Tauri Rust），
    回形狀與 Llm.translate 對齊，runAi 共用顯示路徑。#479 逐段
    間隔＋失敗退避重試（runThrottledTranslate），避免連續請求
@@ -1602,6 +1683,7 @@ setTimeout(refreshEngineLabel, 600);
 window.V10UI = { openAiPane, runAi, llmConfig, chatFn, refreshEngineLabel, sendChat, showAiTab,
   ensureAiTranslateModelReady,
   translateEngine, setTranslateEngine, syncTranslateEngineUI, googleTranslateText,
+  translateSplitHtml, bindTranslateSplitButtons,
   bingTranslateText, onlineTranslateText, bingCredentials,
   bindBingCredentialInputs,
   visionCapability, visionPageImages,

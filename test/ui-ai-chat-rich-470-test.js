@@ -88,8 +88,9 @@ app.whenReady().then(async () => {
       b2:R('#ai-paste-run') }; })()`);
   check('原始語言自動偵測與譯成並排', m.src && m.tgt && m.srcVal === 'auto' &&
     Math.abs(m.src.y - m.tgt.y) < 4 && m.tgt.x > m.src.right, JSON.stringify(m));
+  /* #506 主「翻譯」按鈕在左、「貼上並翻譯」在右，寬時並排不重疊 */
   check('貼上翻譯按鈕寬時並排不重疊', m.paste && m.b1 && m.b2 &&
-    Math.abs(m.b1.y - m.b2.y) < 4 && m.b2.x >= m.b1.right, JSON.stringify(m));
+    Math.abs(m.b1.y - m.b2.y) < 4 && m.b1.x >= m.b2.right, JSON.stringify(m));
   await type('#ai-paste-input', 'Hello world, this is a test document.');
   await click('#ai-paste-run');
   await sleep(1200);
@@ -126,14 +127,16 @@ app.whenReady().then(async () => {
   /* wang：AI/Google 翻譯可選，兩處同步，Google 明示文字送出 */
   await click('[data-ai-tab="summary"]');
   m = await ev(`(() => ({
-    ai: document.querySelector('input[name="ai-translate-engine"][value="ai"]').checked,
+    ai: document.querySelector('#ai-tab-summary [data-translate-engine-option="ai"]').getAttribute('aria-checked') === 'true' &&
+      document.querySelector('#ai-paste-run [data-engine-tag]').textContent === 'AI',
     note: document.querySelector('#ai-google-note').hidden }))()`);
   check('翻譯方式預設 AI 模型', m.ai && m.note, JSON.stringify(m));
-  await click('input[name="ai-translate-engine"][value="google"]');
+  await click('#ai-translate-engine-btn');
+  await click('#ai-tab-summary [data-translate-engine-option="google"]');
   await sleep(400);
   m = await ev(`(() => ({
-    g: document.querySelector('input[name="ai-translate-engine"][value="google"]').checked,
-    trg: document.querySelector('input[name="ai-tr-translate-engine"][value="google"]').checked,
+    g: document.querySelector('#ai-tab-summary [data-translate-engine-option="google"]').getAttribute('aria-checked') === 'true',
+    trg: document.querySelector('#ai-tab-translate [data-translate-engine-option="google"]').getAttribute('aria-checked') === 'true',
     note: !document.querySelector('#ai-google-note').hidden,
     trnote: !document.querySelector('#ai-tr-google-note').hidden }))()`);
   check('選 Google 兩處同步並顯示送出提示',
@@ -144,7 +147,8 @@ app.whenReady().then(async () => {
   check('Google 翻譯貼上文字', m.includes('Google譯文') &&
     googleCalls.length >= 1 && googleCalls[0].target === 'zh-TW',
     m + ' calls=' + JSON.stringify(googleCalls));
-  await click('input[name="ai-translate-engine"][value="ai"]');
+  await click('#ai-translate-engine-btn');
+  await click('#ai-tab-summary [data-translate-engine-option="ai"]');
   await sleep(300);
   /* AI 對話泡泡 */
   await click('[data-ai-tab="chat"]');

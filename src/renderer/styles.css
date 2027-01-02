@@ -1077,16 +1077,47 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
   font-size:16px;font-weight:700;line-height:1;cursor:pointer}
 .ai-lang-arrow:hover{border-color:var(--accent)}
 .ai-tr-lang-pair{grid-column:1/-1}
-.ai-engine-pair{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;
-  margin:6px 0;font-size:var(--fs-sm)}
-.ai-engine-pair label{display:inline-flex;gap:5px;align-items:center;cursor:pointer;
-  min-height:32px}
-.ai-engine-pair input{width:16px;height:16px;margin:0}
-#ai-paste-translate{background:var(--accent);color:var(--on-accent);
-  border-color:var(--accent);font-weight:700}
+/* #506 翻譯一顆按鈕（split button）：主體直接翻譯，▾ 下拉選引擎；
+   小標籤顯示目前引擎。窄面板整組換行、不重疊不超出。 */
+.ai-translate-split{position:relative;display:inline-flex;flex:0 1 auto;
+  min-width:0;max-width:100%}
+.ai-translate-main{display:inline-flex;align-items:center;gap:6px;flex:1 1 auto;
+  min-width:0;min-height:36px;padding:6px 14px;white-space:nowrap;
+  background:var(--accent);color:var(--on-accent);
+  border:1px solid var(--accent);border-radius:6px 0 0 6px;font-weight:700}
+.ai-translate-main:hover:not(:disabled){background:var(--accent-dark)}
+.ai-translate-engine-tag{display:inline-flex;align-items:center;
+  padding:1px 7px;border-radius:999px;background:var(--card);
+  color:var(--accent);font-size:12px;font-weight:700;line-height:1.5}
+.ai-translate-arrow{flex:0 0 34px;min-height:36px;padding:6px 0;
+  background:var(--accent);color:var(--on-accent);
+  border:1px solid var(--accent);border-left:none;
+  border-radius:0 6px 6px 0;box-shadow:inset 1px 0 0 rgba(255,255,255,.4);
+  font-size:13px;line-height:1}
+.ai-translate-arrow:hover:not(:disabled){background:var(--accent-dark)}
+.ai-translate-main:focus-visible,.ai-translate-arrow:focus-visible{
+  outline:3px solid var(--accent);outline-offset:2px;z-index:1}
+.ai-translate-menu{position:absolute;left:0;top:calc(100% + 4px);z-index:40;
+  min-width:210px;max-width:min(260px,90vw);padding:4px;
+  background:var(--card);color:var(--text);border:1px solid var(--border);
+  border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.22)}
+.ai-translate-menu[hidden]{display:none}
+.ai-translate-menu button{display:flex;align-items:center;
+  justify-content:space-between;gap:12px;width:100%;min-height:36px;
+  padding:6px 10px;border:1px solid transparent;background:transparent;
+  color:var(--text);border-radius:6px;text-align:left;white-space:nowrap}
+.ai-translate-menu button:hover,.ai-translate-menu button:focus-visible{
+  background:var(--hover);outline:none}
+.ai-translate-check{color:var(--accent);font-weight:700;visibility:hidden}
+.ai-translate-menu button[aria-checked="true"] .ai-translate-check{
+  visibility:visible}
+.ai-tr-actions .ai-translate-split{flex:1 1 auto}
 @media (max-width:520px){
   .ai-chat-bubble{max-width:96%}
   .ai-btn-row button{flex:1 1 45%}
+  .ai-btn-row .ai-translate-split{flex:1 1 45%}
+  .ai-btn-row .ai-translate-main{flex:1 1 auto}
+  .ai-btn-row .ai-translate-arrow{flex:0 0 34px}
 }
 #ai-result{border-radius:var(--radius-md);min-height:160px}
 #ai-chat-send,#ai-tr-plan,#ai-llama-start{
