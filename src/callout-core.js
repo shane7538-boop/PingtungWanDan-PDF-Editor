@@ -84,7 +84,9 @@
      對話框同屬「不畫獨立引線」形狀，但爆炸形連尖尾也沒有。 */
   function isShoutShape(shape) { return shape === 'shout'; }
   function isNoLeaderShape(shape) {
-    return shape === 'speech' || shape === 'shout';
+    /* wang 追加：雲形泡泡也不要箭頭（cloud/thought 同 shout/speech） */
+    return shape === 'speech' || shape === 'shout' ||
+      shape === 'cloud' || shape === 'thought';
   }
   /* 標註實際形狀：舊資料只有 styleName 時回推，避免各路徑不一致 */
   function shapeOfAnn(a) {
@@ -238,10 +240,10 @@
     if (a.styleName) return styleByName(a.styleName).shape || 'rect';
     return 'rect';
   }
-  /* #545 爆炸形不要引線箭頭（漫畫框尖尾一體成形亦然） */
+  /* #545 爆炸形/雲形泡泡不要引線箭頭（漫畫框尖尾一體成形亦然） */
   function hasLeader(aOrShape) {
     var sh = typeof aOrShape === 'string' ? aOrShape : resolveShape(aOrShape);
-    return sh !== 'speech' && sh !== 'shout';
+    return !isNoLeaderShape(sh);
   }
   function wrapShapeLines(text, size, maxWidth, measure) {
     var lines = [];

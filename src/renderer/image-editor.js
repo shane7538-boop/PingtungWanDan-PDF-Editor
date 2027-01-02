@@ -737,7 +737,7 @@
     c.globalAlpha = +el('ie-brush-opacity').value / 100;
     c.lineCap = 'round'; c.lineJoin = 'round';
     var isSpeech = st.shape === 'speech';
-    if (CC && !isSpeech && st.shape !== 'shout') {
+    if (CC && !(CC.isNoLeaderShape && CC.isNoLeaderShape(st.shape))) {
       var lp = CC.leaderPoints(target, box, el('ie-leader-shape') ? el('ie-leader-shape').value : 'elbow');
       var leaderStyle = el('ie-leader-style') ? el('ie-leader-style').value : 'solid';
       /* #489 引線線身回縮：目標端（雙向時框端也）停在箭頭頭內，平端點 */

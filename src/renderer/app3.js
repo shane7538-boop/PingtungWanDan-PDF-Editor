@@ -816,7 +816,7 @@ function bindScrollPageEdit(holder, idx) {
       draft = { type: 'callout', points: [drag.start], ...r, text: '標註文字',
         color: cst.color, borderColor: cst.color, fill: cst.fill, cloud: cst.cloud, dashed: cst.dashed, shape: cst.shape, borderStyle: cst.borderStyle, lineWidthMul: cst.lineWidthMul, textColor: cst.textColor,
         styleName: cst.name, lineWidth: o.lineWidth, size: 12,
-        arrowStyle: o.arrowStyle, arrowSize: o.arrowSize,
+        arrowStyle: (window.CalloutCore && window.CalloutCore.isNoLeaderShape(cst.shape)) ? 'none' : o.arrowStyle, arrowSize: o.arrowSize,
         leaderStyle: o.leaderStyle, leaderShape: o.leaderShape };
     }
     else if (drag.tool === 'table') {

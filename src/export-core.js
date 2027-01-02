@@ -825,7 +825,7 @@
           : (cst2 && cst2.shape) || 'rect');
         /* #510 漫畫對話框尖尾一體成形，不匯出獨立引線/箭頭 */
         var isSpeech2 = annShape0 === 'speech';
-        if (annShape0 !== 'speech' && annShape0 !== 'shout' && tp && CC) {
+        if (!(CC && CC.isNoLeaderShape && CC.isNoLeaderShape(annShape0)) && tp && CC) {
           var lp = CC.leaderPoints(tp, ann, ann.leaderShape);
           var leaderStyle = CC.normalizeLeaderStyle
             ? CC.normalizeLeaderStyle(ann.leaderStyle) : 'solid';
@@ -894,7 +894,7 @@
             drawCalloutHead(page, PDFLib, lp[lp.length-1], ang2, 'solid',
               head, color, op, ann, lw);
           }
-        } else if (annShape0 !== 'speech' && annShape0 !== 'shout' && tp) {
+        } else if (!(CC && CC.isNoLeaderShape && CC.isNoLeaderShape(annShape0)) && tp) {
           page.drawLine({ start: { x: tp[0], y: tp[1] }, end: { x: ann.x, y: ann.y + ann.h / 2 }, thickness: lw, color: color, opacity: op });
         }
         var calloutFill = ann.bg === 'transparent' ? null

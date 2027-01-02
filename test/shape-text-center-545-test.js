@@ -1,4 +1,4 @@
-/* #545 所有形狀文字置中、爆炸形無引線箭頭。
+/* #545 所有形狀文字置中、爆炸形/雲形泡泡無引線箭頭。
    舊路徑證據：shapeTextLayout 只認橢圓，其餘回 null 落回左上排版；
    fitTextBox 只長高不置中，爆炸框實機文字跑出框外。 */
 const fs = require('fs'); const path = require('path');
@@ -31,6 +31,11 @@ check('爆炸形無引線（hasLeader false）', CC.hasLeader(shout) === false &
   CC.hasLeader('shout') === false && CC.hasLeader('rect') === true);
 check('舊資料只有 styleName 也認爆炸形無引線',
   CC.hasLeader({ type:'callout', styleName:'黃色爆炸框' }) === false);
+check('雲形/思考泡泡也無引線（wang 追加），矩形維持',
+  CC.hasLeader('cloud') === false && CC.hasLeader('thought') === false &&
+  CC.hasLeader({ type:'callout', styleName:'雲朵白底' }) === false &&
+  CC.hasLeader({ type:'callout', styleName:'思考泡泡' }) === false &&
+  CC.hasLeader('rect') === true && CC.hasLeader('oval') === true);
 const bb = CC.bbox(shout);
 check('爆炸形包圍盒不含箭頭端點', bb.x === box.x && bb.w === box.w);
 check('爆炸形箭頭端點不命中、框內命中',
@@ -39,10 +44,10 @@ check('爆炸形箭頭端點不命中、框內命中',
 const app = fs.readFileSync(path.join(ROOT,'src/renderer/app.js'),'utf8');
 const exp = fs.readFileSync(path.join(ROOT,'src/export-core.js'),'utf8');
 const ie = fs.readFileSync(path.join(ROOT,'src/renderer/image-editor.js'),'utf8');
-check('主畫面/匯出/圖片編輯器都擋爆炸引線',
+check('主畫面/匯出/圖片編輯器都擋無引線形狀',
   app.includes('hasLeader(a)') &&
-  exp.includes("annShape0 !== 'shout'") &&
-  ie.includes("st.shape !== 'shout'"));
+  exp.includes('isNoLeaderShape(annShape0)') &&
+  ie.includes('isNoLeaderShape(st.shape)'));
 async function buildWith(anns) {
   const doc = await PDFLib.PDFDocument.create();
   const font = await doc.embedFont(PDFLib.StandardFonts.Helvetica);
