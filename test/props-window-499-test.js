@@ -30,5 +30,13 @@ check('滑過標籤浮出、移開收合、點標籤固定',
 check('浮動時不被 AI 並排邏輯移走或暫藏',
   shell.includes("props.classList.contains('props-floating')"));
 check('釘選與 AI 寬度不夠改切換顯示', shell.includes('room < 200'));
+check('複驗：顯示後補並排，非頁面指標選取不蓋 AI',
+  /applyPropsWin\(\);\s*\/\* 顯示後補右側面板並排[\s\S]*?layoutRightPanels\(\);/.test(shell));
+check('複驗：只點標題列沒拖不標記手動擺放',
+  shell.includes('只點標題列沒拖不算手動擺放') &&
+  !shell.includes('if (torn) propsWin.placed = true;'));
+check('複驗：peek 期間標籤保持可點（層級在浮動視窗之上）',
+  shell.includes('const peekTab = propsPeek') &&
+  /#props-tab\{position:absolute;right:0;top:42%;z-index:71;/.test(css));
 console.log(pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);

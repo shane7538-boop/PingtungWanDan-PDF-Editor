@@ -2897,7 +2897,7 @@ body.ai-win-dragging iframe{pointer-events:none}
 .props-win-resize-se{right:0;bottom:0;width:16px;height:16px;cursor:nwse-resize;
   background:linear-gradient(135deg,transparent 55%,var(--accent) 56%)}
 .props-win-resize-sw{left:0;bottom:0;width:14px;height:14px;cursor:nesw-resize}
-#props-tab{position:absolute;right:0;top:42%;z-index:69;
+#props-tab{position:absolute;right:0;top:42%;z-index:71;
   writing-mode:vertical-rl;letter-spacing:.35em;
   background:#123a63;color:#fff;border:none;border-radius:10px 0 0 10px;
   padding:14px 7px;font-size:13px;font-weight:700;cursor:pointer;

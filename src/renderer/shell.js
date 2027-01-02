@@ -1074,8 +1074,13 @@
   }
   function syncPropsTab() {
     if (!propsTab || !propsEl) return;
-    propsTab.hidden = !(propsEl.hidden && !propsWin.pinned &&
-      propsEverShown && !propsClosedByUser);
+    /* 滑過標籤暫時浮出（peek）期間標籤保持可見可點：浮出視窗在預設
+       右側位置會蓋住標籤原位置，若同時藏標籤，「點標籤固定浮出」
+       就點不到（點擊落在視窗外，移開進出視窗仍收合）。點標籤或
+       在視窗內操作後 peek 解除，標籤才隱藏。 */
+    const peekTab = propsPeek && !propsWin.pinned && !propsEl.hidden;
+    propsTab.hidden = !(peekTab || (propsEl.hidden && !propsWin.pinned &&
+      propsEverShown && !propsClosedByUser));
   }
   function setPropsPinned(pinned, announce) {
     propsWin.pinned = !!pinned;
@@ -1097,11 +1102,19 @@
     const startX = e.clientX, startY = e.clientY;
     const offX = e.clientX - pr.left, offY = e.clientY - pr.top;
     let torn = !propsWin.pinned;
-    if (torn) propsWin.placed = true;
+    let moved = false;
     const move = (ev) => {
+      /* 只點標題列沒拖不算手動擺放：真的拖出一段距離才標記 placed，
+         否則之後開 AI 面板不再自動並排、視窗直接蓋住 AI。 */
+      if (torn && !moved) {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 4) return;
+        moved = true;
+        propsWin.placed = true;
+      }
       if (!torn) {
         if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 6) return;
         torn = true;
+        moved = true;
         propsWin.placed = true;
         propsWin.pinned = false;
         propsWin.x = pr.left - mr.left; propsWin.y = pr.top - mr.top;
@@ -1115,7 +1128,7 @@
     const up = () => {
       document.removeEventListener('mousemove', move);
       document.removeEventListener('mouseup', up);
-      if (torn) { propsWin.placed = true; savePropsWin(); layoutRightPanels(); }
+      if (moved) { savePropsWin(); layoutRightPanels(); }
     };
     document.addEventListener('mousemove', move);
     document.addEventListener('mouseup', up);
@@ -1134,8 +1147,11 @@
       const pr = propsEl.getBoundingClientRect();
       const sx = e.clientX, sy = e.clientY;
       const x0 = pr.left - mr.left, y0 = pr.top - mr.top, w0 = pr.width, h0 = pr.height;
+      let moved = false;
       const move = (ev) => {
         const dx = ev.clientX - sx, dy = ev.clientY - sy;
+        if (!moved && Math.hypot(dx, dy) < 3) return; /* 只點邊角沒拉不算擺放 */
+        moved = true;
         let x = x0, y = y0, w = w0, hh = h0;
         if (dir.includes('e')) w = w0 + dx;
         if (dir.includes('s')) hh = h0 + dy;
@@ -1151,6 +1167,7 @@
       const up = () => {
         document.removeEventListener('mousemove', move);
         document.removeEventListener('mouseup', up);
+        if (!moved) return;
         if (dir !== 'w' && dir !== 'e') propsWin.placed = true;
         savePropsWin(); layoutRightPanels();
       };
@@ -1164,19 +1181,25 @@
     propsTab.addEventListener('mouseenter', () => {
       if (!propsEl.hidden) return;
       propsPeek = true; propsClosedByUser = false;
-      propsEl.hidden = false; applyPropsWin();
+      propsEl.hidden = false; applyPropsWin(); syncPropsTab();
     });
     propsTab.addEventListener('click', () => {
       propsPeek = false; propsClosedByUser = false;
       propsEl.hidden = false; applyPropsWin(); syncPropsTab();
+      layoutRightPanels(); /* 已浮出時點標籤 hidden 不變、observer 不觸發，補並排 */
     });
   }
   if (propsEl) propsEl.addEventListener('mouseleave', () => {
     if (!propsPeek || propsWin.pinned) return;
     const sel = B() && B().selectedId != null;
-    if (sel) { propsPeek = false; return; }
+    if (sel) { propsPeek = false; syncPropsTab(); return; }
     propsPeek = false;
     propsEl.hidden = true;
+  });
+  /* peek 浮出後在視窗內按下操作＝固定浮出，不因移開收合打斷編輯 */
+  if (propsEl) propsEl.addEventListener('mousedown', () => {
+    if (!propsPeek) return;
+    propsPeek = false; syncPropsTab();
   });
   /* 顯示／隱藏同步：取消選取（updateProps 藏面板）未釘選就收合成標籤；
      使用者按 ✕／再點屬性圖示關閉則不留標籤，直到下次選取再出現。 */
@@ -1185,6 +1208,11 @@
       propsEverShown = true;
       propsClosedByUser = false;
       applyPropsWin();
+      /* 顯示後補右側面板並排：先註冊的 layout observer 先跑、把未擺放
+         視窗左移貼 AI 左側，接著這裡 applyPropsWin 會把 left 寫回預設
+         右側蓋住 AI（真實滑鼠選取靠 pointerdown 的延遲啟用救回，
+         註解清單／鍵盤等非頁面指標選取就直接重疊）。apply 後再排一次。 */
+      layoutRightPanels();
     }
     syncPropsTab();
   }).observe(propsEl, { attributes: true, attributeFilter: ['hidden'] });
