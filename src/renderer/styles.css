@@ -2864,3 +2864,15 @@ body.ai-win-dragging iframe{pointer-events:none}
    窄視窗切換時先開的暫藏（hidden 不動，關閉顯示中面板後自動還原）。 */
 #props.props-beside-ai{border-right:1px solid var(--border)}
 #props.panel-yielded,#ai-dock.panel-yielded{display:none!important}
+
+/* #508 註解樣式調色盤 */
+.style-row.active{outline:2px solid #1565c0;background:rgba(21,101,192,.10)}
+.style-check{float:right;color:#1565c0;font-weight:700}
+.style-actions{gap:8px;margin-top:8px}
+.style-edit-grid{display:grid;grid-template-columns:1fr 220px;gap:18px}
+.style-edit-row label{min-width:110px}
+.se-toggle.active{background:#dbeafe;border-color:#1565c0;color:#1565c0;font-weight:700}
+.style-preview{border:2px solid #6a1b9a;border-radius:10px;padding:16px;text-align:center;align-self:start}
+.style-preview small{color:#666}
+#se-preview-text{margin:22px 0 14px}
+#se-preview-line{margin:0 8px}

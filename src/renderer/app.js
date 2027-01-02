@@ -85,7 +85,14 @@ function opts() {
     fillOpacity: Math.max(0, Math.min(100,
       parseInt(($('#opt-fill-opacity-num') || {}).value, 10) || 0)) / 100,
     arrowStyle: $('#opt-arrow-style') ? $('#opt-arrow-style').value : 'solid',
-    arrowSize: calloutArrowSize, leaderStyle: calloutLeaderStyle, leaderShape: calloutLeaderShape
+    arrowSize: calloutArrowSize, leaderStyle: calloutLeaderStyle, leaderShape: calloutLeaderShape,
+    /* #508 樣式調色盤套用的文字預設（未套用過為 null，不改既有行為） */
+    fontFamily: (store.prefs && store.prefs.defaultFontFamily) || null,
+    textColor: (store.prefs && store.prefs.annTextColor) || null,
+    bgColor: (store.prefs && store.prefs.annBgColor) || null,
+    bold: !!(store.prefs && store.prefs.annBold),
+    italic: !!(store.prefs && store.prefs.annItalic),
+    underline: !!(store.prefs && store.prefs.annUnderline)
   };
 }
 function esc(s) { return Core2.esc(s); }
@@ -1357,7 +1364,9 @@ async function altCreateAnn(pageIdx, kind, data) {
     const cst = window.CalloutCore.styleByName(calloutStyleName);
     const created = addAnn({ type: 'callout', points: [data.target], ...data.rect,
       text: '標註文字', color: cst.color, borderColor: cst.color, fill: cst.fill, cloud: cst.cloud,
-      dashed: cst.dashed, shape: cst.shape, borderStyle: cst.borderStyle, lineWidthMul: cst.lineWidthMul, textColor: cst.textColor, styleName: cst.name, lineWidth: o.lineWidth, size: 12,
+      dashed: cst.dashed, shape: cst.shape, borderStyle: cst.borderStyle, lineWidthMul: cst.lineWidthMul, textColor: o.textColor || cst.textColor, styleName: cst.name, lineWidth: o.lineWidth, size: o.textColor ? o.size : 12,
+      fontFamily: o.fontFamily || undefined, bgColor: o.bgColor || undefined,
+      bold: o.bold, italic: o.italic, underline: o.underline,
       arrowStyle: calloutArrowStyle, arrowSize: calloutArrowSize,
       leaderStyle: calloutLeaderStyle, leaderShape: calloutLeaderShape }, pageIdx);
     inlineEditAnn(pageIdx, created, data.ctx || {});

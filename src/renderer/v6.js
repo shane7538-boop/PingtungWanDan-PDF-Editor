@@ -1069,32 +1069,162 @@ function buildStampsPane() {
   const c = $('#v6-stamp-custom');
   if (c) c.addEventListener('click', () => B.actions.customStamp && B.actions.customStamp());
 }
+/* #508 註解樣式調色盤：新增/編輯（連點兩下直接編輯）、字型與文字設定。
+   樣式存 store.annStyles（依 id 覆蓋預設）；套用寫入工具預設＋prefs。 */
+let styleSelId = null;
+function styleList() {
+  return window.StylePaletteCore
+    ? window.StylePaletteCore.mergeStyles(B.store.annStyles) : [];
+}
+async function saveStyles(list) {
+  B.store.annStyles = window.StylePaletteCore.diffForStore(list);
+  try { await window.api.storeSet({ annStyles: B.store.annStyles }); } catch (e) { /* 本機儲存失敗不擋操作 */ }
+}
+function applyStyle(p) {
+  const set = (id, v) => {
+    const input = $(id);
+    if (input) { input.value = v; input.dispatchEvent(new Event('input', { bubbles: true })); }
+  };
+  set('#opt-color', p.color); set('#opt-size', p.size);
+  set('#opt-linewidth', p.width); set('#opt-opacity', p.opacity);
+  B.store.prefs = B.store.prefs || {};
+  Object.assign(B.store.prefs, { defaultFontFamily: p.fontFamily,
+    annTextColor: p.textColor, annBgColor: p.bgColor,
+    annBold: p.bold, annItalic: p.italic, annUnderline: p.underline });
+  if (window.api && window.api.storeSet)
+    window.api.storeSet({ prefs: B.store.prefs }).catch(() => {});
+  styleSelId = p.id;
+  B.status('已套用樣式：' + p.name);
+}
+async function editStyleDialog(style, isNew) {
+  const fonts = window.V8Core ? window.V8Core.WINDOWS_FONTS : [{ id: 'jhenghei', label: '微軟正黑體' }];
+  const row = (label, inner) => '<div class="row style-edit-row"><label>' + label + '</label>' + inner + '</div>';
+  const colorRow = (label, id, v) => row(label,
+    '<input id="' + id + '-hex" type="text" value="' + v.toUpperCase() + '" size="9">' +
+    '<input id="' + id + '" type="color" value="' + v + '">');
+  const body =
+    '<div class="style-edit-grid"><div>' +
+    row('樣式名稱', '<input id="se-name" type="text" value="' + esc(style.name) + '">') +
+    colorRow('線條／標註顏色', 'se-color', style.color) +
+    row('線寬', '<input id="se-width" type="number" min="0.1" max="60" step="0.1" value="' + style.width + '"> pt') +
+    row('不透明度', '<input id="se-opacity" type="number" min="0" max="100" step="1" value="' + style.opacity + '"> %') +
+    '<h5>文字設定</h5>' +
+    row('字型', '<select id="se-font">' + fonts.map(f =>
+      '<option value="' + f.id + '"' + (f.id === style.fontFamily ? ' selected' : '') + '>' +
+      esc(f.label) + '</option>').join('') + '</select>') +
+    /* 文字大小可自己輸入任意數字（wang 指定），不只選單 */
+    row('文字大小', '<input id="se-size" type="number" min="1" max="500" step="0.5" value="' + style.size + '"> pt') +
+    colorRow('文字顏色', 'se-textcolor', style.textColor) +
+    colorRow('文字背景色', 'se-bgcolor', style.bgColor) +
+    '<div class="row">' +
+    ['bold|B 粗體', 'italic|I 斜體', 'underline|U 底線'].map(t => {
+      const k = t.split('|')[0];
+      return '<button type="button" class="se-toggle' + (style[k] ? ' active' : '') +
+        '" data-se-toggle="' + k + '" aria-pressed="' + !!style[k] + '">' + t.split('|')[1] + '</button>';
+    }).join('') + '</div></div>' +
+    '<div class="style-preview" id="se-preview"><small>即時預覽</small>' +
+    '<div id="se-preview-text">範例文字 Aa 123</div><div id="se-preview-line"></div></div></div>';
+  const read = () => window.StylePaletteCore.normalizeStyle({
+    id: style.id, name: $('#se-name').value, color: $('#se-color-hex').value,
+    width: $('#se-width').value, opacity: $('#se-opacity').value,
+    fontFamily: $('#se-font').value, size: $('#se-size').value,
+    textColor: $('#se-textcolor-hex').value, bgColor: $('#se-bgcolor-hex').value,
+    bold: document.querySelector('[data-se-toggle="bold"]').classList.contains('active'),
+    italic: document.querySelector('[data-se-toggle="italic"]').classList.contains('active'),
+    underline: document.querySelector('[data-se-toggle="underline"]').classList.contains('active')
+  }, style);
+  const ok = await B.showModal(isNew ? '新增樣式' : '編輯樣式', body, '儲存樣式', {
+    wide: true,
+    onShow: () => {
+      const paint = () => {
+        const p = read(), t = $('#se-preview-text'), box = $('#se-preview');
+        if (!t) return;
+        box.style.background = p.bgColor;
+        box.style.borderColor = p.color;
+        t.style.color = p.textColor;
+        t.style.fontSize = Math.min(42, Math.max(10, p.size)) + 'px';
+        t.style.fontWeight = p.bold ? '700' : '400';
+        t.style.fontStyle = p.italic ? 'italic' : 'normal';
+        t.style.textDecoration = p.underline ? 'underline' : 'none';
+        t.style.fontFamily = window.V8Core ? window.V8Core.fontCss(p.fontFamily) : 'sans-serif';
+        const line = $('#se-preview-line');
+        line.style.background = p.color;
+        line.style.height = Math.max(1, Math.min(12, p.width)) + 'px';
+        line.style.opacity = p.opacity / 100;
+      };
+      document.querySelectorAll('#modal-body input, #modal-body select').forEach(el =>
+        el.addEventListener('input', () => {
+          if (el.type === 'color') { const h = $('#' + el.id + '-hex'); if (h) h.value = el.value.toUpperCase(); }
+          if (/-hex$/.test(el.id)) {
+            const c = document.getElementById(el.id.replace(/-hex$/, ''));
+            const v = window.StylePaletteCore.hex(el.value, null);
+            if (c && v) c.value = v;
+          }
+          paint();
+        }));
+      document.querySelectorAll('[data-se-toggle]').forEach(b =>
+        b.addEventListener('click', () => {
+          b.classList.toggle('active');
+          b.setAttribute('aria-pressed', b.classList.contains('active'));
+          paint();
+        }));
+      paint();
+    }
+  });
+  if (!ok) return null;
+  return read();
+}
 function buildStylesPane() {
   const box = $('#styles-pane-body');
   if (!box) return;
-  const presets = [
-    { name: '紅筆標記', color: '#d32f2f', size: 16, width: 2, opacity: 100 },
-    { name: '螢光黃', color: '#ffee58', size: 16, width: 6, opacity: 60 },
-    { name: '藍色註解', color: '#1565c0', size: 14, width: 2, opacity: 100 },
-    { name: '綠色核准', color: '#2e7d32', size: 16, width: 3, opacity: 100 },
-    { name: '黑色細線', color: '#000000', size: 12, width: 1, opacity: 100 },
-    { name: '紫色校對', color: '#6a1b9a', size: 14, width: 2, opacity: 90 }
-  ];
+  const list = styleList();
+  if (!list.some(s => s.id === styleSelId)) styleSelId = list.length ? list[0].id : null;
   box.innerHTML = '<h4>註解樣式調色盤（點套用到工具預設）</h4>' +
-    presets.map((p, i) => '<div class="pane-row" data-style="' + i + '">' +
-      '<span class="style-swatch" style="background:' + p.color + '"></span>' + p.name +
-      ' <small>' + p.size + 'pt・線寬 ' + p.width + '・不透明 ' + p.opacity + '%</small></div>').join('') +
-    '<p class="hint">套用後，新畫的註解/形狀/文字會用這個顏色、字級與線寬。</p>';
-  box.querySelectorAll('[data-style]').forEach(el => el.addEventListener('click', () => {
-    const p = presets[parseInt(el.dataset.style, 10)];
-    const set = (id, v) => {
-      const input = $(id);
-      if (input) { input.value = v; input.dispatchEvent(new Event('input', { bubbles: true })); }
-    };
-    set('#opt-color', p.color); set('#opt-size', p.size);
-    set('#opt-linewidth', p.width); set('#opt-opacity', p.opacity);
-    B.status('已套用樣式：' + p.name);
-  }));
+    list.map(p => '<div class="pane-row style-row' + (p.id === styleSelId ? ' active' : '') +
+      '" data-style-id="' + esc(p.id) + '" title="單擊套用，連點兩下編輯">' +
+      '<span class="style-swatch" style="background:' + p.color + '"></span>' + esc(p.name) +
+      (p.id === styleSelId ? ' <span class="style-check">✓</span>' : '') +
+      '<br><small>' + p.size + 'pt・線寬 ' + p.width + '・不透明 ' + p.opacity + '%</small></div>').join('') +
+    '<div class="row style-actions"><button id="style-add" class="primary">＋ 新增樣式</button>' +
+    '<button id="style-edit">編輯樣式</button></div>' +
+    '<p class="hint">單擊：選取並套用　連點兩下：直接開啟編輯<br>' +
+    '套用後，新畫的註解/形狀/文字會用這個顏色、字型、字級與線寬。</p>';
+  const rerender = () => buildStylesPane();
+  box.querySelectorAll('[data-style-id]').forEach(el => {
+    el.addEventListener('click', () => {
+      const p = styleList().find(s => s.id === el.dataset.styleId);
+      if (p) { applyStyle(p); rerender(); }
+    });
+    el.addEventListener('dblclick', async () => {
+      const cur = styleList(), p = cur.find(s => s.id === el.dataset.styleId);
+      if (!p) return;
+      styleSelId = p.id;
+      const edited = await editStyleDialog(p, false);
+      if (!edited) { rerender(); return; }
+      await saveStyles(cur.map(s => s.id === p.id ? edited : s));
+      applyStyle(edited); rerender();
+      B.status('已儲存樣式：' + edited.name);
+    });
+  });
+  $('#style-add').addEventListener('click', async () => {
+    const base = styleList().find(s => s.id === styleSelId) || styleList()[0];
+    const draft = window.StylePaletteCore.normalizeStyle(
+      Object.assign({}, base, { id: 'custom-' + Date.now().toString(36), name: '我的樣式' }));
+    const created = await editStyleDialog(draft, true);
+    if (!created) return;
+    await saveStyles(styleList().concat([created]));
+    applyStyle(created); rerender();
+    B.status('已新增樣式：' + created.name);
+  });
+  $('#style-edit').addEventListener('click', async () => {
+    const cur = styleList(), p = cur.find(s => s.id === styleSelId);
+    if (!p) return;
+    const edited = await editStyleDialog(p, false);
+    if (!edited) return;
+    await saveStyles(cur.map(s => s.id === p.id ? edited : s));
+    applyStyle(edited); rerender();
+    B.status('已儲存樣式：' + edited.name);
+  });
 }
 async function buildLinksPane() {
   const box = $('#links-pane-body');
