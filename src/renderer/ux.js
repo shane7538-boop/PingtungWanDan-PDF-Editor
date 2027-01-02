@@ -92,6 +92,14 @@
   }
   let handleLayer = null;
   let lastHandleKey = null, lastHandleAnn = null, lastHandleHolder = null;
+  /* #513 分割連續兩區各有一份同頁 holder，把手要畫在使用者實際
+     點選的那一區；舊版永遠挑第一份（主區），右區點第 2 頁圖片
+     把手畫到主區、右區 0 個。 */
+  let lastSplitPane = null;
+  document.addEventListener('pointerdown', e => {
+    const holder = e.target.closest && e.target.closest('.split-cont-page');
+    if (holder) lastSplitPane = holder.dataset.pane || null;
+  }, true);
   /* #501 控制點畫在選取物件實際所在的畫面：主頁/雙頁右頁/分割區/
      連續捲動頁/分割連續頁。舊版只找目前頁、只畫主頁 holder，
      在右頁/分割/連續選圖片把手畫到看不見處＝偶爾不出現。 */
@@ -112,10 +120,12 @@
       const s = mk(scrollHolder, scrollHolder.querySelector('canvas.ann'), 'scroll');
       if (s) return s;
     }
-    const splitHolders = document.querySelectorAll(
-      '.split-cont-page[data-idx="' + pageIdx + '"]');
+    const splitHolders = [...document.querySelectorAll(
+      '.split-cont-page[data-idx="' + pageIdx + '"]')];
+    splitHolders.sort((x, y) =>
+      (y.dataset.pane === lastSplitPane) - (x.dataset.pane === lastSplitPane));
     for (const holder of splitHolders) {
-      const s = mk(holder, holder.querySelector('canvas.ann'), 'split-cont');
+      const s = mk(holder, holder.querySelector('canvas.ann'), 'split-cont-' + (holder.dataset.pane || ''));
       if (s) return s;
     }
     if (pageIdx === B.current) {

@@ -234,6 +234,18 @@ app.whenReady().then(async () => {
   h = await handlesIn('#page-holder2');
   ok(h.n === 9 && h.visible === 9, '#501 分割區選圖片把手出現 ' + JSON.stringify(h));
 
+  /* ---- #513 分割連續右區第 2 頁 ---- */
+  await js(`document.getElementById('split-cont-btn').click()`);
+  await sleep(1400);
+  await js(`document.querySelector('[data-tool="editobjects"]').click()`);
+  await js(`document.querySelector('#split-side-cont .split-cont-page[data-idx="1"]').scrollIntoView()`);
+  await sleep(600);
+  await clickPdf('#split-side-cont .split-cont-page[data-idx="1"] canvas.ann', 170, 475);
+  h = await handlesIn('#split-side-cont .split-cont-page[data-idx="1"]');
+  ok(h.n === 9 && h.visible === 9, '#513 分割連續右區第2頁圖片把手在右區 ' + JSON.stringify(h));
+  h = await handlesIn('#split-main-cont .split-cont-page[data-idx="1"]');
+  ok(h.n === 0, '#513 主區同頁無把手 ' + JSON.stringify(h));
+
   /* ---- #501/#500 連續捲動 ---- */
   await reopen();
   await js(`document.getElementById('btn-scroll').click()`);
