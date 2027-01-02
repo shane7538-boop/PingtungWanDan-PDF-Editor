@@ -97,10 +97,12 @@ app.whenReady().then(async () => {
   const calloutGrid = await js(`(()=>({modal:!document.getElementById('modal-back').hidden,
     title:document.getElementById('modal-title').textContent,
     cards:document.querySelectorAll('#modal-body .callout-style-btn').length,
-    previews:document.querySelectorAll('#modal-body .cs-box').length,
+    previews:document.querySelectorAll('#modal-body .cs-thumb').length,
+    checks:document.querySelectorAll('#modal-body .cs-check').length,
+    sample:[...document.querySelectorAll('#modal-body .cs-thumb text')].every(t=>t.textContent==='標註文字'),
     active:document.querySelectorAll('#modal-body .callout-style-btn.active').length}))()`);
   ok(calloutGrid.modal && calloutGrid.title === '標註樣式庫' && calloutGrid.cards === 42 &&
-     calloutGrid.previews === 42 && calloutGrid.active === 1,
+     calloutGrid.previews === 42 && calloutGrid.active === 1 && calloutGrid.checks === 1 && calloutGrid.sample,
     '#149 點標註框跳格狀預覽 42 種、目前樣式有標示 ' + JSON.stringify(calloutGrid));
   await clickReal('#modal-body .callout-style-btn[data-style="紫色雲"]');
   await sleep(300);

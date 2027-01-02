@@ -9058,9 +9058,8 @@ async function calloutStylesFlow() {
   try {
   const grid = window.CalloutCore.STYLES.map(st =>
     '<button type="button" class="callout-style-btn' + (st.name === calloutStyleName ? ' active' : '') + '" data-style="' + st.name + '" title="' + st.name + '" aria-pressed="' + (st.name === calloutStyleName ? 'true' : 'false') + '">' +
-    '<span class="cs-box cs-' + (st.shape || 'rect') + (st.borderStyle === 'dotted' ? ' cs-dotted' : st.dashed ? ' cs-dashed' : '') + (st.borderStyle === 'double' ? ' cs-double' : '') +
-    '" style="border-color:' + st.color + ';background:' + (st.fill || '#fff') +
-    ';color:' + (st.textColor || (st.fill ? '#fff' : st.color)) + ';border-width:' + (st.lineWidthMul > 1.5 ? 4 : 2) + 'px">T</span>' +
+    (st.name === calloutStyleName ? '<span class="cs-check" aria-hidden="true">✓</span>' : '') +
+    window.CalloutCore.thumbnailSvg(st) +
     '<span class="cs-name">' + st.name + '</span></button>').join('');
   const arrowOpts = window.CalloutCore.ARROW_STYLES.map(st =>
     '<option value="' + st.value + '"' +

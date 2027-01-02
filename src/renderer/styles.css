@@ -2864,3 +2864,25 @@ body.ai-win-dragging iframe{pointer-events:none}
    窄視窗切換時先開的暫藏（hidden 不動，關閉顯示中面板後自動還原）。 */
 #props.props-beside-ai{border-right:1px solid var(--border)}
 #props.panel-yielded,#ai-dock.panel-yielded{display:none!important}
+
+/* #514 標註樣式庫真縮圖：SVG 依實際形狀/顏色/線型/底色/文字色，
+   範例文字置中，名稱在下；選取藍框＋淺藍底＋右上打勾，滑過外框亮起 */
+#modal:has(.callout-style-grid){width:min(900px,96vw)}
+.callout-style-grid{grid-template-columns:repeat(6,1fr);gap:10px}
+.callout-style-btn{position:relative;padding:10px 6px 8px;border-radius:8px;min-width:0}
+.callout-style-btn:hover{border-color:var(--accent,#2f6fed);box-shadow:0 0 0 1px var(--accent,#2f6fed)}
+.callout-style-btn.active{border:2px solid var(--accent,#1565c0);
+  background:color-mix(in srgb,var(--accent,#1565c0) 10%,var(--card));
+  box-shadow:none;padding:9px 5px 7px}
+.callout-style-btn.active .cs-name{color:var(--accent,#1565c0);font-weight:700}
+.cs-thumb{display:block;width:100%;max-width:132px;height:auto;pointer-events:none}
+.cs-check{position:absolute;top:5px;right:5px;width:20px;height:20px;border-radius:50%;
+  background:var(--accent,#1565c0);color:#fff;font-size:13px;font-weight:700;
+  display:flex;align-items:center;justify-content:center;pointer-events:none;z-index:1}
+#ie-panel .callout-style-grid{grid-template-columns:repeat(auto-fill,minmax(76px,1fr));gap:6px}
+#ie-panel .callout-style-btn{padding:6px 3px 5px}
+#ie-panel .callout-style-btn.active{padding:5px 2px 4px}
+#ie-panel .cs-thumb{max-width:100%}
+#ie-panel .cs-check{width:16px;height:16px;font-size:11px;top:3px;right:3px}
+@media(max-width:720px){.callout-style-grid{grid-template-columns:repeat(3,1fr)}}
+.callout-style-btn .cs-name{max-width:100%;white-space:normal;text-align:center;line-height:1.25;overflow-wrap:anywhere}

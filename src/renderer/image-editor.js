@@ -1017,16 +1017,24 @@
   function bindEvents() {
     if (window.CalloutCore && el('ie-callout-styles')) {
       el('ie-callout-styles').innerHTML = window.CalloutCore.STYLES.map(function (st) {
-        return '<button type="button" class="callout-style-btn" data-style="' + st.name + '">' +
-          '<span class="cs-box cs-' + (st.shape || 'rect') + (st.borderStyle === 'dotted' ? ' cs-dotted' : st.dashed ? ' cs-dashed' : '') + (st.borderStyle === 'double' ? ' cs-double' : '') +
-          '" style="border-color:' + st.color + ';background:' + (st.fill || '#fff') +
-          ';color:' + (st.textColor || (st.fill ? '#fff' : st.color)) + ';border-width:' + (st.lineWidthMul > 1.5 ? 4 : 2) + 'px">T</span>' +
+        var on = S.calloutStyle === st.name;
+        return '<button type="button" class="callout-style-btn' + (on ? ' active' : '') +
+          '" data-style="' + st.name + '" aria-pressed="' + (on ? 'true' : 'false') + '">' +
+          (on ? '<span class="cs-check" aria-hidden="true">✓</span>' : '') +
+          window.CalloutCore.thumbnailSvg(st) +
           '<span class="cs-name">' + st.name + '</span></button>';
       }).join('');
       Array.prototype.forEach.call(el('ie-callout-styles').querySelectorAll('.callout-style-btn'),
         function (btn) {
           btn.addEventListener('click', function () {
             S.calloutStyle = btn.dataset.style;
+            Array.prototype.forEach.call(el('ie-callout-styles').querySelectorAll('.callout-style-btn'),
+              function (b) { var on2 = b === btn;
+                b.classList.toggle('active', on2);
+                b.setAttribute('aria-pressed', on2 ? 'true' : 'false');
+                var ck = b.querySelector('.cs-check');
+                if (on2 && !ck) b.insertAdjacentHTML('afterbegin', '<span class="cs-check" aria-hidden="true">✓</span>');
+                if (!on2 && ck) ck.remove(); });
             var st = window.CalloutCore.styleByName(S.calloutStyle);
             el('ie-color').value = st.color;
             setHint('標註樣式：' + st.name + '，先點目標、再拖出文字框');

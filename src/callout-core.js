@@ -117,6 +117,47 @@
     }
     return [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
   }
+
+  /* #514 樣式庫真縮圖：依實際形狀/顏色/線型/底色/文字色繪 SVG，
+     範例文字「標註文字」置中；自訂樣式傳同欄位物件即可相容。
+     漫畫尾巴在縮圖朝右上（設計圖），思考泡泡加小圓尾。 */
+  function thumbnailSvg(st, label) {
+    st = st || {};
+    var shape = st.shape || 'rect';
+    var color = st.color || '#212121';
+    var fill = st.fill || '#ffffff';
+    var textColor = st.textColor || (st.fill ? '#ffffff' : color);
+    var sw = Math.max(1.4, Math.min(4.5, (st.lineWidthMul || 1) * 1.8));
+    var dash = st.borderStyle === 'dotted' ? ' stroke-dasharray="1 4" stroke-linecap="round"'
+      : (st.dashed || st.borderStyle === 'dashed') ? ' stroke-dasharray="6 4"' : '';
+    var pts;
+    if (shape === 'speech') {
+      pts = [[16,26],[74,26],[98,8],[86,26],[104,26],[112,36],[112,50],[104,58],[16,58],[8,50],[8,36]];
+    } else if (shape === 'thought') {
+      pts = shapePoints(10, 18, 100, 40, 'thought');
+    } else if (shape === 'cloud') {
+      pts = cloudPoints(12, 16, 96, 36, 5);
+    } else if (shape === 'shout') {
+      pts = shapePoints(8, 8, 104, 52, 'shout');
+    } else {
+      pts = shapePoints(10, 14, 100, 40, shape);
+    }
+    var d = pts.map(function (q, i) {
+      return (i ? 'L' : 'M') + q[0].toFixed(1) + ' ' + q[1].toFixed(1);
+    }).join('') + 'Z';
+    var extra = '';
+    if (st.borderStyle === 'double')
+      extra += '<rect x="15" y="19" width="90" height="30" fill="none" stroke="' + color + '" stroke-width="1.2"/>';
+    if (shape === 'thought')
+      extra += '<circle cx="34" cy="10" r="3" fill="' + fill + '" stroke="' + color + '" stroke-width="1.4"/>' +
+               '<circle cx="26" cy="5" r="1.8" fill="' + fill + '" stroke="' + color + '" stroke-width="1.2"/>';
+    var ty = shape === 'speech' ? 46 : 39;
+    return '<svg class="cs-thumb" data-no-i18n viewBox="0 0 120 64" aria-hidden="true" focusable="false">' +
+      '<path d="' + d + '" fill="' + fill + '" stroke="' + color +
+      '" stroke-width="' + sw.toFixed(1) + '" stroke-linejoin="round"' + dash + '/>' + extra +
+      '<text x="60" y="' + ty + '" text-anchor="middle" font-size="13" font-weight="700" fill="' +
+      textColor + '">' + (label || '標註文字') + '</text></svg>';
+  }
   /* 引線：目標點 -> 折點 -> 文字框靠目標側中點 */
   var LEADER_SHAPES = [
     { value: 'elbow', label: '折線' },
@@ -219,7 +260,7 @@
     ];
   }
   var api = { STYLES: STYLES, styleByName: styleByName,
-    cloudPoints: cloudPoints, shapePoints: shapePoints, leaderPoints: leaderPoints,
+    cloudPoints: cloudPoints, shapePoints: shapePoints, thumbnailSvg: thumbnailSvg, leaderPoints: leaderPoints,
     ARROW_STYLES: ARROW_STYLES, LEADER_STYLES: LEADER_STYLES, LEADER_SHAPES: LEADER_SHAPES,
     normalizeLeaderShape: normalizeLeaderShape,
     normalizeArrowStyle: normalizeArrowStyle,
