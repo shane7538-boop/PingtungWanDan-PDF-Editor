@@ -80,6 +80,23 @@
      尖端被拖進本體或太靠近時，往外推到最短尾巴長度，尖尾不消失、
      路徑不自交。座標 y 向上（PDF）或向下（圖片編輯器）皆可。 */
   function isSpeechShape(shape) { return shape === 'speech'; }
+  /* #545 爆炸形（shout）是完整標示本身，不需引線箭頭；與漫畫
+     對話框同屬「不畫獨立引線」形狀，但爆炸形連尖尾也沒有。 */
+  function isShoutShape(shape) { return shape === 'shout'; }
+  function isNoLeaderShape(shape) {
+    return shape === 'speech' || shape === 'shout';
+  }
+  /* 標註實際形狀：舊資料只有 styleName 時回推，避免各路徑不一致 */
+  function shapeOfAnn(a) {
+    if (!a) return 'rect';
+    if (a.shape) return a.shape;
+    if (a.cloud) return 'cloud';
+    var st = a.styleName ? styleByName(a.styleName) : null;
+    return (st && st.shape) || 'rect';
+  }
+  function hasLeader(a) {
+    return !!(a && a.type === 'callout' && !isNoLeaderShape(shapeOfAnn(a)));
+  }
   var SPEECH_MIN_TAIL = 16;
   function speechBodyVertices(x, y, w, h) {
     var c = Math.max(0, Math.min(18, w / 4, h / 4));
@@ -198,11 +215,33 @@
      自動縮小有效字級（不改 ann.size），保證每行都在曲線內。
      畫面/匯出/編輯器共用，避免各算一份。measure(text,size)
      回傳該字級下文字寬（pt）。非橢圓回 null，維持原排版。 */
+  /* #545 所有形狀文字置中：每種形狀的安全文字區（同心內縮）。
+     舊版只有橢圓走置中排版，其餘形狀（爆炸/雲朵/思考/膠囊/矩形…）
+     落回左上排版，fitTextBox 只長高不置中，實機文字跑出框外。
+     爆炸框鋸齒內徑 0.78，安全區取 0.56；思考泡泡本體中心在
+     0.44h，文字區跟著上移。 */
+  var SHAPE_TEXT_SCALE = { oval: [0.7071, 0.7071], circle: [0.7071, 0.7071],
+    shout: [0.56, 0.56], thought: [0.68, 0.60], cloud: [0.80, 0.72],
+    pill: [0.78, 0.72], speech: [0.82, 0.78], rounded: [0.92, 0.86],
+    caption: [0.90, 0.84], rect: [0.94, 0.88] };
   function shapeTextRect(shape, x, y, w, h) {
-    if (shape !== 'oval' && shape !== 'circle') return null;
     if (!(w > 0) || !(h > 0)) return null;
-    var k = 1 / Math.SQRT2, tw = w * k, th = h * k;
-    return { x: x + (w - tw) / 2, y: y + (h - th) / 2, w: tw, h: th };
+    var sc = SHAPE_TEXT_SCALE[shape] || SHAPE_TEXT_SCALE.rect;
+    var tw = w * sc[0], th = h * sc[1];
+    var cy = shape === 'thought' ? y + h * 0.44 : y + h / 2;
+    return { x: x + (w - tw) / 2, y: cy - th / 2, w: tw, h: th };
+  }
+  function resolveShape(a) {
+    if (!a) return 'rect';
+    if (a.shape) return a.shape;
+    if (a.cloud) return 'cloud';
+    if (a.styleName) return styleByName(a.styleName).shape || 'rect';
+    return 'rect';
+  }
+  /* #545 爆炸形不要引線箭頭（漫畫框尖尾一體成形亦然） */
+  function hasLeader(aOrShape) {
+    var sh = typeof aOrShape === 'string' ? aOrShape : resolveShape(aOrShape);
+    return sh !== 'speech' && sh !== 'shout';
   }
   function wrapShapeLines(text, size, maxWidth, measure) {
     var lines = [];
@@ -258,7 +297,7 @@
     return { x: inner.x, y: inner.y, w: inner.w, h: inner.h,
       rect: rect, align: 'center', size: eff, lines: lines,
       lineHeight: lh, totalH: totalH,
-      yTop: box.y + box.h / 2 + totalH / 2 };
+      yTop: rect.y + rect.h / 2 + totalH / 2 };
   }
   /* #514 樣式庫真縮圖：依實際形狀/顏色/線型/底色/文字色繪 SVG，
      範例文字「標註文字」置中；自訂樣式傳同欄位物件即可相容。
@@ -336,7 +375,7 @@
   }
   function bbox(a) {
     var x0 = a.x, y0 = a.y, x1 = a.x + (a.w || 0), y1 = a.y + (a.h || 0);
-    if (a.points && a.points[0]) {
+    if (a.points && a.points[0] && hasLeader(a)) {
       x0 = Math.min(x0, a.points[0][0]); y0 = Math.min(y0, a.points[0][1]);
       x1 = Math.max(x1, a.points[0][0]); y1 = Math.max(y1, a.points[0][1]);
     }
@@ -346,7 +385,7 @@
   function hitPart(a, px, py, tol) {
     if (!a || a.x == null || a.y == null) return null;
     var t = Math.max(2, tol || 6);
-    var tip = a.points && a.points[0];
+    var tip = hasLeader(a) ? a.points && a.points[0] : null;
     if (tip && Math.hypot(tip[0] - px, tip[1] - py) <= t + 4) return 'tip';
     if (px >= a.x - 3 && px <= a.x + (a.w || 0) + 3 &&
         py >= a.y - 3 && py <= a.y + (a.h || 0) + 3) return 'box';
@@ -519,11 +558,15 @@
       padX += Math.min(18, ann.w * 0.08);
       padTop += 4;
     }
-    var innerW = Math.max(10, ann.w - padX * 2);
+    var rect = ann.type === 'callout'
+      ? shapeTextRect(shape, ann.x || 0, ann.y || 0, ann.w, ann.h || 1) : null;
+    var innerW = rect ? Math.max(10, rect.w - 12)
+      : Math.max(10, ann.w - padX * 2);
     var lines = wrapTextLines(ann.text, size, innerW, measure);
     var lh = size * (ann.lineSpacing || ann.lineHeight || 1.35);
     var needed = padTop + lines.length * lh + 6;
-    if (shape === 'speech' && ann.type === 'callout') needed /= 0.82;
+    if (rect && ann.h > 0)
+      needed = Math.max(needed, (lines.length * lh + 12) / (rect.h / ann.h));
     if ((ann.h || 0) >= needed - 0.01) return false;
     var top = (ann.y || 0) + (ann.h || 0);
     ann.h = needed;
@@ -537,9 +580,12 @@
   var api = { STYLES: STYLES, styleByName: styleByName,
     wrapTextLines: wrapTextLines, fitTextBox: fitTextBox,
     cloudPoints: cloudPoints, shapePoints: shapePoints, leaderPoints: leaderPoints,
-    isSpeechShape: isSpeechShape, speechPoints: speechPoints,
+    isSpeechShape: isSpeechShape, isShoutShape: isShoutShape,
+    isNoLeaderShape: isNoLeaderShape, shapeOfAnn: shapeOfAnn,
+    hasLeader: hasLeader, speechPoints: speechPoints,
     clampSpeechTip: clampSpeechTip, speechTextBox: speechTextBox,
     shapeTextRect: shapeTextRect, shapeTextLayout: shapeTextLayout,
+    resolveShape: resolveShape, hasLeader: hasLeader,
     bbox: bbox, hitPart: hitPart, moveBox: moveBox, moveTip: moveTip,
     distToSeg: distToSeg,
     cloudPoints: cloudPoints, shapePoints: shapePoints, thumbnailSvg: thumbnailSvg, leaderPoints: leaderPoints,

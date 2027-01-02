@@ -737,7 +737,7 @@
     c.globalAlpha = +el('ie-brush-opacity').value / 100;
     c.lineCap = 'round'; c.lineJoin = 'round';
     var isSpeech = st.shape === 'speech';
-    if (CC && !isSpeech) {
+    if (CC && !isSpeech && st.shape !== 'shout') {
       var lp = CC.leaderPoints(target, box, el('ie-leader-shape') ? el('ie-leader-shape').value : 'elbow');
       var leaderStyle = el('ie-leader-style') ? el('ie-leader-style').value : 'solid';
       /* #489 引線線身回縮：目標端（雙向時框端也）停在箭頭頭內，平端點 */
@@ -813,7 +813,16 @@
     c.fillStyle = st.textColor || (st.fill ? '#ffffff' : col);
     c.textBaseline = 'top';
     var lines = text.split('\n');
-    if (isSpeech) {
+    if (CC && CC.shapeTextLayout) {
+      var lay = CC.shapeTextLayout(st.shape || 'rect', box, text, size, 1.3,
+        function (t, sz) { c.save(); c.font = (el('ie-text-italic').checked ? 'italic ' : '') + (el('ie-text-bold').checked ? 'bold ' : '') + sz + 'px ' + el('ie-text-font').value; var wdt = c.measureText(t).width; c.restore(); return wdt; });
+      c.textAlign = 'center'; c.textBaseline = 'top';
+      c.font = (el('ie-text-italic').checked ? 'italic ' : '') + (el('ie-text-bold').checked ? 'bold ' : '') + lay.size + 'px ' + el('ie-text-font').value;
+      lay.lines.forEach(function (line, i) {
+        c.fillText(line, box.x + box.w / 2, box.y + box.h / 2 - lay.totalH / 2 + i * lay.lineHeight, lay.w);
+      });
+      c.textAlign = 'left';
+    } else if (isSpeech) {
       c.textAlign = 'center';
       var ty = box.y + Math.max(6, (box.h - lines.length * size * 1.3) / 2);
       lines.forEach(function (line, i) {
