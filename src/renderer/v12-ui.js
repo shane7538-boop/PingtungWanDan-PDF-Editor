@@ -57,6 +57,16 @@
     ribbonIconScale: 100, ribbonTextScale: 100 };
   /* 逐顆覆寫：{ 'home:tool:select#1': {icon:44,label:14}, ... } 只存調過的 */
   var buttonSizes = {};
+  /* 逐顆顯示方式（wang 確認預覽）：large 大按鈕圖上文下 / small 小按鈕
+     圖左文右 / iconOnly 僅圖示 / textOnly 僅文字，存 prefs.ribbonButtonModes，
+     只存設定過的；沒設定跟隨原廠大小＋全域文字顯示。逐顆設定優先於
+     全域僅圖示/僅文字與窄視窗自動藏字（使用者親手選的優先）。 */
+  var BTN_MODES = ['large', 'small', 'iconOnly', 'textOnly'];
+  var BTN_MODE_LABEL = { large: '大按鈕', small: '小按鈕',
+    iconOnly: '僅圖示', textOnly: '僅文字' };
+  var BTN_MODE_DESC = { large: '圖示+文字', small: '小圖示+文字',
+    iconOnly: '不顯示文字，省空間', textOnly: '不顯示圖示' };
+  var buttonModes = {};
   var menuBtn = null; /* 右鍵選單目前針對的按鈕 {el,key,kind,name}，null=全域 */
   var linkOn = false; /* 連動開關，預設關 */
   var lastScanAt = 0;
@@ -89,6 +99,14 @@
     return out;
   }
   /* 全域設定下某種按鈕目前的實際 px（逐顆滑桿初始值/跟隨全域顯示） */
+  function sanitizeButtonModes(obj) {
+    var out = {};
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return out;
+    Object.keys(obj).slice(0, 600).forEach(function (k) {
+      if (BTN_KEY_RE.test(k) && BTN_MODES.indexOf(obj[k]) >= 0) out[k] = obj[k];
+    });
+    return out;
+  }
   function globalButtonSize(kind) {
     return {
       icon: round1((kind === 'sm' ? BASE_PX.smIcon : BASE_PX.lgIcon) *
@@ -142,6 +160,67 @@
   }
   /* 掃描功能區大/小按鈕（快速存取列不在 .panel 內，不處理）：標鍵+套用。
      動態注入的按鈕（v8/v9 群組）靠 MutationObserver/定期掃描補上。 */
+  function applyBtnMode(el) {
+    if (!el.dataset || !el.dataset.rbKey || !el.classList) return;
+    if (!el.dataset.rbOrigKind) el.dataset.rbOrigKind = btnKind(el);
+    var mode = buttonModes[el.dataset.rbKey] || '';
+    el.classList.remove('rb-mode-icon-only');
+    el.classList.remove('rb-mode-text-only');
+    var kind = mode === 'large' ? 'lg' : mode === 'small' ? 'sm'
+      : el.dataset.rbOrigKind;
+    el.classList.toggle('rb-lg', kind === 'lg');
+    el.classList.toggle('rb-sm', kind === 'sm');
+    if (mode === 'iconOnly') {
+      el.classList.add('rb-mode-icon-only');
+      if (el.getAttribute && !el.getAttribute('title') && el.setAttribute) {
+        el.setAttribute('title', btnName(el));
+      }
+    }
+    if (mode === 'textOnly') el.classList.add('rb-mode-text-only');
+    if (mode) el.dataset.rbMode = mode; else delete el.dataset.rbMode;
+  }
+  function currentBtnMode(el, key) {
+    if (buttonModes[key]) return buttonModes[key];
+    var orig = el && el.dataset && el.dataset.rbOrigKind;
+    return (orig || btnKind(el || {})) === 'sm' ? 'small' : 'large';
+  }
+  function setButtonMode(key, mode, opts) {
+    opts = opts || {};
+    if (BTN_MODES.indexOf(mode) < 0) return null;
+    buttonModes[key] = mode;
+    var el = opts.el || findBtnEl(key);
+    if (el) { el.dataset.rbKey = key; applyBtnMode(el); applyBtnSize(el); }
+    persist();
+    if (opts.announce) {
+      statusMsg('已設定「' + (opts.name || key) + '」為' + BTN_MODE_LABEL[mode]);
+    }
+    if (overflowReady) fitRibbon(true);
+    return mode;
+  }
+  function clearButtonMode(key, opts) {
+    opts = opts || {};
+    var had = !!buttonModes[key];
+    delete buttonModes[key];
+    var el = opts.el || findBtnEl(key);
+    if (el) { el.dataset.rbKey = key; applyBtnMode(el); applyBtnSize(el); }
+    persist();
+    if (opts.announce) statusMsg('已重設「' + (opts.name || key) + '」的顯示方式');
+    if (overflowReady) fitRibbon(true);
+    return had;
+  }
+  function clearAllButtonModes(opts) {
+    opts = opts || {};
+    var n = Object.keys(buttonModes).length;
+    buttonModes = {};
+    scanButtons(true);
+    persist();
+    if (opts.announce !== false) {
+      statusMsg(n ? '已重設全部 ' + n + ' 顆按鈕的顯示方式'
+        : '沒有設定過顯示方式的按鈕');
+    }
+    if (overflowReady) fitRibbon(true);
+    return n;
+  }
   function scanButtons(force) {
     var now = Date.now();
     if (!force && now - lastScanAt < 1000) return [];
@@ -156,6 +235,8 @@
       var base = btnBaseKey(el);
       seen[base] = (seen[base] || 0) + 1;
       el.dataset.rbKey = base + '#' + seen[base];
+      if (!el.dataset.rbOrigKind) el.dataset.rbOrigKind = btnKind(el);
+      applyBtnMode(el);
       applyBtnSize(el);
       list.push(el);
     });
@@ -323,6 +404,10 @@
       buttonSizes = sanitizeButtonSizes(p && p.ribbonButtonSizes);
       scanButtons(true);
     }
+    if (fullPrefs || (p && 'ribbonButtonModes' in p)) {
+      buttonModes = sanitizeButtonModes(p && p.ribbonButtonModes);
+      scanButtons(true);
+    }
     var b = document.body;
     ICON_SIZES.forEach(function (s) {
       b.classList.toggle('ribbon-icon-' + s, current.ribbonIconSize === s);
@@ -346,6 +431,7 @@
         p.ribbonIconScale = current.ribbonIconScale;
         p.ribbonTextScale = current.ribbonTextScale;
         p.ribbonButtonSizes = JSON.parse(JSON.stringify(buttonSizes));
+        p.ribbonButtonModes = JSON.parse(JSON.stringify(buttonModes));
       }
     } catch (e) { /* ignore */ }
     syncPrefsForm();
@@ -358,7 +444,8 @@
         '%）、' + MODE_LABEL[current.ribbonLabelMode]);
     }
     return Object.assign({}, current,
-      { ribbonButtonSizes: JSON.parse(JSON.stringify(buttonSizes)) });
+      { ribbonButtonSizes: JSON.parse(JSON.stringify(buttonSizes)),
+        ribbonButtonModes: JSON.parse(JSON.stringify(buttonModes)) });
   }
   /* 偏好設定表單若開著，同步欄位（正在輸入的欄位不覆寫，避免打字被夾限打斷） */
   function syncPrefsForm() {
@@ -381,6 +468,8 @@
         B.store.prefs.ribbonLabelMode = current.ribbonLabelMode;
         B.store.prefs.ribbonButtonSizes =
           JSON.parse(JSON.stringify(buttonSizes));
+        B.store.prefs.ribbonButtonModes =
+          JSON.parse(JSON.stringify(buttonModes));
         if (window.api && window.api.storeSet) {
           var r = window.api.storeSet({ prefs: B.store.prefs });
           if (r && r.catch) r.catch(function () { /* 存檔失敗不擋介面 */ });
@@ -390,7 +479,8 @@
     } catch (e) { /* 落到 localStorage 備援 */ }
     try {
       localStorage.setItem('ribbonDisplay', JSON.stringify(Object.assign({},
-        current, { ribbonButtonSizes: buttonSizes })));
+        current, { ribbonButtonSizes: buttonSizes,
+          ribbonButtonModes: buttonModes })));
     } catch (e) { /* ignore */ }
   }
   var persistTimer = null;
@@ -403,7 +493,7 @@
     if (B && B.store && B.store.prefs &&
         (B.store.prefs.ribbonIconSize || B.store.prefs.ribbonLabelMode ||
          B.store.prefs.ribbonIconScale || B.store.prefs.ribbonTextScale ||
-         B.store.prefs.ribbonButtonSizes)) {
+         B.store.prefs.ribbonButtonSizes || B.store.prefs.ribbonButtonModes)) {
       /* 舊 prefs 無百分比或舊大/特大百分比：換算後回寫持久化完成遷移 */
       var old = OLD_PRESETS[B.store.prefs.ribbonIconSize];
       var migrate = !hasScale(B.store.prefs, 'ribbonIconScale') ||
@@ -473,7 +563,24 @@
     var custom = !!buttonSizes[menuBtn.key];
     var iconOnly = current.ribbonLabelMode === 'iconOnly';
     var textOnly = current.ribbonLabelMode === 'textOnly';
-    return '<div class="rcm-head rcm-btn-head"><span>這顆按鈕</span>：' +
+    var curMode = currentBtnMode(menuBtn.el, menuBtn.key);
+    var modeHtml = '<div class="rcm-head"><span data-no-i18n>' +
+      escHtml(menuBtn.name) + '</span>・<span>顯示方式</span></div>' +
+      BTN_MODES.map(function (mo) {
+        var on = curMode === mo;
+        return '<button type="button" role="menuitemradio" aria-checked="' + on +
+          '" data-rcm-btn-mode="' + mo + '">' +
+          '<span class="rcm-check">' + (on ? '✓' : '') + '</span>' +
+          '<span class="rcm-mode-main"><span>' + BTN_MODE_LABEL[mo] + '</span>' +
+          '<span class="rcm-mode-desc">' + BTN_MODE_DESC[mo] +
+          (on ? '<span>（目前）</span>' : '') + '</span></span></button>';
+      }).join('') +
+      '<button type="button" data-rcm-kind="btn-mode-reset">' +
+      '<span class="rcm-check"></span><span>重設此按鈕</span></button>' +
+      '<button type="button" data-rcm-kind="btn-mode-reset-all">' +
+      '<span class="rcm-check"></span><span>重設全部按鈕</span></button>' +
+      '<div class="rcm-sep"></div>';
+    return modeHtml + '<div class="rcm-head rcm-btn-head"><span>這顆按鈕</span>：' +
       '<span class="rcm-btn-name" data-no-i18n>' + escHtml(menuBtn.name) +
       '</span>' + (custom
         ? ' <span class="rcm-badge">已個別設定</span>' : '') + '</div>' +
@@ -534,6 +641,17 @@
           hideMenu();
           if (window.AppBridge && window.AppBridge.actions &&
               window.AppBridge.actions.prefs) window.AppBridge.actions.prefs();
+        } else if (kind === 'btn-mode-reset' && menuBtn) {
+          clearButtonMode(menuBtn.key,
+            { el: menuBtn.el, name: menuBtn.name, announce: true });
+          menuBtn.kind = btnKind(menuBtn.el);
+          renderMenu();
+        } else if (kind === 'btn-mode-reset-all' && menuBtn) {
+          if (typeof confirm === 'function' &&
+              !confirm('確定重設全部按鈕的顯示方式嗎？只恢復顯示，不刪文件與標註。')) return;
+          clearAllButtonModes();
+          menuBtn.kind = btnKind(menuBtn.el);
+          renderMenu();
         } else if (kind === 'btn-reset' && menuBtn) {
           clearButtonSize(menuBtn.key,
             { el: menuBtn.el, name: menuBtn.name, announce: true });
@@ -542,6 +660,15 @@
           applyToGroup(menuBtn.el);
           renderMenu();
         }
+      });
+    });
+    m.querySelectorAll('button[data-rcm-btn-mode]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        if (!menuBtn) return;
+        setButtonMode(menuBtn.key, btn.dataset.rcmBtnMode,
+          { el: menuBtn.el, name: menuBtn.name, announce: true });
+        menuBtn.kind = btnKind(menuBtn.el);
+        renderMenu();
       });
     });
     m.querySelectorAll('input[data-rcm-scale]').forEach(function (input) {
@@ -948,7 +1075,8 @@
     applyFromPrefs: applyFromPrefs,
     get: function () {
       return Object.assign({}, current,
-        { ribbonButtonSizes: JSON.parse(JSON.stringify(buttonSizes)) });
+        { ribbonButtonSizes: JSON.parse(JSON.stringify(buttonSizes)),
+          ribbonButtonModes: JSON.parse(JSON.stringify(buttonModes)) });
     },
     showMenu: showMenu,
     hideMenu: hideMenu,
@@ -972,6 +1100,15 @@
     applyToGroup: applyToGroup,
     sanitizeButtonSizes: sanitizeButtonSizes,
     globalButtonSize: globalButtonSize,
-    effectiveBtnSize: effectiveBtnSize
+    effectiveBtnSize: effectiveBtnSize,
+    BTN_MODES: BTN_MODES.slice(),
+    buttonModes: function () {
+      return JSON.parse(JSON.stringify(buttonModes));
+    },
+    setButtonMode: setButtonMode,
+    clearButtonMode: clearButtonMode,
+    clearAllButtonModes: clearAllButtonModes,
+    sanitizeButtonModes: sanitizeButtonModes,
+    currentBtnMode: currentBtnMode
   };
 })();
