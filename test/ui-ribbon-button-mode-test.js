@@ -130,15 +130,20 @@ app.whenReady().then(async () => {
   check('找到功能列大按鈕', !!btnKey, btnKey);
   await rightClick(btnSel);
   let menu = await ev(`(() => { const m = document.querySelector('#ribbon-ctx-menu');
-    return { hidden: m.hidden, text: m.textContent,
+    return { hidden: m.hidden, text: m.textContent, h: m.getBoundingClientRect().height, sliders: m.querySelectorAll('input[type=range]').length,
       modes: [...m.querySelectorAll('[data-rcm-btn-mode]')].map(b => b.dataset.rcmBtnMode) }; })()`);
   check('右鍵開顯示方式選單四選項', !menu.hidden &&
     menu.modes.join() === 'large,small,iconOnly,textOnly' &&
-    menu.text.includes('重設全部按鈕'), menu.modes.join());
+    menu.text.includes('重設全部') && menu.h < 320 && menu.sliders === 0, menu.modes.join() + ' h=' + menu.h);
   if (process.env.MODE_SHOT) {
     const img = await wc.capturePage();
     fs.writeFileSync(process.env.MODE_SHOT, img.toPNG());
   }
+  await click('#ribbon-ctx-menu [data-rcm-kind="more"]');
+  menu = await ev(`(() => { const m = document.querySelector('#ribbon-ctx-menu');
+    return { sliders: m.querySelectorAll('input[type=range]').length }; })()`);
+  check('更多顯示設定展開滑桿', menu.sliders > 0, String(menu.sliders));
+  await rightClick(btnSel);
   await click('#ribbon-ctx-menu [data-rcm-btn-mode="small"]');
   let st = await ev(`(() => { const b = document.querySelector('[data-rb-key="${btnKey}"]');
     return { cls: b.className, modes: window.RibbonDisplay.buttonModes() }; })()`);

@@ -1259,7 +1259,7 @@
     var btn = document.createElement('button');
     btn.type = 'button';
     btn.dataset.rcmKind = 'customize-ribbon';
-    btn.innerHTML = '<span class="rcm-check"></span>自訂功能區（新增頁籤／拖放按鈕）…';
+    btn.innerHTML = '<span class="rcm-check"></span>自訂功能區…';
     btn.addEventListener('click', function () {
       if (window.RibbonDisplay && window.RibbonDisplay.hideMenu) window.RibbonDisplay.hideMenu();
       openCustomizeDialog();

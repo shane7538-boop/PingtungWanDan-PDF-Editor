@@ -407,6 +407,10 @@ const ctxEvent = target => ({
   let ev = ctxEvent(env.btns.btnEdit);
   env.fireDoc('contextmenu', ev);
   let menu = env.menu;
+  check('右鍵預設緊湊短選單（無滑桿、有更多顯示設定）',
+    menu.hidden === false && !menu.innerHTML.includes('data-rcm-btn="icon"') &&
+    menu.innerHTML.includes('更多顯示設定'));
+  menu._buttons.find(b => b.dataset.rcmKind === 'more').fire('click');
   check('右鍵按鈕開逐顆選單（名稱/雙滑桿/快捷/跟隨/連動/恢復/同群組）',
     ev.prevented && menu.hidden === false &&
     menu.innerHTML.includes('這顆按鈕') && menu.innerHTML.includes('編輯文字') &&
@@ -490,6 +494,7 @@ const ctxEvent = target => ({
   /* 跟隨全域勾選清除 */
   ev = ctxEvent(env.btns.btnSelect);
   env.fireDoc('contextmenu', ev);
+  env.menu._buttons.find(b => b.dataset.rcmKind === 'more').fire('click');
   follow = env.menu._inputs.find(i => 'data-rcm-follow' in i.attrs);
   check('已調過的按鈕跟隨全域未勾選', follow.checked === false);
   follow.checked = true;
@@ -499,6 +504,7 @@ const ctxEvent = target => ({
   /* 分割箭頭→主按鈕；面板空白→全域；快速存取列不攔截 */
   ev = ctxEvent(env.arrow);
   env.fireDoc('contextmenu', ev);
+  env.menu._buttons.find(b => b.dataset.rcmKind === 'more').fire('click');
   check('右鍵分割箭頭調整所屬主按鈕',
     env.menu.innerHTML.includes('編輯文字') &&
     env.menu.innerHTML.includes('這顆按鈕'));
@@ -516,6 +522,7 @@ const ctxEvent = target => ({
   /* 小按鈕滑桿範圍 + 文字模式停用滑桿 */
   ev = ctxEvent(env.btns.btnHl);
   env.fireDoc('contextmenu', ev);
+  env.menu._buttons.find(b => b.dataset.rcmKind === 'more').fire('click');
   iconSlider = env.menu._inputs.find(i => i.attrs['data-rcm-btn'] === 'icon');
   check('小按鈕圖示滑桿 10–32 step1 初始12（#330）',
     iconSlider.min === '10' && iconSlider.max === '32' &&
@@ -523,12 +530,14 @@ const ctxEvent = target => ({
   RD.apply({ ribbonLabelMode: 'iconOnly' });
   ev = ctxEvent(env.btns.btnHl);
   env.fireDoc('contextmenu', ev);
+  env.menu._buttons.find(b => b.dataset.rcmKind === 'more').fire('click');
   check('僅圖示模式文字滑桿停用並註明',
     env.menu._inputs.find(i => i.attrs['data-rcm-btn'] === 'label').disabled &&
     env.menu.innerHTML.includes('僅圖示模式'));
   RD.apply({ ribbonLabelMode: 'textOnly' });
   ev = ctxEvent(env.btns.btnHl);
   env.fireDoc('contextmenu', ev);
+  env.menu._buttons.find(b => b.dataset.rcmKind === 'more').fire('click');
   check('僅文字模式圖示滑桿停用並註明',
     env.menu._inputs.find(i => i.attrs['data-rcm-btn'] === 'icon').disabled &&
     env.menu.innerHTML.includes('僅文字模式'));
@@ -582,9 +591,9 @@ const ctxEvent = target => ({
       env.menu._buttons.some(b => b.dataset.rcmBtnMode === mo)) &&
     env.menu.innerHTML.includes('顯示方式') &&
     env.menu.innerHTML.includes('重設此按鈕') &&
-    env.menu.innerHTML.includes('重設全部按鈕'));
+    env.menu.innerHTML.includes('重設全部'));
   check('目前方式打勾（大按鈕）',
-    env.menu.innerHTML.includes('（目前）') &&
+    env.menu.innerHTML.includes('aria-checked="true"') &&
     RD.currentBtnMode(env.btns.btnSelect, 'home:tool:select#1') === 'large');
   env.menu._buttons.find(b => b.dataset.rcmBtnMode === 'small').fire('click');
   check('切小按鈕即時生效（rb-sm）且保存',

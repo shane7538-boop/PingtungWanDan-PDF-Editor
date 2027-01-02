@@ -520,6 +520,7 @@
 
   /* ---------- Ribbon 右鍵選單 ---------- */
   var menu = null;
+  var menuExpanded = false; /* 預設緊湊短選單，更多設定才展開 */
   function buildMenu() {
     if (menu) return menu;
     menu = document.createElement('div');
@@ -571,15 +572,16 @@
         return '<button type="button" role="menuitemradio" aria-checked="' + on +
           '" data-rcm-btn-mode="' + mo + '">' +
           '<span class="rcm-check">' + (on ? '✓' : '') + '</span>' +
-          '<span class="rcm-mode-main"><span>' + BTN_MODE_LABEL[mo] + '</span>' +
-          '<span class="rcm-mode-desc">' + BTN_MODE_DESC[mo] +
-          (on ? '<span>（目前）</span>' : '') + '</span></span></button>';
+          '<span>' + BTN_MODE_LABEL[mo] + '</span></button>';
       }).join('') +
-      '<button type="button" data-rcm-kind="btn-mode-reset">' +
-      '<span class="rcm-check"></span><span>重設此按鈕</span></button>' +
-      '<button type="button" data-rcm-kind="btn-mode-reset-all">' +
-      '<span class="rcm-check"></span><span>重設全部按鈕</span></button>' +
-      '<div class="rcm-sep"></div>';
+      '<div class="rcm-reset-row">' +
+      '<button type="button" data-rcm-kind="btn-mode-reset">重設此按鈕</button>' +
+      '<button type="button" data-rcm-kind="btn-mode-reset-all">重設全部</button></div>' +
+      '<div class="rcm-sep"></div>' +
+      '<button type="button" data-rcm-kind="more" aria-expanded="' + menuExpanded + '">' +
+      '<span class="rcm-check">' + (menuExpanded ? '▾' : '▸') + '</span>' +
+      '<span>更多顯示設定</span></button>';
+    if (!menuExpanded) return modeHtml;
     return modeHtml + '<div class="rcm-head rcm-btn-head"><span>這顆按鈕</span>：' +
       '<span class="rcm-btn-name" data-no-i18n>' + escHtml(menuBtn.name) +
       '</span>' + (custom
@@ -616,7 +618,7 @@
         '" data-rcm-kind="' + kind + '" data-rcm-value="' + value + '">' +
         '<span class="rcm-check">' + (on ? '✓' : '') + '</span>' + label + '</button>';
     };
-    m.innerHTML = btnSectionHtml() +
+    m.innerHTML = (menuBtn && !menuExpanded) ? btnSectionHtml() : btnSectionHtml() +
       '<div class="rcm-head">圖示大小</div>' +
       PRESET_SIZES.map(function (s) {
         return item('icon', s, ICON_LABEL[s] + '（圖示 ' +
@@ -637,6 +639,8 @@
         } else if (kind === 'label') {
           hideMenu();
           apply({ ribbonLabelMode: value }, { persist: true, announce: true });
+        } else if (kind === 'more') {
+          menuExpanded = !menuExpanded; renderMenu();
         } else if (kind === 'prefs') {
           hideMenu();
           if (window.AppBridge && window.AppBridge.actions &&
@@ -771,6 +775,7 @@
     }
   }
   function showMenu(x, y, btnEl) {
+    menuExpanded = false;
     if (btnEl) {
       scanButtons(true);
       menuBtn = { el: btnEl, key: btnEl.dataset.rbKey,
