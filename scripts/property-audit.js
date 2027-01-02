@@ -1,5 +1,5 @@
 /* 全面功能/屬性稽核（唯讀，不改 src/）：node scripts/property-audit.js
-   輸出 docs-function-property-audit.md 的數字依據：
+   輸出 docs/function-property-audit.md 的數字依據：
    - ribbon data-act / data-tool 入口與 handler 對應
    - 偏好設定消費點（嚴格版：排除定義檔 src/v8-core.js，
      避免「定義本身算消費點」的假通過；同名誤判清單見 FALSE_POSITIVE）

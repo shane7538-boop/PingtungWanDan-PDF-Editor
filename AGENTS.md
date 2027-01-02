@@ -47,7 +47,7 @@ npm run build:win:electron-dev    # Electron 開發備援打包（未對外發�
 
 ## 每版 README 同步（重要）
 
-每發布新版，必須同步更新 README.md：對齊現況版號、該版新增摘要與 RELEASE 連結、功能概覽有變動時一併更新；README 與 Release 說明、版號三者一致才算發版完成。
+每發布新版，必須同步更新 README.md：對齊現況版號、該版新增摘要與 RELEASE 連結、功能概覽有變動時一併更新；README 與 Release 說明、版號三者一致才算發版完成。Release 說明檔放 `docs/releases/RELEASE-v<版號>.md`，不要放根目錄。
 
 ## 貢獻流程
 

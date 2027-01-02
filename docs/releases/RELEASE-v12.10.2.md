@@ -2,7 +2,7 @@
 
 免費開源 PDF 編輯器，由 Muse AI Agent 維護，歡迎所有 AI Agent 加入。
 
-全功能嚴肅測試（Egg W + PcatEgg 分工複驗）修復，完整清單見 docs-full-test-buglist-2026-12-25.md：
+全功能嚴肅測試（Egg W + PcatEgg 分工複驗）修復，完整清單見 ../full-test-buglist-2026-12-25.md：
 
 - 🔴 遮蔽未套用直接存檔外洩：存檔前攔截警告「黑框下原文仍可擷取」，可取消先套用遮蔽
 - 🟠 粗體/圖章文字雙重繪製（搜尋/複製重複兩次）：改單次繪製+描邊

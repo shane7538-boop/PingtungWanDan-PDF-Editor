@@ -1,5 +1,5 @@
 /* 全功能盤點（#62）：掃 ribbon 按鈕/下拉項/工具，核對 handler 存在，
-   輸出 docs-function-inventory.md。執行：node scripts/function-inventory.js */
+   輸出 docs/function-inventory.md。執行：node scripts/function-inventory.js */
 const fs = require('fs');
 const path = require('path');
 const ROOT = path.join(__dirname, '..');
@@ -45,6 +45,6 @@ const out = [
   '- 掃描器/印表機/簽章憑證等需實機硬體，模擬測試只能驗邏輯與參數。',
   ''
 ].join('\n');
-fs.writeFileSync(path.join(ROOT, 'docs-function-inventory.md'), out);
+fs.writeFileSync(path.join(ROOT, 'docs/function-inventory.md'), out);
 console.log(out);
 if (missing.length) process.exit(1);

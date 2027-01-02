@@ -20,7 +20,7 @@
 | `node test/prefs-wiring-test.js` | **112 pass, 0 fail**（2026-12-24 修復後重跑） | 87 項偏好逐項嚴格消費點全通過（含原 FAIL 的 notePopup 與同名誤判 6 項）、假選項移除、AES-128/256、docLanguage/organization/optimize/embedFonts 匯出效果、舊 layout 值遷移 |
 | `node scripts/property-audit.js` | 盤點完成 | 245 按鈕/186 功能、81 入口/41 工具、87 偏好嚴格檢查疑似未接線 0 項（2026-12-24 修復後）、opt-* 12、fmt-* 10、prop-* 44（含文件屬性 4） |
 
-既有文件依據：`docs-function-inventory.md`（245 按鈕/186 功能/81 入口/41 工具/52 分割下拉）、`docs-menu-inventory.md`（選單重新分類 273→234 按鈕）、`FEATURE_PARITY.md`（188 項：92 完成/81 部分/6 未完成/6 不做/3 不等效）。本清單與 FEATURE_PARITY 口徑不同：本清單數的是「入口/控制項/屬性」逐項接線，FEATURE_PARITY 數的是手冊功能完成度，兩者不可互相替代。
+既有文件依據：`function-inventory.md`（245 按鈕/186 功能/81 入口/41 工具/52 分割下拉）、`menu-inventory.md`（選單重新分類 273→234 按鈕）、`FEATURE_PARITY.md`（188 項：92 完成/81 部分/6 未完成/6 不做/3 不等效）。本清單與 FEATURE_PARITY 口徑不同：本清單數的是「入口/控制項/屬性」逐項接線，FEATURE_PARITY 數的是手冊功能完成度，兩者不可互相替代。
 
 ## 3. 總計
 
@@ -42,7 +42,7 @@
 1. ~~7 項偏好疑似未接線~~ **已修復（2026-12-24）**：`notePopup`、`email`、`layout`、`restoreSession`、`autosaveRecovery`、`signerName`、`tsaUrl` 全部接線到真實消費點（無移除）；偏好 UI 改隨選即時套用+持久化。嚴格檢查已併入 `test/prefs-wiring-test.js` 與 `test/full-audit-test.js`。
 2. ~~兩套儲存未同步~~ **已修復（2026-12-24）**：版面/TSA/更新網址以 prefs 為單一來源，v3store 同名字段只作鏡像同步寫入；舊 v3 值載入時一次性遷移進 prefs（prefs 非預設值優先）。
 3. ~~`test/full-audit-test.js` 偏好斷言盲點~~ **已修復（2026-12-24）**：兩支測試皆改嚴格來源（排除定義檔 v8-core.js、剝註解、只認 prefs 物件讀取/key 字面參照，同名函式與 v3store/entry 欄位不算接線）。
-4. **A 類「通過」只是接線層**：186 功能效果仍需 UI 測試套件 + wang 真 Windows 驗收；歷史紀錄 button-audit 243 按鈕 UNEXPECTED-DEAD 0（docs-function-inventory.md），本輪未重跑 Electron UI 測試。
+4. **A 類「通過」只是接線層**：186 功能效果仍需 UI 測試套件 + wang 真 Windows 驗收；歷史紀錄 button-audit 243 按鈕 UNEXPECTED-DEAD 0（function-inventory.md），本輪未重跑 Electron UI 測試。
 
 ## 5. A 功能入口（data-act，186 不重複功能 / 245 按鈕）
 

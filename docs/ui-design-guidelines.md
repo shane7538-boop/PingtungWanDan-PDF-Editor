@@ -3,7 +3,7 @@
 > 用途：兩位 agent 與後續維護者的共同 UI 課程筆記 + 檢視清單。
 > 原則：先對照權威準則，再落到本專案可檢查的規則；第 7 章是對目前介面的套用檢視，
 > 只給建議、不直接改碼（模型管理改版由另一組實作，本文件只提供檢視意見）。
-> 日期：2026-12-24，版本基準 v12.6.1。配套文件：`docs-function-property-audit.md`（506 項逐項稽核）。
+> 日期：2026-12-24，版本基準 v12.6.1。配套文件：`function-property-audit.md`（506 項逐項稽核）。
 
 ## 1. 引用來源
 
@@ -120,7 +120,7 @@
 ### 7.1 Ribbon（功能區）
 - 符合：標籤裁切已修復（panel 依內容高度，`src/renderer/styles.css` 末段；`test/ui-ribbon-label-test.js` 覆蓋全組合）；
   rb-fit 響應式收納 + 更多按鈕 + 橫向捲動，符合 Command bar overflow 準則；
-  圖示大小與文字顯示可調（偏好 ribbonIconSize/ribbonLabelMode）；選單已重新分類去重（`docs-menu-inventory.md`，273→234 按鈕）；
+  圖示大小與文字顯示可調（偏好 ribbonIconSize/ribbonLabelMode）；選單已重新分類去重（`menu-inventory.md`，273→234 按鈕）；
   快速啟動搜尋（Ctrl+.）符合「辨識而非回憶」。
 - 待改善：
   1. Alt 存取鍵重複：檔案（F）/表單（F）、首頁（H）/幫助（H）、註解（C）/轉換（C）。
@@ -202,7 +202,7 @@
 ## 8. 檢視流程建議（以後每版 UI 變更照做）
 
 1. 先跑 `node scripts/property-audit.js` + `node test/full-audit-test.js` + `node test/prefs-wiring-test.js`，
-   數字與 `docs-function-property-audit.md` 對照，有增減就更新清單。
+   數字與 `function-property-audit.md` 對照，有增減就更新清單。
 2. ribbon 相關變更跑 `test/ui-ribbon-label-test.js`（全分頁×圖示大小×文字設定×視窗寬）。
 3. 對照 §6 硬規則清單逐項自檢；錯誤訊息逐則套 §6.3 三段式。
 4. 真 Windows 實機（含 125%/150% DPI）由 wang 驗收為準；模擬測試通過不等於實機通過，文件與回報都要分開講。
