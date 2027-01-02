@@ -864,12 +864,13 @@
           psm: (params && params.psm) || null });
       }
       if (params && ocrState.worker.setParameters) {
-        var tp = {};
-        if (params.whitelist) tp.tessedit_char_whitelist = params.whitelist;
-        if (params.psm) tp.tessedit_pageseg_mode = String(params.psm);
-        if (Object.keys(tp).length) {
-          try { await ocrState.worker.setParameters(tp); } catch (e) {}
-        }
+        /* 白名單每次明確設定、空字串清除，避免數學模式後黏住（Egg W 複驗） */
+        try {
+          await ocrState.worker.setParameters({
+            tessedit_char_whitelist: params.whitelist || '',
+            tessedit_pageseg_mode: String(params.psm || 3)
+          });
+        } catch (e) {}
       }
       var result = await ocrState.worker.recognize(
         dataUrl, {}, { text: true, blocks: true });
@@ -877,7 +878,8 @@
       return {
         text: result.data.text || '',
         words: collectOcrWords(result.data),
-        engine: 'wasm'
+        engine: 'wasm',
+        langFallback: ocrState.langFallback || ''
       };
     },
     ocrCancel: async function () {

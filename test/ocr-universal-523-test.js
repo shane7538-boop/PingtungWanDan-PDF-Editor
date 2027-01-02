@@ -127,4 +127,53 @@ ok(OC.accuracy('3.6:5.2', 's/n/e') < 0.3, '亂碼正確率低');
 ok(OC.visionPrompt('math', 'draft').includes('13/16') === false, '視覺提示不洩範例答案');
 ok(OC.visionPrompt('math', '').includes('虛線格線'), '數學視覺提示');
 
+/* Egg W 複驗補：300dpi 中文表格逐字切詞不拆欄、CJK 空格移除、
+   分數合併可重跑、Rich 中文編輯拆字對座標、白名單清除/視覺本機限定 */
+{
+  const mk = (t, x, y) => ({ text: t, confidence: 95, bbox: { x0: x, y0: y, x1: x + 64, y1: y + 64 } });
+  const words = [mk('品', 140, 135), mk('名', 204, 135), mk('數', 600, 135), mk('量', 664, 135),
+    mk('蘋', 140, 285), mk('果', 204, 285), mk('12', 600, 285)];
+  ok(OC.tableText(words) === '品名\t數量\n蘋果\t12',
+    '中文表格 TSV 不拆欄: ' + JSON.stringify(OC.tableText(words)));
+}
+ok(OC.postprocess({ text: '屏 東 萬 丹 English 混 排', words: [] }, 'document') ===
+  '屏東萬丹 English 混排', 'CJK 逐字空格移除');
+{
+  const words = [
+    { text: '13', confidence: 90, bbox: { x0: 100, y0: 40, x1: 140, y1: 70 } },
+    { text: '16', confidence: 88, bbox: { x0: 100, y0: 80, x1: 140, y1: 110 } }
+  ];
+  const once = OC.postprocess({ text: '', words }, 'math');
+  const twice = OC.postprocess({ text: '', words }, 'math');
+  ok(once === '13/16' && twice === '13/16', '分數合併重跑一致');
+}
+{
+  const words = ['屏', '東', '萬', '丹'].map((t, i) => ({
+    text: t, confidence: 90, bbox: { x0: i * 70, y0: 0, x1: i * 70 + 64, y1: 64 } }));
+  const edited = OC.applyRichEdit(words, '屏東萬丹市');
+  ok(edited.length === 5 && edited[3].bbox.x0 === 210 && edited[4].bbox.x0 > 210,
+    'Rich 中文編輯拆字對座標');
+}
+{
+  const fs = require('fs'); const path = require('path');
+  const ocrJs = fs.readFileSync(path.join(__dirname, '../src/ocr.js'), 'utf8');
+  const bridge = fs.readFileSync(path.join(__dirname, '../src/renderer/bridge.js'), 'utf8');
+  const app = fs.readFileSync(path.join(__dirname, '../src/renderer/app.js'), 'utf8');
+  ok(ocrJs.includes("tessedit_char_whitelist: params.whitelist || ''") &&
+     bridge.includes("tessedit_char_whitelist: params.whitelist || ''"),
+     '白名單每次設定、空字串清除（不黏住）');
+  ok(app.includes("if (cfg.engine === 'api') return null;"),
+     '視覺複核只用本機引擎，不送雲端 API');
+  ok(app.includes('未辨識到文字（空白頁或影像品質不足'),
+     '空白/低品質誠實回報，不假裝成功');
+}
+{
+  const words = ['屏', '東', '萬', '丹'].map((t, i) => ({
+    text: t, confidence: 90, bbox: { x0: i * 70, y0: 0, x1: i * 70 + 64, y1: 64 } }));
+  words.push({ text: 'English', confidence: 95, bbox: { x0: 300, y0: 0, x1: 460, y1: 64 } });
+  const merged = OC.mergeCjkWords(words);
+  ok(merged.length === 2 && merged[0].text === '屏東萬丹' && merged[0].bbox.x1 === 274,
+    '文字層相鄰中文字合併成詞（存檔可搜尋）');
+}
+
 console.log('ocr-universal-523-test: ' + n + ' passed, 0 failed');

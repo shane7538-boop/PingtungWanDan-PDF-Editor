@@ -51,13 +51,20 @@ function collectWords(data) {
 }
 
 async function recognize(worker, image, params) {
-  /* #523 模式參數：數字白名單/PSM 三路徑一致（Electron/WASM/CLI） */
+  /* #523 模式參數：數字白名單/PSM 三路徑一致（Electron/WASM/CLI）。
+     Egg W 複驗：白名單必須每次明確設定，空字串清除——只在有白名單時
+     設定會黏在同一個 worker 上，數學模式後辨識一般文件只剩數字。 */
   if (params && worker.setParameters) {
-    const p = {};
-    if (params.whitelist) p.tessedit_char_whitelist = params.whitelist;
-    if (params.psm) p.tessedit_pageseg_mode = String(params.psm);
-    if (Object.keys(p).length) { try { await worker.setParameters(p); } catch (e) { /* 舊版忽略 */ } }
+    try {
+      await worker.setParameters({
+        tessedit_char_whitelist: params.whitelist || '',
+        tessedit_pageseg_mode: String(params.psm || 3)
+      });
+    } catch (e) { /* 舊版忽略 */ }
   }
+  const wantLangs = String((params && params.lang) || '').split('+').filter(Boolean);
+  const langFallback = wantLangs.some(c => !['chi_tra', 'eng'].includes(c))
+    ? '所選語言未內建，已改用繁中+英文（安裝系統 Tesseract 語言包可辨識該語言）' : '';
   // image: Buffer / Uint8Array / dataUrl / 檔案路徑
   let input = image;
   if (typeof image === 'string' && image.startsWith('data:')) {
@@ -66,7 +73,7 @@ async function recognize(worker, image, params) {
     input = Buffer.from(image);
   }
   const { data } = await worker.recognize(input, {}, { text: true, blocks: true });
-  return { text: data.text || '', words: collectWords(data) };
+  return { text: data.text || '', words: collectWords(data), langFallback };
 }
 
 module.exports = { createOcrWorker, recognize, langDir };

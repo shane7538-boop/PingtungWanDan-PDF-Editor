@@ -297,7 +297,12 @@ function wordsToLines(words) {
   });
   lines.forEach(function (l) {
     l.words.sort(function (a, b) { return a.bbox.x0 - b.bbox.x0; });
-    l.text = l.words.map(function (w) { return w.text; }).join(' ');
+    /* 中文字詞之間不加空格（Tesseract 常逐字切，複製/搜尋才找得到詞） */
+    l.text = l.words.map(function (w) { return w.text; }).reduce(function (acc, t) {
+      if (!acc) return t;
+      var noSpace = /[\u4e00-\u9fff]$/.test(acc) && /^[\u4e00-\u9fff]/.test(t);
+      return acc + (noSpace ? '' : ' ') + t;
+    }, '');
     l.y0 = Math.min.apply(null, l.words.map(function (w) { return w.bbox.y0; }));
     l.y1 = Math.max.apply(null, l.words.map(function (w) { return w.bbox.y1; }));
   });
@@ -319,21 +324,22 @@ function mergeFractions(words) {
     var next = lines[i + 1];
     if (next && !used[i + 1] && next.y0 - line.y1 < line.h * 1.6) {
       var changed = false;
+      var usedDen = new Set(); /* 不在原詞物件上留 _used，重跑才不會漏合併 */
       var parts = line.words.map(function (w) {
         var den = next.words.find(function (d) {
-          return numOnly(d.text) &&
+          return numOnly(d.text) && !usedDen.has(d) &&
             d.bbox.x0 < w.bbox.x1 && d.bbox.x1 > w.bbox.x0 &&
             numOnly(w.text.replace(/[^\d]/g, '')) && /\d/.test(w.text);
         });
-        if (den && !den._used) {
-          den._used = true; changed = true;
+        if (den) {
+          usedDen.add(den); changed = true;
           return w.text.replace(/(\d+)\s*$/, '$1') + '/' + den.text.replace(/[^\d]/g, '');
         }
         return w.text;
       });
       if (changed) {
         merged = parts.join(' ');
-        var rest = next.words.filter(function (d) { return !d._used; });
+        var rest = next.words.filter(function (d) { return !usedDen.has(d); });
         if (!rest.length) used[i + 1] = true;
         else next.text = rest.map(function (d) { return d.text; }).join(' ');
       }
@@ -347,11 +353,20 @@ function mergeFractions(words) {
 function tableText(words) {
   var lines = wordsToLines(words);
   if (!lines.length) return '';
+  /* 欄聚類門檻依字高縮放：固定 40px 在 300dpi 會把同一格的
+     中文字逐字拆成不同欄（Egg W 自產表格實測 3 欄變 6 欄） */
+  var heights = [];
+  lines.forEach(function (l) {
+    l.words.forEach(function (w) { heights.push(Math.max(1, w.bbox.y1 - w.bbox.y0)); });
+  });
+  heights.sort(function (a, b) { return a - b; });
+  var medH = heights.length ? heights[Math.floor(heights.length / 2)] : 20;
+  var colThr = Math.max(40, Math.min(180, medH * 1.7));
   var xs = [];
   lines.forEach(function (l) {
     l.words.forEach(function (w) {
       var cx = (w.bbox.x0 + w.bbox.x1) / 2;
-      if (!xs.some(function (x) { return Math.abs(x - cx) < 40; })) xs.push(cx);
+      if (!xs.some(function (x) { return Math.abs(x - cx) < colThr; })) xs.push(cx);
     });
   });
   xs.sort(function (a, b) { return a - b; });
@@ -361,7 +376,8 @@ function tableText(words) {
       var cx = (w.bbox.x0 + w.bbox.x1) / 2;
       var best = 0, bd = 1e9;
       xs.forEach(function (x, i) { var d = Math.abs(x - cx); if (d < bd) { bd = d; best = i; } });
-      cells[best] = cells[best] ? cells[best] + ' ' + w.text : w.text;
+      var noSpace = /[\u4e00-\u9fff]$/.test(cells[best]) && /^[\u4e00-\u9fff]/.test(w.text);
+      cells[best] = cells[best] ? cells[best] + (noSpace ? '' : ' ') + w.text : w.text;
     });
     return cells.join('\t');
   }).join('\n');
@@ -379,7 +395,9 @@ function postprocess(result, mode) {
       .replace(/(\d)\s*\/\s*(\d)/g, '$1/$2');
   }
   text = text.replace(/[﹣－—]/g, '-').replace(/：/g, ':');
-  return text.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  /* 中文字之間的多餘空格移除（逐字切詞的產物），Tab 欄位保留 */
+  text = text.replace(/([\u4e00-\u9fff]) +(?=[\u4e00-\u9fff])/g, '$1');
+  return text.replace(/[ ]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 /* 品質分數：平均信心 - 亂碼比（雙引擎擇優） */
@@ -444,6 +462,12 @@ function applyRichEdit(words, editedText) {
     var src = lines[Math.min(li, lines.length - 1)];
     if (!src) return;
     var tokens = lineText.trim() ? lineText.trim().split(/\s+/) : [];
+    /* 中文行常無空格、原詞逐字切：整行一個 token 會只剩第一個詞的
+       座標寬度。拆成中文字/英數串，依序對回原詞座標。 */
+    if (tokens.length === 1 && src.words.length > 1 &&
+        /[\u4e00-\u9fff]/.test(tokens[0]) && tokens[0].length > 1) {
+      tokens = tokens[0].match(/[\u4e00-\u9fff]|[A-Za-z0-9]+|[^\sA-Za-z0-9\u4e00-\u9fff]/g) || tokens;
+    }
     var yOff = li >= lines.length ? (li - lines.length + 1) * (src.h || 20) * 1.4 : 0;
     tokens.forEach(function (tok, ti) {
       var w = src.words[Math.min(ti, src.words.length - 1)];
@@ -454,6 +478,33 @@ function applyRichEdit(words, editedText) {
         x0: w.bbox.x0 + xOff, x1: w.bbox.x1 + xOff,
         y0: w.bbox.y0 + yOff, y1: w.bbox.y1 + yOff } });
     });
+  });
+  return out;
+}
+
+/* 文字層詞合併：相鄰中文字（同行、間距小）併成一詞寫入隱形文字層，
+   存檔後搜尋「屏東」才找得到（逐字分開畫會被閱讀器插入空格）。 */
+function mergeCjkWords(words) {
+  var out = [];
+  (words || []).forEach(function (w) {
+    var prev = out[out.length - 1];
+    if (prev && w.bbox && prev.bbox &&
+        /[\u4e00-\u9fff]$/.test(prev.text) && /^[\u4e00-\u9fff]/.test(w.text)) {
+      var h = Math.max(1, prev.bbox.y1 - prev.bbox.y0);
+      var sameLine = Math.abs((prev.bbox.y0 + prev.bbox.y1) / 2 -
+                              (w.bbox.y0 + w.bbox.y1) / 2) < h * 0.6;
+      var gap = w.bbox.x0 - prev.bbox.x1;
+      if (sameLine && gap > -h * 0.3 && gap < h * 0.9) {
+        prev.text += w.text;
+        prev.bbox = { x0: prev.bbox.x0, y0: Math.min(prev.bbox.y0, w.bbox.y0),
+                      x1: w.bbox.x1, y1: Math.max(prev.bbox.y1, w.bbox.y1) };
+        prev.confidence = Math.min(prev.confidence == null ? 100 : prev.confidence,
+                                   w.confidence == null ? 100 : w.confidence);
+        return;
+      }
+    }
+    out.push({ text: w.text, confidence: w.confidence,
+               bbox: w.bbox ? { x0: w.bbox.x0, y0: w.bbox.y0, x1: w.bbox.x1, y1: w.bbox.y1 } : w.bbox });
   });
   return out;
 }
@@ -481,7 +532,8 @@ var api = { MODES: MODES, LANGS: LANGS, MATH_WHITELIST: MATH_WHITELIST,
   perspectiveCorrect: perspectiveCorrect, wordsToLines: wordsToLines,
   mergeFractions: mergeFractions, tableText: tableText, postprocess: postprocess,
   qualityScore: qualityScore, chooseBetter: chooseBetter, accuracy: accuracy,
-  richLines: richLines, applyRichEdit: applyRichEdit, visionPrompt: visionPrompt };
+  richLines: richLines, applyRichEdit: applyRichEdit, mergeCjkWords: mergeCjkWords,
+  visionPrompt: visionPrompt };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 global.OcrCore = api;
 })(typeof window !== 'undefined' ? window : globalThis);
