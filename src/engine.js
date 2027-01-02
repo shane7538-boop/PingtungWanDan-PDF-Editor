@@ -102,6 +102,10 @@
     parseContentOps: function (content) {
       return ContentRewrite ? ContentRewrite.parseOps(content) : [];
     },
+    opText: function (op) {
+      return ContentRewrite && ContentRewrite.opText
+        ? ContentRewrite.opText(op) : '';
+    },
     encodeBarcode: function (format, text) { return backend.encodeBarcode(format, text); },
     /* v6：線性條碼優先 Rust sidecar（經 preload IPC），失敗 fallback JS。
        QR 維持 JS。回傳 enc 並標記 backend 供顯示/驗證。 */

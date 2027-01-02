@@ -382,6 +382,7 @@
     var remainingPerRect = eraseRects.map(function () { return 0; });
     var erasedPerStrictRect = strictRects.map(function () { return 0; });
     var placements = [], adjusted = [], strictPlacements = [];
+    var erasedStrings = [];
     var inlineImages = 0;
     ops.forEach(function (op) {
       if (op.name === 'BI') {
@@ -408,6 +409,7 @@
           replacements.push({ start: op.start, end: op.end,
             text: advanceReplacement(op) });
           erasedPerStrictRect[strictBy]++;
+          erasedStrings.push(opText(op));
           return;
         }
       }
@@ -534,12 +536,30 @@
       strictPlacements: strictPlacements,
       inlineImages: inlineImages,
       imagePlacements: placements,
-      adjustedImages: adjusted
+      adjustedImages: adjusted,
+      erasedStrings: erasedStrings
     };
   }
 
+  /* 文字運算子的字串內容（#124 補強：被遮蔽移除的原文要收集
+     起來，匯出前掃描隱藏通道是否藏同一串秘密）。
+     UTF-16BE（FEFF 開頭或高位元組多為 0）解回 Unicode，
+     其餘以 latin1 解讀。 */
+  function opText(op) {
+    var out = '';
+    (op.operands || []).forEach(function (o) {
+      var bytes = o.type === 'string' ? literalBytes(o)
+        : o.type === 'hex' ? hexBytes(o) : null;
+      if (!bytes) return;
+      var codes = codesOf(bytes);
+      codes.forEach(function (c) { out += String.fromCharCode(c); });
+    });
+    return out;
+  }
+
   var api = { tokenize: tokenize, parseOps: parseOps, rewriteContent: rewriteContent,
-    placementRect: placementRect, rectIntersect: rectIntersect };
+    placementRect: placementRect, rectIntersect: rectIntersect,
+    opText: opText };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.ContentRewrite = api;
 })(typeof window !== 'undefined' ? window : globalThis);

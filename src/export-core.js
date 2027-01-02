@@ -6,7 +6,7 @@
   var Engine = global.Engine ||
     (typeof require !== 'undefined' ? require('./engine.js') : null);
   var ContentRewrite = Engine ? { rewriteContent: Engine.rewriteContent,
-    parseOps: Engine.parseContentOps } : null;
+    parseOps: Engine.parseContentOps, opText: Engine.opText } : null;
   var BarcodeCore = Engine ? { encode: Engine.encodeBarcode } : null;
   var V8Core = global.V8Core ||
     (typeof require !== 'undefined' ? require('./v8-core.js') : null);
@@ -18,6 +18,10 @@
   function redactCore() {
     return global.RedactCore ||
       (typeof require !== 'undefined' ? require('./redact-core.js') : null);
+  }
+  function redactHiddenCore() {
+    return global.RedactHiddenCore ||
+      (typeof require !== 'undefined' ? require('./redact-hidden-core.js') : null);
   }
   function hfCore() {
     return global.HeaderFooterCore ||
@@ -1339,7 +1343,7 @@
      內容清掉（外觀串流指派空串流、欄位值刪除）。
      回傳 { removed:n, fieldNames:[被遮蔽的表單欄位名] }。 */
   function scrubSourceAnnots(out, page, PDFLib, redactRects) {
-    var result = { removed: 0, fieldNames: [] };
+    var result = { removed: 0, fieldNames: [], secrets: [] };
     if (!redactRects || !redactRects.length) return result;
     var RC = redactCore();
     var annots = page.node.lookup(PDFLib.PDFName.of('Annots'));
@@ -1407,6 +1411,14 @@
       });
       if (!hit) { kept.push(item); return; }
       removedRefs[String(item)] = true;
+      /* 收集被移除註解的原文，供隱藏通道掃描同一串秘密 */
+      ['Contents', 'URI', 'V', 'DV'].forEach(function (name) {
+        try {
+          var v = dict.lookup(PDFLib.PDFName.of(name));
+          if (v && v.decodeText) result.secrets.push(v.decodeText());
+          else if (v) result.secrets.push(String(v.toString()));
+        } catch (e) { /* */ }
+      });
       var subtypeObj = dict.lookup(PDFLib.PDFName.of('Subtype'));
       var subtype = subtypeObj && subtypeObj.asString
         ? subtypeObj.asString().replace('/', '') : '';
@@ -2039,7 +2051,8 @@
      #151：erasedAnns 只收「有刪到且無殘留」的區塊；刪一半或表單物件
      內還有字時不算成功，繪製端會畫遮蓋，避免存檔重開中英疊字。 */
   async function trueRewritePage(out, page, pg, PDFLib, onWarning) {
-    var result = { erasedAnns: new Set(), replacedAnns: new Set() };
+    var result = { erasedAnns: new Set(), replacedAnns: new Set(),
+      erasedStrings: [] };
     var RC = redactCore();
     var redactRects = RC ? RC.redactRectsOf(pg.anns || []) : [];
     /* #124 fail-closed：有遮蔽框卻無法真移除時拒絕匯出，
@@ -2143,6 +2156,9 @@
       if (redactRects.length &&
           ((rw.strictPlacements || []).length || rw.inlineImages > 0))
         redactFail();
+      (rw.erasedStrings || []).forEach(function (s) {
+        result.erasedStrings.push(s);
+      });
       rw.erasedPerRect.forEach(function (n, i) { erasedPerRect[eraseRectAnn[i]] += n; });
       (rw.remainingPerRect || []).forEach(function (n, i) {
         remainingPerAnn[eraseRectAnn[i]] += n;
@@ -2395,6 +2411,513 @@
     } catch (e) { return []; }
   }
 
+  /* #124 補強：遮蔽隱藏通道清除。secrets 為被遮蔽移除的原文
+     字串清單；掃描輸出文件各通道，藏同一串秘密者清除，
+     清不掉（嵌入字型資料、仍在用的圖樣、圖片像素串流等）
+     fail-closed 拋錯明說通道，不產生可能外洩的檔案。
+     redactedOutPages: 有遮蔽框/已套用遮蔽的輸出頁索引集合。 */
+  function scrubHiddenChannels(out, PDFLib, secrets, redactedOutPages, onWarning) {
+    var HC = redactHiddenCore();
+    if (!HC) throw new Error('遮蔽隱藏通道元件未載入，已取消存檔以免原文外洩。');
+    var ctx = out.context;
+    var cleaned = [];
+    var note = function (channel) {
+      if (cleaned.indexOf(channel) < 0) cleaned.push(channel);
+    };
+    var fail = function (channel) {
+      throw new Error('遮蔽原文仍藏在「' + channel + '」裡，無法直接真移除；' +
+        '請先用「保護 → 套用遮蔽」永久移除後再存檔，或先移除該通道內容。');
+    };
+    var has = function (text) { return !!HC.textContainsSecret(text, secrets); };
+    var streamText = function (obj) {
+      if (!obj) return '';
+      if (obj.getUnencodedContents) {
+        try { return HC.bytesToLatin1(obj.getUnencodedContents()); }
+        catch (e) { /* */ }
+      }
+      if (!obj.getContents) return '';
+      try {
+        return HC.bytesToLatin1(PDFLib.decodePDFRawStream(obj).decode());
+      } catch (e) {
+        try { return HC.bytesToLatin1(obj.getContents()); }
+        catch (e2) { return ''; }
+      }
+    };
+    var objText = function (obj, depth, seen) {
+      if (!obj || depth > 8) return '';
+      var t = '';
+      try { t += String(obj.toString()) + '\n'; } catch (e) { /* */ }
+      if (obj.getContents) t += streamText(obj) + '\n';
+      if (obj.entries && !(obj.getContents && obj.dict)) {
+        obj.entries().forEach(function (entry) {
+          /* /P /Parent /Dest 指回頁面/上層，跟下去會把整頁
+             內容誤判成此通道藏秘密 */
+          var keyName = entry[0].toString();
+          if (keyName === '/P' || keyName === '/Parent' ||
+              keyName === '/Dest') return;
+          var v = entry[1];
+          if (v && typeof v.objectNumber === 'number') {
+            var key = String(v);
+            if (seen[key]) return;
+            seen[key] = true;
+            try { t += objText(ctx.lookup(v), depth + 1, seen); }
+            catch (e) { /* */ }
+          } else t += objText(v, depth + 1, seen);
+        });
+      }
+      if (obj.asArray) {
+        obj.asArray().forEach(function (v) {
+          if (v && typeof v.objectNumber === 'number') {
+            var key = String(v);
+            if (seen[key]) return;
+            seen[key] = true;
+            try { t += objText(ctx.lookup(v), depth + 1, seen); }
+            catch (e) { /* */ }
+          } else t += objText(v, depth + 1, seen);
+        });
+      }
+      return t;
+    };
+    var deepText = function (obj) { return objText(obj, 0, {}); };
+    /* 清空物件內容（孤兒物件也會被 pdf-lib 寫進檔案，只斷參照
+       不夠）：串流指派空串流、字典逐鍵刪除並遞迴清子物件。 */
+    var purgeRef = function (ref, seen) {
+      if (!ref || typeof ref.objectNumber !== 'number') return;
+      var key = String(ref);
+      if (seen[key]) return;
+      seen[key] = true;
+      var obj = null;
+      try { obj = ctx.lookup(ref); } catch (e) { obj = null; }
+      if (!obj) return;
+      if (obj.getContents && obj.dict) {
+        obj.dict.entries().slice().forEach(function (entry) {
+          if (['/P', '/Parent', '/Dest'].indexOf(entry[0].toString()) < 0)
+            purgeValue(entry[1], seen);
+        });
+        try { ctx.assign(ref, ctx.flateStream('')); } catch (e) { /* */ }
+      } else if (obj.entries) {
+        obj.entries().slice().forEach(function (entry) {
+          if (['/P', '/Parent', '/Dest'].indexOf(entry[0].toString()) < 0)
+            purgeValue(entry[1], seen);
+          try { obj.delete(entry[0]); } catch (e) { /* */ }
+        });
+      } else if (obj.asArray) {
+        obj.asArray().forEach(function (v) { purgeValue(v, seen); });
+      }
+    };
+    var purgeValue = function (v, seen) {
+      if (!v) return;
+      if (typeof v.objectNumber === 'number') { purgeRef(v, seen); return; }
+      if (v.entries) v.entries().slice().forEach(function (entry) {
+        if (['/P', '/Parent', '/Dest'].indexOf(entry[0].toString()) < 0)
+          purgeValue(entry[1], seen);
+        try { v.delete(entry[0]); } catch (e) { /* */ }
+      });
+      if (v.asArray) v.asArray().forEach(function (x) { purgeValue(x, seen); });
+    };
+    var purgeEntry = function (dict, name) {
+      var raw = dict.get(PDFLib.PDFName.of(name));
+      if (!raw) return false;
+      purgeValue(raw, {});
+      try { dict.delete(PDFLib.PDFName.of(name)); } catch (e) { /* */ }
+      return true;
+    };
+
+    /* pdf-lib dict.lookup 對直接字典/名稱回 undefined，統一用 get+lookup */
+    var lv = function (dict, name) {
+      if (!dict || !dict.get) return null;
+      var raw = dict.get(PDFLib.PDFName.of(name));
+      if (!raw) return null;
+      var v = null;
+      try { v = ctx.lookup(raw); } catch (e) { v = null; }
+      return v || raw;
+    };
+    var catalog = out.catalog;
+    /* XMP metadata：常複製標題/作者/關鍵字，有遮蔽就整份移除 */
+    if (purgeEntry(catalog, 'Metadata')) note('文件 metadata（XMP）');
+    /* Info 字典：藏秘密的欄位刪除 */
+    try {
+      var infoRef = ctx.trailerInfo && ctx.trailerInfo.Info;
+      var info = infoRef ? ctx.lookup(infoRef) : null;
+      if (info && info.entries) {
+        info.entries().slice().forEach(function (entry) {
+          if (has(deepText(entry[1]))) {
+            purgeValue(entry[1], {});
+            try { info.delete(entry[0]); } catch (e) { /* */ }
+            note('文件 metadata');
+          }
+        });
+      }
+    } catch (e) { /* */ }
+    /* 書籤：標題藏秘密就整份移除（連結清單重建易損壞，寧可明說） */
+    try {
+      var outlines = lv(catalog, 'Outlines');
+      if (outlines && has(deepText(outlines))) {
+        purgeEntry(catalog, 'Outlines');
+        try { catalog.delete(PDFLib.PDFName.of('PageMode')); } catch (e) { /* */ }
+        note('書籤');
+      }
+    } catch (e) { /* */ }
+    /* 附件（Names/EmbeddedFiles）：名稱/說明/內容藏秘密就移除 */
+    try {
+      var names = lv(catalog, 'Names');
+      if (names && has(deepText(names))) {
+        purgeEntry(catalog, 'Names');
+        note('附件');
+      }
+    } catch (e) { /* */ }
+    /* PieceInfo（目錄層，表格/圖章還原資料）：藏秘密就移除 */
+    try {
+      var piece = lv(catalog, 'PieceInfo');
+      if (piece && has(deepText(piece))) {
+        purgeEntry(catalog, 'PieceInfo');
+        note('PieceInfo 還原資料');
+      }
+    } catch (e) { /* */ }
+    /* 圖層（OCProperties）：圖層名稱藏秘密就移除圖層定義 */
+    try {
+      var ocp = lv(catalog, 'OCProperties');
+      if (ocp && has(deepText(ocp))) {
+        purgeEntry(catalog, 'OCProperties');
+        note('圖層');
+      }
+    } catch (e) { /* */ }
+    /* AcroForm：欄位名/值藏秘密就移除表單定義（Widget 註解
+       在下方逐頁清除） */
+    try {
+      var acro = lv(catalog, 'AcroForm');
+      if (acro && has(deepText(acro))) {
+        /* 不整份刪 AcroForm（pdf-lib 存檔更新外觀會壞），
+           逐欄位清值、改名、清外觀串流 */
+        var scrubField = function (dict, depth) {
+          if (!dict || !dict.entries || depth > 10) return;
+          ['V', 'DV'].forEach(function (name) {
+            var v = lv(dict, name);
+            if (v && has(deepText(v))) purgeEntry(dict, name);
+          });
+          var t = lv(dict, 'T');
+          if (t && has(deepText(t)))
+            dict.set(PDFLib.PDFName.of('T'),
+              PDFLib.PDFString.of('field'));
+          var ap = lv(dict, 'AP');
+          if (ap && has(deepText(ap))) purgeEntry(dict, 'AP');
+          var kids = lv(dict, 'Kids');
+          if (kids && kids.asArray) kids.asArray().forEach(function (k) {
+            var kd = null;
+            try { kd = ctx.lookup(k) || k; } catch (e) { kd = k; }
+            scrubField(kd, depth + 1);
+          });
+        };
+        var fields = lv(acro, 'Fields');
+        if (fields && fields.asArray) fields.asArray().forEach(function (f) {
+          var fd = null;
+          try { fd = ctx.lookup(f) || f; } catch (e) { fd = f; }
+          scrubField(fd, 0);
+        });
+        /* DR 資源字型名稱等殘留：清掉 DR */
+        if (has(deepText(acro))) purgeEntry(acro, 'DR');
+        note('AcroForm 表單');
+      }
+    } catch (e) { /* */ }
+    /* OpenAction/AA：動作可能藏 URI/JS 秘密 */
+    ['OpenAction', 'AA'].forEach(function (name) {
+      try {
+        var v = lv(catalog, name);
+        if (v && has(deepText(v))) {
+          purgeEntry(catalog, name);
+          note('開啟動作');
+        }
+      } catch (e) { /* */ }
+    });
+
+    var pages = out.getPages();
+    pages.forEach(function (page, pageIdx) {
+      var isRedacted = !!redactedOutPages[pageIdx];
+      /* 頁面 PieceInfo：遮蔽頁一律移除（來源還原資料可能含原文） */
+      try {
+        var pp = lv(page.node, 'PieceInfo');
+        if (pp && (isRedacted || has(deepText(pp)))) {
+          purgeEntry(page.node, 'PieceInfo');
+          note('PieceInfo 還原資料');
+        }
+      } catch (e) { /* */ }
+      /* 註解/連結：字典或外觀串流藏秘密就整顆移除並清空 */
+      try {
+        var annots = lv(page.node, 'Annots');
+        if (annots && annots.asArray) {
+          var kept = [];
+          annots.asArray().forEach(function (item) {
+            var dict = null;
+            try { dict = ctx.lookup(item); } catch (e) { dict = null; }
+            if (dict && has(deepText(dict))) {
+              purgeValue(item, {});
+              note('註解/連結');
+            } else kept.push(item);
+          });
+          if (kept.length !== annots.asArray().length) {
+            if (kept.length)
+              page.node.set(PDFLib.PDFName.of('Annots'), ctx.obj(kept));
+            else page.node.delete(PDFLib.PDFName.of('Annots'));
+          }
+        }
+      } catch (e) { /* */ }
+      if (!isRedacted) return;
+      /* 遮蔽頁資源修剪：內容與註解外觀沒引用到的字型/圖樣/
+         圖片/表單物件整顆清空，避免孤兒物件把秘密留在檔案。
+         仍在用的字型名稱藏秘密就改名；嵌入字型資料/圖樣串流/
+         圖片串流藏秘密清不掉，fail-closed。 */
+      var referenced = {};
+      var collectRefs = function (text) {
+        var re = /\/([A-Za-z0-9_\-\.]+)/g, m;
+        while ((m = re.exec(text || ''))) referenced[m[1]] = true;
+      };
+      try {
+        var contents = lv(page.node, 'Contents');
+        var contentObjs = contents && contents.asArray
+          ? contents.asArray().map(function (r) { return ctx.lookup(r); })
+          : [contents];
+        contentObjs.forEach(function (o) { collectRefs(streamText(o)); });
+        var annots2 = lv(page.node, 'Annots');
+        if (annots2 && annots2.asArray) annots2.asArray().forEach(function (item) {
+          try { collectRefs(deepText(ctx.lookup(item))); } catch (e) { /* */ }
+        });
+      } catch (e) { /* */ }
+      var res = null;
+      try { res = page.node.Resources(); } catch (e) { res = null; }
+      if (!res) return;
+      ['Font', 'XObject', 'Pattern', 'ExtGState', 'ColorSpace',
+        'Shading', 'Properties'].forEach(function (cat) {
+        var dict = null;
+        try { dict = lv(res, cat); } catch (e) { dict = null; }
+        if (!dict || !dict.entries) return;
+        dict.entries().slice().forEach(function (entry) {
+          var resName = entry[0].toString().replace(/^\//, '');
+          var target = null;
+          try { target = ctx.lookup(entry[1]) || entry[1]; } catch (e) { target = entry[1]; }
+          if (!referenced[resName]) {
+            purgeValue(entry[1], {});
+            try { dict.delete(entry[0]); } catch (e) { /* */ }
+            note('未使用資源（' + cat + '）');
+            return;
+          }
+          if (!target) return;
+          if (cat === 'Font') {
+            var baseFont = target.lookup
+              ? lv(target, 'BaseFont') : null;
+            if (baseFont && has(baseFont.toString())) {
+              target.set(PDFLib.PDFName.of('BaseFont'),
+                PDFLib.PDFName.of('PWDRedactedFont'));
+              note('字型名稱');
+            }
+            /* DescendantFonts / FontDescriptor / ToUnicode / FontFile */
+            var sub = deepText(target);
+            if (has(sub)) {
+              var desc = target.lookup
+                ? lv(target, 'FontDescriptor') : null;
+              var renamed = false;
+              if (desc && desc.lookup) {
+                var fn = lv(desc, 'FontName');
+                if (fn && has(fn.toString())) {
+                  desc.set(PDFLib.PDFName.of('FontName'),
+                    PDFLib.PDFName.of('PWDRedactedFont'));
+                  renamed = true;
+                }
+              }
+              if (renamed) note('字型名稱');
+              if (has(deepText(target))) fail('嵌入字型資料');
+            }
+          } else if (cat === 'Properties' && target.lookup) {
+            var ocName = lv(target, 'Name');
+            if (ocName && has(deepText(ocName))) {
+              target.set(PDFLib.PDFName.of('Name'),
+                PDFLib.PDFString.of('Layer'));
+              note('圖層');
+            }
+          } else if (cat === 'Pattern') {
+            if (has(deepText(target))) fail('圖樣 Pattern');
+          } else if (cat === 'XObject' && target.dict) {
+            var subtype = lv(target.dict, 'Subtype');
+            var st = subtype ? subtype.toString() : '';
+            if (st === '/Image') {
+              if (purgeEntry(target.dict, 'Metadata'))
+                note('圖片 metadata');
+              if (purgeEntry(target.dict, 'OC')) note('圖層');
+              var filter = lv(target.dict, 'Filter');
+              var raw = null;
+              try { raw = target.getContents(); } catch (e) { raw = null; }
+              if (raw && filter && /DCTDecode/.test(filter.toString())) {
+                var strippedJpeg = HC.stripJpegMetadata(raw);
+                if (strippedJpeg && strippedJpeg.stripped > 0 &&
+                    target.updateContents) {
+                  target.updateContents(strippedJpeg.bytes);
+                  note('圖片 metadata');
+                  raw = strippedJpeg.bytes;
+                }
+              }
+              if (raw && HC.bytesContainSecret(raw, secrets))
+                fail('圖片資料');
+              if (has(streamText(target))) fail('圖片資料');
+            } else if (st === '/Form') {
+              if (purgeEntry(target.dict, 'PieceInfo'))
+                note('PieceInfo 還原資料');
+              if (purgeEntry(target.dict, 'Metadata'))
+                note('文件 metadata（XMP）');
+            }
+          }
+        });
+      });
+    });
+
+    /* 最終驗證：列舉全部間接物件（物件串流孤兒物件也在內），
+       頁面內容串流除外（可見文字層屬各頁遮蔽範圍，已由嚴格
+       真移除處理），其餘任何物件仍藏秘密就 fail-closed。 */
+    var contentRefs = {};
+    pages.forEach(function (page) {
+      var raw = page.node.get(PDFLib.PDFName.of('Contents'));
+      var collect = function (v) {
+        if (v && typeof v.objectNumber === 'number')
+          contentRefs[String(v)] = true;
+        else if (v && v.asArray) v.asArray().forEach(collect);
+      };
+      collect(raw);
+      try { collect(ctx.lookup(raw)); } catch (e) { /* */ }
+    });
+    if (secrets.length) {
+      ctx.enumerateIndirectObjects().forEach(function (pair) {
+        var ref = pair[0], obj = pair[1];
+        if (contentRefs[String(ref)]) return;
+        var t = '';
+        try { t += String(obj.toString()) + '\n'; } catch (e) { /* */ }
+        if (obj.getContents) {
+          t += streamText(obj) + '\n';
+          try { t += HC.bytesToLatin1(obj.getContents()); } catch (e) { /* */ }
+        }
+        if (has(t)) {
+          var kind = '隱藏物件';
+          try {
+            var d = obj.dict || obj;
+            var sub = d.lookup ? lv(d, 'Subtype') : null;
+            var typ = d.lookup ? lv(d, 'Type') : null;
+            if (sub) kind = '隱藏物件（' + sub.toString() + '）';
+            else if (typ) kind = '隱藏物件（' + typ.toString() + '）';
+          } catch (e) { /* */ }
+          fail(kind);
+        }
+      });
+    }
+    if (cleaned.length && onWarning)
+      onWarning('遮蔽隱藏通道已一併清除：' + cleaned.join('、') +
+        '，避免黑框外仍藏原文。');
+    return cleaned;
+  }
+
+  /* 舊遮蔽檔重新處理（#124 補強）：偵測已套用黑框但底層還藏字
+     的舊檔（舊版只畫黑框），回報每頁黑框與框下殘留文字/註解。 */
+  async function detectLegacyRedactions(PDFLib, bytes) {
+    var HC = redactHiddenCore();
+    var RC = redactCore();
+    if (!HC || !RC) throw new Error('遮蔽元件未載入，無法偵測舊遮蔽檔。');
+    var doc = await PDFLib.PDFDocument.load(bytes, { ignoreEncryption: true });
+    var report = { pages: [], totalRects: 0, residualCount: 0 };
+    var pages = doc.getPages();
+    for (var i = 0; i < pages.length; i++) {
+      var page = pages[i];
+      var contents = page.node.lookup(PDFLib.PDFName.of('Contents'));
+      var objs = contents && contents.asArray
+        ? contents.asArray().map(function (r) { return doc.context.lookup(r); })
+        : [contents];
+      var rects = [], residualTexts = [];
+      objs.forEach(function (o) {
+        if (!o || !o.getContents) return;
+        var text = '';
+        try {
+          text = HC.bytesToLatin1(PDFLib.decodePDFRawStream(o).decode());
+        } catch (e) { return; }
+        var found = HC.detectBlackRects(text);
+        rects = rects.concat(found);
+        if (found.length && ContentRewrite && ContentRewrite.parseOps) {
+          ContentRewrite.parseOps(text).forEach(function (op) {
+            if (['Tj', 'TJ', "'", '"'].indexOf(op.name) < 0 || !op.hasInk)
+              return;
+            var bbox = op.textBbox || { x: 0, y: 0, w: 0, h: 0 };
+            var under = found.some(function (r) {
+              var iw = Math.min(bbox.x + bbox.w, r.x + r.w) -
+                Math.max(bbox.x, r.x);
+              var ih = Math.min(bbox.y + bbox.h, r.y + r.h) -
+                Math.max(bbox.y, r.y);
+              return iw > 0.5 && ih > 0.5;
+            });
+            if (under && ContentRewrite.opText) {
+              var s = ContentRewrite.opText(op).trim();
+              if (s) residualTexts.push(s);
+            }
+          });
+        }
+      });
+      var annotCount = 0;
+      try {
+        var annots = page.node.lookup(PDFLib.PDFName.of('Annots'));
+        if (annots && annots.asArray && rects.length) {
+          annots.asArray().forEach(function (item) {
+            var dict = doc.context.lookup(item);
+            if (!dict || !dict.lookup) return;
+            var arr = dict.lookup(PDFLib.PDFName.of('Rect'));
+            if (!arr || !arr.asArray || arr.asArray().length < 4) return;
+            var rv = arr.asArray().map(function (n) {
+              var v = doc.context.lookup(n);
+              return v && v.asNumber ? v.asNumber() : 0;
+            });
+            var r = { x: Math.min(rv[0], rv[2]), y: Math.min(rv[1], rv[3]),
+              w: Math.abs(rv[2] - rv[0]), h: Math.abs(rv[3] - rv[1]) };
+            if (rects.some(function (rr) { return RC.intersects(r, rr); }))
+              annotCount++;
+          });
+        }
+      } catch (e) { /* */ }
+      if (rects.length) {
+        report.pages.push({ pageIndex: i, rects: rects,
+          residualTexts: residualTexts, annotCount: annotCount });
+        report.totalRects += rects.length;
+        report.residualCount += residualTexts.length + annotCount;
+      }
+    }
+    return report;
+  }
+
+  /* 一鍵重新清乾淨舊遮蔽檔：偵測到的黑框轉成遮蔽框走嚴格真
+     移除＋隱藏通道清除，書籤/附件/metadata 不帶入新檔；
+     清完再偵測一次驗證框下無殘留文字。 */
+  async function cleanLegacyRedactedPdf(opts) {
+    var PDFLib = opts.PDFLib;
+    var before = await detectLegacyRedactions(PDFLib, opts.bytes);
+    if (!before.totalRects)
+      throw new Error('沒有偵測到舊遮蔽黑框，無法重新處理。');
+    var doc = await PDFLib.PDFDocument.load(opts.bytes,
+      { ignoreEncryption: true });
+    var byPage = {};
+    before.pages.forEach(function (p) { byPage[p.pageIndex] = p.rects; });
+    var pages = doc.getPages().map(function (page, i) {
+      return { src: 0, srcIndex: i, blank: false, rot: 0,
+        anns: (byPage[i] || []).map(function (r) {
+          return { type: 'redact', x: r.x, y: r.y, w: r.w, h: r.h };
+        }) };
+    });
+    var bytes = await buildPdf({
+      PDFLib: PDFLib, fontkit: opts.fontkit, fontBytes: opts.fontBytes,
+      sources: [opts.bytes], sourceFields: [[]], pages: pages,
+      formValues: {}, metadata: {}, bookmarks: [], attachments: [],
+      flattenForms: true, onWarning: opts.onWarning
+    });
+    var after = await detectLegacyRedactions(PDFLib, bytes);
+    var residual = after.pages.reduce(function (n, p) {
+      return n + p.residualTexts.length + p.annotCount;
+    }, 0);
+    if (residual > 0)
+      throw new Error('舊遮蔽檔重新處理後仍偵測到 ' + residual +
+        ' 處框下殘留，已取消輸出以免外洩。');
+    return { bytes: bytes, before: before, after: after, verified: true };
+  }
+
   async function buildPdf(opts) {
     if (opts.flattenAll) opts.flattenForms = true; // 壓平含表單（#243）
     var PDFLib = opts.PDFLib;
@@ -2423,6 +2946,11 @@
        輸出、不嵌入 PieceInfo；來源文字由 trueRewritePage 嚴格
        真移除，來源註解/表單欄位在下方清除。原 opts.pages 不改。 */
     var RC = redactCore();
+    var HC = redactHiddenCore();
+    var secretMap = {};
+    var collectSecret = function (v) {
+      if (HC) HC.collectSecrets(secretMap, v);
+    };
     var redactedFieldNames = {};
     var effPages = opts.pages.map(function (pg0) {
       var rects = RC ? RC.redactRectsOf(pg0.anns || []) : [];
@@ -2440,7 +2968,10 @@
       scrubbed.removed.forEach(function (a) {
         if (a.type === 'formfield' && a.name)
           redactedFieldNames[a.name] = true;
+        collectSecret(a.text); collectSecret(a.fileName);
+        collectSecret(a.name);
       });
+      scrubbedWords.removed.forEach(function (w) { collectSecret(w.text); });
       if ((scrubbed.removed.length || scrubbedWords.removed.length) &&
           opts.onWarning)
         opts.onWarning('遮蔽範圍內有 ' +
@@ -2448,6 +2979,7 @@
           ' 個註解/文字已一併移除，避免黑框下原文外洩。');
       return Object.assign({}, pg0, { anns: scrubbed.kept,
         ocrWords: scrubbedWords.kept,
+        _appliedRedact: appliedRects.length > 0,
         _redactRects: rects.length ? rects : undefined });
     });
 
@@ -2515,6 +3047,7 @@
           scrubbedSrc.fieldNames.forEach(function (n) {
             redactedFieldNames[n] = true;
           });
+          (scrubbedSrc.secrets || []).forEach(collectSecret);
           if (scrubbedSrc.removed && opts.onWarning)
             opts.onWarning('遮蔽範圍內有 ' + scrubbedSrc.removed +
               ' 個文件原有註解已一併移除，避免黑框下原文外洩。');
@@ -2530,6 +3063,7 @@
         }
       }
       var rewrite = await trueRewritePage(out, page, pg, PDFLib, opts.onWarning);
+      (rewrite.erasedStrings || []).forEach(collectSecret);
       if (pg.background) {
         var ps = page.getSize();
         page.drawRectangle({ x: 0, y: 0, width: ps.width, height: ps.height, color: hexToRgb(PDFLib, pg.background), opacity: pg.backgroundOpacity == null ? 0.25 : pg.backgroundOpacity });
@@ -2705,8 +3239,40 @@
       if (fieldDefs.length) createFormFields(out, PDFLib, font, fieldDefs, allValues);
     }
 
+    /* #124 補強：書籤/附件/metadata 在加入前先過濾藏被遮原文者
+       （附件與字型是存檔時才寫入，事後掃描掃不到） */
+    var hasRedactionEarly = indices.some(function (idx) {
+      var p3 = effPages[idx];
+      return p3._redactRects || p3._appliedRedact;
+    });
+    if (hasRedactionEarly) {
+      Object.keys(redactedFieldNames).forEach(function (n) {
+        collectSecret(n);
+        (opts.sourceFields || []).forEach(function (fields) {
+          (fields || []).forEach(function (f) {
+            if (f.name === n) collectSecret(f.value);
+          });
+        });
+        Object.keys(opts.formValues || {}).forEach(function (srcIdx) {
+          collectSecret((opts.formValues[srcIdx] || {})[n]);
+        });
+      });
+    }
+    var secretListEarly = HC ? HC.secretList(secretMap) : [];
+    var containsSecret = function (v) {
+      return hasRedactionEarly && HC &&
+        !!HC.textContainsSecret(String(v == null ? '' : v), secretListEarly);
+    };
     if (opts.bookmarks && opts.bookmarks.length) {
-      var bm = opts.bookmarks
+      var bmAll = opts.bookmarks.filter(function (b) {
+        if (containsSecret(b.title) || containsSecret(b.actionUrl)) {
+          if (opts.onWarning)
+            opts.onWarning('書籤標題含遮蔽原文，已一併移除該書籤。');
+          return false;
+        }
+        return true;
+      });
+      var bm = bmAll
         .filter(function (b) { return outIndexOf[b.page] != null; })
         .map(function (b) { return { title: b.title, page: outIndexOf[b.page], depth: b.depth || 0, zoom: b.zoom || null, y: (typeof b.y === 'number') ? b.y : null, actionUrl: b.actionUrl || null }; });
       try { writeOutline(out, PDFLib, bm); } catch (e) { /* ignore */ }
@@ -2717,7 +3283,15 @@
     });
     if (opts.attachments && out.attach) {
       for (var ai = 0; ai < opts.attachments.length; ai++) {
-        try { await out.attach(opts.attachments[ai].bytes, opts.attachments[ai].name, { description: opts.attachments[ai].description || '' }); } catch (e) { /* ignore */ }
+        var at2 = opts.attachments[ai];
+        if (containsSecret(at2.name) || containsSecret(at2.description) ||
+            (hasRedactionEarly && HC &&
+             HC.bytesContainSecret(at2.bytes, secretListEarly))) {
+          if (opts.onWarning)
+            opts.onWarning('附件含遮蔽原文，已一併移除該附件。');
+          continue;
+        }
+        try { await out.attach(at2.bytes, at2.name, { description: at2.description || '' }); } catch (e) { /* ignore */ }
       }
     }
     if (opts.flattenAll) {
@@ -2749,6 +3323,35 @@
     }
     try { embedTables(out, PDFLib, opts, indices, effPages); } catch (e) {
       if (opts.onWarning) opts.onWarning('表格/圖章資料嵌入失敗，重開將無法整張/整顆編輯：' + e.message);
+    }
+    /* #124 補強：有遮蔽就掃描隱藏通道（字型/圖樣/圖片/註解/
+       表單/OCR/PieceInfo/附件/metadata/XMP/書籤/圖層/連結/
+       AcroForm/孤兒物件），藏被遮原文者清除，清不掉 fail-closed。 */
+    var redactedOutPages = {};
+    var hasRedaction = false;
+    indices.forEach(function (idx, kk) {
+      var p3 = effPages[idx];
+      if (p3._redactRects || p3._appliedRedact) {
+        redactedOutPages[kk] = true;
+        hasRedaction = true;
+      }
+    });
+    if (hasRedaction) {
+      /* 被遮欄位的值也是秘密來源 */
+      Object.keys(redactedFieldNames).forEach(function (n) {
+        collectSecret(n);
+        (opts.sourceFields || []).forEach(function (fields) {
+          (fields || []).forEach(function (f) {
+            if (f.name === n) collectSecret(f.value);
+          });
+        });
+        Object.keys(opts.formValues || {}).forEach(function (srcIdx) {
+          collectSecret((opts.formValues[srcIdx] || {})[n]);
+        });
+      });
+      scrubHiddenChannels(out, PDFLib,
+        HC ? HC.secretList(secretMap) : [], redactedOutPages,
+        opts.onWarning);
     }
     out.setProducer('PWD-Editor');
     out.setCreator(opts.organization ? ('PWD-Editor（' + opts.organization + '）') : 'PWD-Editor');
@@ -2854,7 +3457,10 @@
     drawHeaderFooter: drawHeaderFooter, stripHeaderFooterFromPage: stripHeaderFooterFromPage,
     removeHeaderFooterFromBytes: removeHeaderFooterFromBytes,
     hasHeaderFooterInBytes: hasHeaderFooterInBytes,
-    watermarkApplies: watermarkApplies, watermarkCenters: watermarkCenters
+    watermarkApplies: watermarkApplies, watermarkCenters: watermarkCenters,
+    detectLegacyRedactions: detectLegacyRedactions,
+    cleanLegacyRedactedPdf: cleanLegacyRedactedPdf,
+    scrubHiddenChannels: scrubHiddenChannels
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.ExportCore = api;
