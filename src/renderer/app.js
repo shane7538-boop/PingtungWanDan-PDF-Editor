@@ -869,6 +869,8 @@ async function openDocument(name, bytes, path, newTab) {
     // defaultView=scroll 已在上方以 setViewMode('scroll') 處理（舊 ScrollMode 不存在）
     if (prefs.showRulers && !rulersOn) actions.rulers();
     status('已開啟 ' + name + '（' + src.pageCount + ' 頁）' + (src.decryptNote ? '；' + src.decryptNote : ''));
+    /* #124 開檔自動偵測舊遮蔽黑框下殘留，有殘留才跳提示 */
+    legacyRedactFlow(true);
   } catch (err) {
     console.error(err);
     status('開啟失敗：' + errText(err));
@@ -9680,6 +9682,71 @@ async function imageCadAiSpec(canvas) {
   }
 }
 
+/* #124 舊遮蔽檔檢查（wang 2027-01-03 確認設計）：開檔自動偵測
+   舊黑框下殘留並跳提示；「保護 → 檢查舊遮蔽檔」手動檢查。
+   重新清乾淨另存新檔（noOverwrite＋保護原檔路徑，絕不覆寫原檔），
+   清完核心再偵測驗證，仍有殘留就取消輸出明說。 */
+async function legacyRedactFlow(auto) {
+  if (!needDoc()) return;
+  const src = sources[0];
+  if (!src || !src.bytes) {
+    if (!auto) status('請先開啟 PDF');
+    return;
+  }
+  let report;
+  try {
+    report = await window.ExportCore.detectLegacyRedactions(PDFLib, src.bytes);
+  } catch (err) {
+    if (!auto) status('檢查舊遮蔽檔失敗：' + errText(err));
+    return;
+  }
+  if (!report.totalRects) {
+    if (!auto) await showModal('檢查舊遮蔽檔',
+      '<p>沒有偵測到舊遮蔽黑框。</p>');
+    return;
+  }
+  if (!report.residualCount) {
+    if (!auto) await showModal('檢查舊遮蔽檔',
+      '<p>偵測到 ' + report.totalRects +
+      ' 個舊黑框，框下沒有殘留文字。</p>');
+    return;
+  }
+  const ok = await showModal('檢查舊遮蔽檔',
+    '<p>偵測到 ' + report.totalRects + ' 個舊黑框、框下還有 ' +
+    report.residualCount + ' 處殘留文字。</p>' +
+    '<p class="hint">舊版遮蔽只畫黑框，框下原文可能還能選取複製。' +
+    '按「重新清乾淨」會把框下文字與隱藏通道真正移除，另存新檔，' +
+    '不覆寫原檔；書籤、附件與文件資訊不帶入新檔。</p>',
+    '重新清乾淨');
+  if (!ok) { status('已取消重新清乾淨，舊黑框下殘留仍在原檔'); return; }
+  status('重新清乾淨中…');
+  try {
+    if (!fontBytes) fontBytes = await window.api.readFont();
+    const warnings = [];
+    const cleaned = await window.ExportCore.cleanLegacyRedactedPdf({
+      PDFLib, fontkit: window.fontkit, fontBytes, bytes: src.bytes,
+      onWarning: w => warnings.push(w)
+    });
+    const saved = await window.api.saveFile(cleaned.bytes,
+      defaultSaveName('-遮蔽清乾淨'),
+      { noOverwrite: true, protectPaths: [src.path].filter(Boolean) });
+    if (!saved) { status('已取消另存，清乾淨的內容未輸出'); return; }
+    status('已另存清乾淨的新檔：' + saved);
+    await showModal('檢查舊遮蔽檔',
+      '<p>驗證通過：框下殘留已清除。</p>' +
+      (warnings.length
+        ? '<p>隱藏通道一併清除 ' + warnings.length + ' 項。</p>' : '') +
+      '<p>已另存清乾淨的新檔：<span data-no-i18n>' + esc(saved) +
+      '</span></p><p class="hint">原檔未被覆寫。</p>');
+  } catch (err) {
+    console.error(err);
+    status('重新清乾淨失敗，已取消輸出：' + errText(err));
+    await showModal('檢查舊遮蔽檔',
+      '<p>重新清乾淨失敗，已取消輸出。</p>' +
+      '<p class="hint" data-no-i18n>' + esc(errText(err)) + '</p>');
+  }
+}
+
 const actions = {
   calloutStyles: () => calloutStylesFlow(),
   stampGrid: () => stampGridFlow(),
@@ -11695,6 +11762,7 @@ Object.assign(actions, {
     status('遮蔽已套用，另存後遮蔽文字無法被擷取' +
       (removedAnns ? '（框內 ' + removedAnns + ' 個註解已一併移除）' : ''));
   },
+  checkLegacyRedact: async () => { await legacyRedactFlow(false); },
   sanitize: async () => {
     if (!needDoc()) return;
     const ok = await showModal('文件清理另存',
