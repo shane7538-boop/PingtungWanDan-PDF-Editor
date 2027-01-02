@@ -55,6 +55,26 @@ check('小框長文字自動縮字且放得下', !!lay3 && lay3.size < 16 &&
   lay3.lines.every(ln => measure(ln, lay3.size) <= lay3.w + 0.01),
   lay3 && ('size=' + lay3.size.toFixed(1) + ' lines=' + lay3.lines.length));
 
+/* Egg W 複驗：前方有短字（「備註：」/「ok 」）＋長中文串時，
+   舊換行器整串塞新行、layout 把字縮到 6.4pt；須逐字斷行、
+   字級維持、匯出換行同規則不溢寬 */
+for (const t of ['備註：' + long, 'ok ' + long]) {
+  const layP = CC.shapeTextLayout('oval', box, t, 16, 1.35, measure);
+  check('前綴+長中文逐字換行不縮小字 ' + t.slice(0, 3),
+    !!layP && layP.size >= 12 && layP.lines.length >= 3 &&
+    layP.lines.every(ln => measure(ln, layP.size) <= layP.w + 0.01) &&
+    layP.totalH <= layP.h + 0.01,
+    layP && ('size=' + layP.size.toFixed(1) + ' lines=' + layP.lines.length));
+}
+const fakeFont = { widthOfTextAtSize: (t, s) => measure(t, s) };
+const expLines = ExportCore.wrapLines(fakeFont, '備註：' + long, 16, 200);
+check('匯出換行前綴+長中文不溢寬',
+  expLines.every(ln => measure(ln, 16) <= 200.01),
+  expLines.map(ln => measure(ln, 16).toFixed(0)).join(','));
+const appSrc = fs.readFileSync(path.join(ROOT, 'src/renderer/app.js'), 'utf8');
+check('畫面 wrapCanvas 同步 CJK 逐字斷行',
+  appSrc.includes('\\u2e80-\\u9fff'));
+
 async function buildWith(anns) {
   const doc = await PDFLib.PDFDocument.create();
   const font = await doc.embedFont(PDFLib.StandardFonts.Helvetica);
@@ -94,6 +114,21 @@ async function textItems(bytes) {
     Math.max(1, items.length);
   check('匯出文字水平置中（行中心近框中心）',
     Math.abs(cx - (box.x + box.w / 2)) < 25, 'cx=' + cx.toFixed(1));
+
+  const annP = { type: 'callout', shape: 'oval', styleName: '紅色橢圓',
+    text: '備註：' + long, x: box.x, y: box.y, w: box.w, h: box.h,
+    size: 16, color: '#d32f2f', textColor: '#6a1b9a', fill: '#f3e5f5',
+    lineWidth: 2, points: [[80, 620]] };
+  const pItems = await textItems(await buildWith([annP]));
+  check('匯出前綴+長中文在橢圓內且字級未縮小',
+    pItems.length >= 3 && pItems.every(i => {
+      const x0 = i.transform[4], y0 = i.transform[5];
+      return (i.height || 0) >= 12 &&
+        [[x0, y0], [x0 + i.width, y0], [x0, y0 + i.height],
+         [x0 + i.width, y0 + i.height]]
+          .every(([px, py]) => inEllipse(box, px, py));
+    }),
+    pItems.map(i => i.str + '@h' + (i.height || 0).toFixed(1)).join(' '));
 
   const stamp = { type: 'stamp', shape: 'oval', text: '橢圓圖章文字測試',
     x: 150, y: 120, w: 220, h: 110, size: 20, color: '#c62828',

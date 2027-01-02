@@ -133,7 +133,7 @@
     var lines = [];
     String(text || '').split('\n').forEach(function (para) {
       if (!para) { lines.push(''); return; }
-      var tokens = para.match(/[\p{L}\p{N}][\p{L}\p{N}._%+\/-]*|\s+|./gu) || [];
+      var tokens = para.match(/(?:(?![\u2e80-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af])[\p{L}\p{N}])(?:(?![\u2e80-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af])[\p{L}\p{N}._%+\/-])*|\s+|./gu) || [];
       var line = '';
       var push = function () { lines.push(line.replace(/\s+$/, '')); line = ''; };
       tokens.forEach(function (tok) {
@@ -142,12 +142,18 @@
           return;
         }
         if (measure(line + tok, size) <= maxWidth) line += tok;
-        else if (!line) {
-          for (var i = 0; i < tok.length; i++) {
-            if (measure(line + tok[i], size) > maxWidth && line) push();
-            line += tok[i];
-          }
-        } else { push(); line = tok; }
+        else {
+          /* 前方已有文字（「備註：」等）時，後面長中文/長詞也要
+             逐字斷行；舊版整串塞進新行，layout 只能把字縮到
+             6pt 才塞得下（Egg W 複驗 #509） */
+          if (line) push();
+          if (measure(tok, size) > maxWidth) {
+            for (var ch of tok) {
+              if (measure(line + ch, size) > maxWidth && line) push();
+              line += ch;
+            }
+          } else line = tok;
+        }
       });
       if (line || !lines.length) lines.push(line.replace(/\s+$/, ''));
     });

@@ -2830,6 +2830,14 @@ function drawSecondPageAnns(pg, vs, cssW, cssH, dpr) {
         ? a.coverColor : (a.bg && a.bg !== 'transparent' ? a.bg : null);
       const bg2 = a.type === 'callout' ? (a.bg || a.fill)
         : (a.preserveBackground ? coverCol2 : a.bg);
+      /* #509 舊檔漏 shape 時以 styleName 回推（與主頁/匯出一致），
+         右頁預覽才不會又畫矩形底＋左上角文字 */
+      const shape2 = a.type === 'callout'
+        ? (a.shape || (a.cloud ? 'cloud'
+            : (window.CalloutCore && a.styleName
+                ? window.CalloutCore.styleByName(a.styleName).shape
+                : 'rect'))) : null;
+      const isOval2 = shape2 === 'oval' || shape2 === 'circle';
       if (bg2 && bg2 !== 'transparent') {
         ctx.fillStyle = bg2;
         if (a.type === 'textblock' && a.preserveBackground && a.eraseRect) {
@@ -2845,15 +2853,12 @@ function drawSecondPageAnns(pg, vs, cssW, cssH, dpr) {
             ctx.fillRect(X(a.eraseRect.x), Y(a.eraseRect.y + a.eraseRect.h),
               a.eraseRect.w * k, a.eraseRect.h * k);
           /* #509 橢圓標註底色改照形狀畫（下方），不先填矩形底 */
-          if (!(a.type === 'callout' &&
-              (a.shape === 'oval' || a.shape === 'circle')))
+          if (!isOval2)
             ctx.fillRect(X(a.x - 2), Y((a.yTop != null ? a.yTop : a.y + (a.h || 0)) + 3),
               ((a.w || 300) + 4) * k, ((a.h || (a.size || 14) * 1.4) + 6) * k);
         }
       } /* #408 無底色不白底整塊遮（舊版白塊來源） */
-      if (/^#[0-9a-f]{6}$/i.test(a.borderColor || '') &&
-          !(a.type === 'callout' &&
-            (a.shape === 'oval' || a.shape === 'circle'))) {
+      if (/^#[0-9a-f]{6}$/i.test(a.borderColor || '') && !isOval2) {
         ctx.strokeStyle = a.borderColor;
         ctx.lineWidth = (a.lineWidth || 1) * k;
         ctx.strokeRect(X(a.x - 2), Y((a.yTop != null ? a.yTop : a.y + (a.h || 0)) + 3),
@@ -2861,8 +2866,6 @@ function drawSecondPageAnns(pg, vs, cssW, cssH, dpr) {
       }
       /* #509 右頁預覽橢圓標註：底色照形狀畫、文字內縮置中，
          不再矩形底＋左上角文字超出曲線 */
-      const shape2 = a.type === 'callout'
-        ? (a.shape || (a.cloud ? 'cloud' : 'rect')) : null;
       const layout2 = shape2 && window.CalloutCore &&
           window.CalloutCore.shapeTextLayout
         ? window.CalloutCore.shapeTextLayout(shape2, a, a.text,
@@ -4033,19 +4036,21 @@ function wrapCanvas(ctx, text, maxW) {
   String(text || '').split('\n').forEach(para => {
     if (!para) { out.push(''); return; }
     // 英文單字不斷字：Latin 詞整體換行，CJK 逐字可斷
-    const tokens = para.match(/[\p{L}\p{N}][\p{L}\p{N}._%+\/-]*|\s+|./gu) || [];
+    const tokens = para.match(/(?:(?![\u2e80-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af])[\p{L}\p{N}])(?:(?![\u2e80-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af])[\p{L}\p{N}._%+\/-])*|\s+|./gu) || [];
     let line = '';
     const push = () => { out.push(line.replace(/\s+$/, '')); line = ''; };
     for (const tok of tokens) {
       if (/^\s+$/.test(tok)) { if (line && ctx.measureText(line + ' ').width <= maxW) line += ' '; continue; }
-      if (ctx.measureText(line + tok).width <= maxW || !line) {
-        if (!line && ctx.measureText(tok).width > maxW) {
+      if (ctx.measureText(line + tok).width <= maxW) line += tok;
+      else {
+        if (line) push();
+        if (ctx.measureText(tok).width > maxW) {
           for (const ch of tok) {
             if (ctx.measureText(line + ch).width > maxW && line) push();
             line += ch;
           }
-        } else line += tok;
-      } else { push(); line = tok; }
+        } else line = tok;
+      }
     }
     if (line || !out.length) out.push(line.replace(/\s+$/, ''));
   });

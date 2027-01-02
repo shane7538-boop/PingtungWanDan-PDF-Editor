@@ -81,7 +81,7 @@
     var lines = [];
     String(text || '').split('\n').forEach(function (para) {
       if (!para) { lines.push(''); return; }
-      var tokens = para.match(/[\p{L}\p{N}][\p{L}\p{N}._%+\/-]*|\s+|./gu) || [];
+      var tokens = para.match(/(?:(?![\u2e80-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af])[\p{L}\p{N}])(?:(?![\u2e80-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af])[\p{L}\p{N}._%+\/-])*|\s+|./gu) || [];
       var line = '';
       var push = function () { lines.push(line.replace(/\s+$/, '')); line = ''; };
       tokens.forEach(function (tok) {
@@ -90,12 +90,15 @@
           return;
         }
         if (font.widthOfTextAtSize(line + tok, size) <= maxWidth) line += tok;
-        else if (!line) {
-          for (var i = 0; i < tok.length; i++) {
-            if (font.widthOfTextAtSize(line + tok[i], size) > maxWidth && line) push();
-            line += tok[i];
-          }
-        } else { push(); line = tok; }
+        else {
+          if (line) push();
+          if (font.widthOfTextAtSize(tok, size) > maxWidth) {
+            for (var ch of tok) {
+              if (font.widthOfTextAtSize(line + ch, size) > maxWidth && line) push();
+              line += ch;
+            }
+          } else line = tok;
+        }
       });
       if (line || !lines.length) lines.push(line.replace(/\s+$/, ''));
     });
